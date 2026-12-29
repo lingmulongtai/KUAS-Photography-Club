@@ -30,6 +30,7 @@
 
 import * as THREE from 'three';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env.ts';
+import { VALLEY_MIST_GLSL } from './valley-mist-glsl.ts';
 import { M_PER_DEG_LAT, ORIGIN, toLocal } from './geo.ts';
 import { SHADOW_LAYER } from './shadow.ts';
 import { inAirportClearing } from './airports-data.ts';
@@ -2177,6 +2178,7 @@ function createNationwideTreesMaterial(
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
       uniform float uOriginZ;
       varying vec3 vWorld;
       varying vec3 vNormal;
@@ -2192,12 +2194,20 @@ function createNationwideTreesMaterial(
         float geoZ = vGeoZ + uOriginZ;
         float lat = ${ORIGIN.lat.toFixed(6)} - geoZ * ${(1 / M_PER_DEG_LAT).toFixed(10)};
 
+        float latSnow = smoothstep(29.5, 40.5, lat);
+        float elevSnow = smoothstep(280.0, 860.0, vWorld.y);
+        float winterFrost = clamp(max(latSnow, elevSnow * 0.94) * uSnow, 0.0, 1.0);
+        float crownT = clamp((vPart - 1.0) * 0.5, 0.0, 1.0);
+
         vec3 alb;
         if (vPart < 0.5) {
-          // Bark trunk
-          alb = vBiome > 2.5 ? vec3(0.24, 0.21, 0.16) : vec3(0.14, 0.10, 0.075);
+          // Bark trunk with subtle winter frost harmonization at snowy alpine elevations
+          alb = vBiome > 2.5 ? vec3(0.24, 0.21, 0.16) : vec3(0.16, 0.12, 0.095);
+          if (winterFrost > 0.01 && vBiome < 2.5) {
+            alb = mix(alb, vec3(0.32, 0.31, 0.33), winterFrost * 0.42);
+          }
         } else {
-          alb = vColor * mix(0.86, 1.08, (vPart - 1.0) * 0.5);
+          alb = vColor * mix(0.92, 1.14, crownT);
           bool isDeciduous = vBiome < 0.5;
 
           // Spring sakura cherry blossoms
@@ -2219,30 +2229,38 @@ function createNationwideTreesMaterial(
             alb = mix(alb, autumnCol, uAutumn * latAutumn * mapleAmt * 0.85);
           }
 
-          // Winter dormant/frosted broadleaf crowns so side faces in winter snow never stay bright summer green
-          if (uSnow > 0.001 && isDeciduous) {
-            float latWinter = smoothstep(29.5, 35.5, lat);
-            float crownT = clamp((vPart - 1.0) * 0.5, 0.0, 1.0);
-            vec3 winterBare = mix(vec3(0.14, 0.125, 0.115), vec3(0.54, 0.58, 0.64), crownT);
-            alb = mix(alb, winterBare, uSnow * latWinter * 0.86);
+          // Winter dormant/frosted broadleaf crowns & snow-dusted alpine conifers/cedars
+          // (so side-viewed mountain pines at Lake Motosu / Mt. Fuji / Hokkaido blend with snowy slopes)
+          if (winterFrost > 0.01 && vBiome < 2.5) {
+            if (isDeciduous) {
+              vec3 winterBare = mix(vec3(0.22, 0.20, 0.19), vec3(0.62, 0.65, 0.70), crownT);
+              alb = mix(alb, winterBare, winterFrost * 0.88);
+            } else {
+              vec3 frostedConifer = mix(vec3(0.14, 0.17, 0.16), vec3(0.56, 0.58, 0.62), 0.35 + 0.65 * crownT);
+              alb = mix(alb, frostedConifer, winterFrost * (0.48 + 0.34 * crownT));
+            }
           }
         }
 
-        // Latitude-aware snow cover on upper canopy faces (Okinawa stays snow-free!)
+        // Latitude + elevation-aware snow cap on upper canopy faces (Okinawa stays snow-free)
         float snowCov = 0.0;
-        if (uSnow > 0.001 && vPart > 0.5 && n.y > 0.55 && vBiome < 2.5) {
-          float latSnow = smoothstep(29.5, 40.5, lat);
-          snowCov = clamp(uSnow * latSnow * 0.92, 0.0, 1.0);
+        if (winterFrost > 0.01 && vPart > 0.5 && vBiome < 2.5) {
+          float faceSnow = n.y > 0.55 ? 0.94 : (0.28 + 0.34 * crownT);
+          snowCov = clamp(winterFrost * faceSnow, 0.0, 1.0);
           if (snowCov > 0.01) alb = snowMixAlbedo(alb, vWorld, snowCov);
         }
 
         vec3 lit = shade(alb, n, vWorld, sh);
+        // Soft atmospheric foliage wrap & backlit dawn/sunset scatter so trees absorb surrounding sky/mist color
+        // instead of sticking out as pitch-black ink silhouettes against bright dawn or snowy hills.
+        float wrapLight = 0.28 * (1.0 - uCity * 0.65);
+        lit += alb * mix(uHorizon, skyLight(vec3(0.0, 1.0, 0.0)), 0.45) * wrapLight;
         vec3 an = abs(n);
-        float faceK = n.y > 0.5 ? 1.0 : (n.y < -0.5 ? 0.54 : (an.x >= an.z ? 0.86 : 0.74));
-        lit *= mix(1.0, faceK, 0.58);
-        if (snowCov > 0.01) lit = applySnowShading(lit, n, vWorld, sh, snowCov);
+        float faceK = n.y > 0.5 ? 1.0 : (n.y < -0.5 ? 0.66 : (an.x >= an.z ? 0.90 : 0.82));
+        lit *= mix(1.0, faceK, 0.45);
+        if (snowCov > 0.01) lit = applySnowShading(lit, n, vWorld, sh, snowCov * (n.y > 0.55 ? 1.0 : 0.42));
 
-        gl_FragColor = vec4(applyHaze(lit, vec3(0.0), vWorld), 1.0);
+        gl_FragColor = vec4(applyValleyMist(applyHaze(lit, vec3(0.0), vWorld), vWorld), 1.0);
       }
     `,
     side: THREE.FrontSide,
