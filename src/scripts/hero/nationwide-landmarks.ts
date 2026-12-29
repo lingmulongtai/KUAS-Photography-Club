@@ -235,6 +235,10 @@ const RAINBOW_BRIDGE_EXCLUSION_POINTS = makeLocalExclusionPoints(
   139.763144,
   LANDMARK_YAW_RAD['rainbow-bridge'] ?? 0,
   [
+    [-740, 0, 50, 58],
+    [-650, 0, 50, 58],
+    [-560, 0, 50, 58],
+    [-470, 0, 58, 58],
     [-380, 0, 85, 58],
     [-285, 0, 85, 58],
     [-190, 0, 65, 58],
@@ -244,6 +248,11 @@ const RAINBOW_BRIDGE_EXCLUSION_POINTS = makeLocalExclusionPoints(
     [190, 0, 65, 58],
     [285, 0, 85, 58],
     [380, 0, 85, 58],
+    [470, 0, 58, 58],
+    [560, 0, 50, 58],
+    [650, 0, 50, 58],
+    [740, 0, 50, 58],
+    [805, 0, 48, 58],
   ],
 );
 
@@ -571,6 +580,9 @@ export function buildNationwideLandmarkColliders(
         obb(285, 0, 5, 16, 114, 124, true),
         // Elevated 798 m double-deck roadway (shipping channel underneath remains open!)
         obb(0, 0, 399, 13, 49, 60, true),
+        // Shibaura (-X) & Odaiba (+X) approach viaduct decks
+        obb(-580, 0, 180, 12, 16, 52, true),
+        obb(604, 0, 204, 12, 14, 52, true),
       ];
     case 'yokohama-landmark':
       return [

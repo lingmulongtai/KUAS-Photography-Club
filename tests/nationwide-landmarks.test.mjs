@@ -579,11 +579,11 @@ test('signature nationwide landmark geometry features (open arches, bridge span,
   toriiGeo.dispose();
   toriiMesh.material.dispose();
 
-  // Rainbow Bridge: full ~798 m span with open shipping clearance beneath central deck
+  // Rainbow Bridge: full ~1,570 m span (798 m suspension + Shibaura & Odaiba approach viaducts) with open shipping clearance
   const bridgeGeo = buildNationwideLandmarkGeometry('rainbow-bridge');
   bridgeGeo.computeBoundingBox();
   const bridgeSpanX = bridgeGeo.boundingBox.max.x - bridgeGeo.boundingBox.min.x;
-  assert.ok(bridgeSpanX >= 790 && bridgeSpanX <= 820, `Rainbow Bridge span expected ~798 m, got ${bridgeSpanX}`);
+  assert.ok(bridgeSpanX >= 1500 && bridgeSpanX <= 1620, `Rainbow Bridge span expected ~1570 m with approaches, got ${bridgeSpanX}`);
   const bridgeMesh = new THREE.Mesh(bridgeGeo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
   const shipRay = new THREE.Raycaster(new THREE.Vector3(0, 25, -30), new THREE.Vector3(0, 0, 1), 0, 60);
   assert.equal(shipRay.intersectObject(bridgeMesh).length, 0, 'Rainbow Bridge central shipping channel must stay open');
