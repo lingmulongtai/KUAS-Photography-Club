@@ -610,7 +610,7 @@ test('shared ShaderMaterials, prepareShaders, merged terminals/bridges, multi-en
   assert.equal(ctrl.trafficGroup.children.length, 2, 'ambient traffic must stay within 2 draw calls (body + lights)');
   assert.equal(ctrl.trafficGroup.visible, true, 'ambient traffic visible when within 48 km of Haneda');
   const jetMesh = ctrl.trafficGroup.getObjectByName('nationwide-ambient-airliners');
-  assert.equal(jetMesh.count, 3, 'expected 3 ambient airliners');
+  assert.equal(jetMesh.count, 4, 'expected 4 ambient airliners');
 
   const matA = new Float32Array(16);
   const matB = new Float32Array(16);
