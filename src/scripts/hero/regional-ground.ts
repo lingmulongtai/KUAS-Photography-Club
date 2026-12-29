@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {decodeTreeCover} from './tree-cover';
 import {decodedTexture,loadBinary,loadGrid, loadJSON, loadTexture, type GridMeta} from './data';
 import {ENV_GLSL,SHADOW_GLSL,type Env} from './env';
+import {SURFACE_WEATHER_GLSL,VALLEY_MIST_GLSL} from './valley-mist-glsl';
 import {BAY_HANDOFF,toLocal,type Box} from './geo';
 import {boundaryUniforms,HOME_BOUNDARY} from './regional-boundary';
 import {STREET_LAMPS_GLSL} from './street-lamps-glsl.ts';
@@ -237,6 +238,8 @@ const fragmentShader = `
   varying float vCurvature;
   ${ENV_GLSL}
   ${SHADOW_GLSL}
+  ${VALLEY_MIST_GLSL}
+  ${SURFACE_WEATHER_GLSL}
   ${HOME_BOUNDARY}
   ${STREET_LAMPS_GLSL}
   ${WATER_WAKE_GLSL}
@@ -485,6 +488,7 @@ const fragmentShader = `
     }
     lit=shade(albedo,n,vWorld,sh);
     if(uSnow>.001)lit=applySnowShading(lit,n,vWorld,sh,snowSheenCover);
+    if(uWetness>.004)lit=applySurfaceRainWeather(lit,albedo,n,vWorld,sh,snowCover);
     if(uCity>.01){
       // Photorealistic orthophoto-driven urban night lights across Kansai (Uji, Otsu, Seta, Kusatsu,
       // Moriyama, Hirakata, Nara, Osaka, Kobe), suppressing forested slopes, farmland, rivers, and
@@ -569,7 +573,7 @@ const fragmentShader = `
       }
     }
     }
-    gl_FragColor=vec4(fadeHorizon(applyHaze(lit,emit,vWorld),vWorld),1.);
+    gl_FragColor=vec4(fadeHorizon(applyValleyMistEmit(applyHaze(lit,emit,vWorld),emit,vWorld),vWorld),1.);
   }`;
 
 export async function regionalGround(scene:THREE.Scene,env:Env,hf:Heightfield,aniso:number,legacy:Box[],onPhoto:(layers:RegionalPhotoLayers)=>void,prepare:(model:THREE.Object3D)=>Promise<unknown>,upload:(photo:THREE.Texture,needed:()=>boolean)=>Promise<void>,onShadowDirty?:()=>void,uploadMesh?:(model:THREE.Object3D,needed:()=>boolean)=>Promise<void>,onPatchMounted?:(box:Box)=>void) {

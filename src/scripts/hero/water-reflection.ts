@@ -402,6 +402,8 @@ export function createWaterReflection(
   let lastReflSunY = NaN;
   let lastReflSunZ = NaN;
   let lastReflRainbow = NaN;
+  let lastReflMistDensity = NaN;
+  let lastReflWetness = NaN;
   let lastReflCamX = NaN;
   let lastReflCamY = NaN;
   let lastReflCamZ = NaN;
@@ -459,6 +461,8 @@ export function createWaterReflection(
     lastReflCamX = NaN;
     lastReflOriginOx = NaN;
     lastReflRainbow = NaN;
+    lastReflMistDensity = NaN;
+    lastReflWetness = NaN;
     lastSiteId = null;
     lastRenderMs = -Infinity;
   };
@@ -640,6 +644,15 @@ export function createWaterReflection(
         !Number.isFinite(lastReflRainbow) ||
         Math.abs(curRainbow - lastReflRainbow) > 0.025 ||
         ((curRainbow <= 0.004) !== (lastReflRainbow <= 0.004));
+      const curMistDensity = env.uValleyMist?.value.x ?? 0;
+      const curWetness = env.uWetness?.value ?? 0;
+      const reflWeatherChanged =
+        !Number.isFinite(lastReflMistDensity) ||
+        Math.abs(curMistDensity - lastReflMistDensity) > 0.00012 ||
+        ((curMistDensity <= 1e-5) !== (lastReflMistDensity <= 1e-5)) ||
+        !Number.isFinite(lastReflWetness) ||
+        Math.abs(curWetness - lastReflWetness) > 0.04 ||
+        ((curWetness <= 0.004) !== (lastReflWetness <= 0.004));
       const reflOriginChanged =
         !Number.isFinite(lastReflOriginOx) ||
         o.ox !== lastReflOriginOx ||
@@ -660,7 +673,7 @@ export function createWaterReflection(
         reflOriginChanged ||
         siteId !== lastSiteId;
       const motionDue = !Number.isFinite(lastRenderMs) || nowMs - lastRenderMs >= minMotionIntervalMs;
-      const needRender = forceRender || ((reflCamMoved || reflSunMoved || reflRainbowChanged) && motionDue);
+      const needRender = forceRender || ((reflCamMoved || reflSunMoved || reflRainbowChanged || reflWeatherChanged) && motionDue);
       const rt = needRender ? ensureTarget(rtW, rtH) : target!;
       const planeY = picked!.site.y;
 
@@ -740,6 +753,8 @@ export function createWaterReflection(
         lastReflSunY = sun.y;
         lastReflSunZ = sun.z;
         lastReflRainbow = curRainbow;
+        lastReflMistDensity = curMistDensity;
+        lastReflWetness = curWetness;
         lastReflCamX = camera.position.x;
         lastReflCamY = camera.position.y;
         lastReflCamZ = camera.position.z;

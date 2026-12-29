@@ -14,6 +14,7 @@ import type {Skyline} from './regional-skyline-data';
 import {json} from '../kansai/sources';
 import {SHADOW_LAYER} from './shadow';
 import {ENV_GLSL,SHADOW_GLSL,type Env} from './env';
+import {SURFACE_WEATHER_GLSL,VALLEY_MIST_GLSL} from './valley-mist-glsl';
 import {M_PER_DEG_LAT, M_PER_DEG_LON, ORIGIN, toLocal, type Box} from './geo';
 import {regionalBudgetForTier,type RegionalQualityBudget} from './adaptive-quality';
 import {inOsakaLandmarkMask} from './osaka-landmarks';
@@ -54,7 +55,7 @@ function streetMaterial(env:Env,boundary:Boundary){
         vNormal=mat3(modelMatrix)*normal;vColor=surface.rgb;
         gl_Position=projectionMatrix*viewMatrix*vec4(vWorld,1.);
       }`,
-    fragmentShader:`${ENV_GLSL} ${SHADOW_GLSL} ${HOME_BOUNDARY}
+    fragmentShader:`${ENV_GLSL} ${SHADOW_GLSL} ${VALLEY_MIST_GLSL} ${SURFACE_WEATHER_GLSL} ${HOME_BOUNDARY}
       varying vec3 vWorld,vNormal,vColor;
       void main(){
         // Compute screen-space derivatives and sun shadow in uniform control flow before discard.
@@ -66,7 +67,12 @@ function streetMaterial(env:Env,boundary:Boundary){
         bool inKansaiWater=(vWorld.x>-76000. && vWorld.x<-18000. && vWorld.z>27000. && vWorld.z<68000.)
                         || (vWorld.x>8000. && vWorld.x<48000. && vWorld.z>-42000. && vWorld.z<8000.);
         if(owner(vWorld.xz)==0 && !inKansaiWater)discard;
-        vec3 color=shade(seasonalSurface(pow(vColor,vec3(2.2)),n,vWorld),n,vWorld,sh);
+        vec3 baseAlb=pow(vColor,vec3(2.2));
+        float snowCov=uSnow>.001&&uSnowLatScale>.001?snowCoverAt(n,vWorld,0.):0.;
+        vec3 surfAlb=snowCov>.01?snowMixAlbedo(baseAlb,vWorld,snowCov):baseAlb;
+        vec3 color=shade(surfAlb,n,vWorld,sh);
+        if(snowCov>.01)color=applySnowShading(color,n,vWorld,sh,snowCov);
+        if(uWetness>.004)color=applySurfaceRainWeather(color,baseAlb,n,vWorld,sh,snowCov);
         vec3 emit=vec3(0.);
         if(uCity>.01 && n.y>.5){
           // Warm jittered streetlamp pools & distant avenue ribbons matching Kyoto's night roads
@@ -84,7 +90,7 @@ function streetMaterial(env:Env,boundary:Boundary){
           vec3 lampCol=mix(vec3(1.,.68,.36),vec3(1.,.84,.62),step(.62,s)*.65+roadBright*.35);
           emit=lampCol*(.016+.056*soft+farGlow*(.024+.028*roadBright))*uCity*cityLightShimmer(vWorld);
         }
-        gl_FragColor=vec4(applyHaze(color,emit,vWorld),1.);
+        gl_FragColor=vec4(applyValleyMistEmit(applyHaze(color,emit,vWorld),emit,vWorld),1.);
       }`});
 }
 

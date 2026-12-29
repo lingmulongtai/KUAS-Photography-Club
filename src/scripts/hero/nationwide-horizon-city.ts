@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ENV_GLSL, type Env as SceneEnv } from './env.ts';
+import { SURFACE_WEATHER_GLSL, VALLEY_MIST_GLSL } from './valley-mist-glsl.ts';
 import { toLocal, type Box } from './geo.ts';
 import type { SkylineCbd } from './nationwide-city-math.ts';
 import { releaseAttributeOnUpload } from './geometry-memory.ts';
@@ -444,6 +445,8 @@ export function createHorizonCityMaterial(
     `,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
+      ${VALLEY_MIST_GLSL}
+      ${SURFACE_WEATHER_GLSL}
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vColor;
@@ -500,6 +503,10 @@ export function createHorizonCityMaterial(
         lit *= mix(1.0, faceK, 0.44);
         lit += albedo * vec3(0.015, 0.020, 0.032) * uCity * faceK;
 
+        if (uWetness > 0.004) {
+          lit = applySurfaceRainWeather(lit, albedo, n, vWorld, 1.0, 0.0);
+        }
+
         if (glassMask > 0.01) {
           vec3 viewW = normalize(vWorld - cameraPosition);
           float ndotv = clamp(dot(-viewW, n), 0.0, 1.0);
@@ -514,7 +521,7 @@ export function createHorizonCityMaterial(
           lit += (skyRefl * fres * mix(0.16, 0.44, dayKeep) + uSunLight * sunGlint) * glassMask;
         }
 
-        vec3 finalCol = applyHaze(lit, emit, vWorld);
+        vec3 finalCol = applyValleyMistEmit(applyHaze(lit, emit, vWorld), emit, vWorld);
         float rad = length(vWorld - cameraPosition);
         float farFade = smoothstep(9200.0, 11800.0, rad);
         if (farFade > 0.001) {
