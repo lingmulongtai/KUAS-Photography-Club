@@ -496,10 +496,102 @@ export interface AirlinerFlightState {
   flightPathYawDeg?: number;
   /** Continuous phase for subtle atmospheric micro-turbulence (rad). */
   turbulencePhase?: number;
+  /** Live atmospheric wind-from direction in degrees (aviation METAR convention, 0..360). */
+  windDirDeg?: number;
+  /** Live atmospheric wind speed in knots (altitude-sheared & weather-modulated). */
+  windSpeedKt?: number;
+  /** Live signed crosswind component in knots relative to active runway/nose (+ from right). */
+  crosswindKt?: number;
+  /** Live normalized atmospheric turbulence intensity in [0, 1] (modulated by weather & gusts). */
+  turbulenceLevel?: number;
 }
 
 /** Alias for `AirlinerFlightState`. */
 export type AirlinerState = AirlinerFlightState;
+
+export interface AirlinerWindSample {
+  /** Direction wind is blowing FROM in degrees (METAR convention, 0..360). */
+  dirDeg: number;
+  /** Wind speed in knots. */
+  speedKt: number;
+  /** Horizontal wind velocity vector in world m/s (direction air moves TOWARD). */
+  windVxMps: number;
+  windVzMps: number;
+  /** Instantaneous coherent gust multiplier (~0.75..1.45). */
+  gustFactor: number;
+  /** Normalized turbulence severity in [0, 1] (scales roll/pitch gusts & wind-shear audio). */
+  turbLevel: number;
+}
+
+const _windScratch: AirlinerWindSample = {
+  dirDeg: 295,
+  speedKt: 7,
+  windVxMps: 0,
+  windVzMps: 0,
+  gustFactor: 1,
+  turbLevel: 0.15,
+};
+
+/**
+ * Pure, deterministic, altitude-sheared atmospheric wind & coherent gust model across Japan.
+ * - Surface winds sit around a realistic coastal breeze (6-11 kt clear, 14-24 kt in rain/snow)
+ * - Veers clockwise (+18 deg) and strengthens smoothly aloft (22-42 kt at 3,000 m+)
+ * - Coherent multi-frequency gust waves avoid robotic static feel while keeping landings smooth.
+ */
+export function evaluateAirlinerWind(
+  x: number,
+  y: number,
+  z: number,
+  timeSec: number,
+  weatherRain = 0,
+  weatherSnow = 0,
+  cloudVeil = 0,
+  out?: AirlinerWindSample,
+): AirlinerWindSample {
+  const safeX = Number.isFinite(x) ? x : 0;
+  const safeY = Number.isFinite(y) ? Math.max(0, y) : 0;
+  const safeZ = Number.isFinite(z) ? z : 0;
+  const t = Number.isFinite(timeSec) ? timeSec : 0;
+  const rain = clamp(Number.isFinite(weatherRain) ? weatherRain : 0, 0, 1);
+  const snow = clamp(Number.isFinite(weatherSnow) ? weatherSnow : 0, 0, 1);
+  const cloud = clamp(Number.isFinite(cloudVeil) ? cloudVeil : 0, 0, 1);
+  const storm = clamp(Math.max(rain, snow * 0.85), 0, 1);
+
+  // Smooth regional variation + classic Ekman altitude veer (+18 deg from surface to 3,500 m)
+  const altBlend = smooth01(safeY, 120, 3600);
+  const regionWave = Math.sin(safeX * 1.4e-5 + safeZ * 1.1e-5 + t * 0.008) * 18;
+  const dirDeg = wrapAngle360(292 + regionWave + altBlend * 18 + storm * 24);
+
+  // Coherent multi-frequency gust envelope (~0.08..0.24 Hz)
+  const gustWave =
+    Math.sin(t * 0.52 + safeX * 9e-5) * 0.52 +
+    Math.sin(t * 1.17 + safeZ * 1.3e-4 + 1.1) * 0.31 +
+    Math.sin(t * 2.05 + 2.4) * 0.17;
+  const gustFactor = clamp(1 + gustWave * (0.16 + storm * 0.28 + cloud * 0.12), 0.65, 1.55);
+
+  const baseSurfaceKt = 6.5 + Math.sin(safeX * 2.1e-5 - safeZ * 1.7e-5) * 2.2 + storm * 11.5 + cloud * 3.0;
+  const aloftAddKt = altBlend * (21 + storm * 10);
+  const speedKt = clamp((baseSurfaceKt + aloftAddKt) * gustFactor, 2, 58);
+
+  const speedMps = speedKt / 1.943844;
+  // Wind blows FROM dirDeg -> air mass moves TOWARD (dirDeg + 180)
+  const towardRad = (dirDeg + 180) * RAD;
+  const windVxMps = Math.sin(towardRad) * speedMps;
+  const windVzMps = -Math.cos(towardRad) * speedMps;
+
+  const turbLevel = clamp(0.12 + storm * 0.56 + cloud * 0.24 + Math.max(0, gustFactor - 1) * 0.45, 0, 1);
+
+  if (out) {
+    out.dirDeg = dirDeg;
+    out.speedKt = speedKt;
+    out.windVxMps = windVxMps;
+    out.windVzMps = windVzMps;
+    out.gustFactor = gustFactor;
+    out.turbLevel = turbLevel;
+    return out;
+  }
+  return { dirDeg, speedKt, windVxMps, windVzMps, gustFactor, turbLevel };
+}
 
 export interface AirlinerFlightInput {
   /** Roll / nosewheel steer in [-1, 1] (-1 = left, +1 = right). */
@@ -518,6 +610,12 @@ export interface AirlinerFlightInput {
   assist?: boolean;
   /** Optional high-altitude cruise warp toggle (up to 650 m/s when AGL > 1,500 m). */
   cruiseWarp?: boolean;
+  /** Optional live rain intensity in [0, 1] driving wind gusts and approach turbulence. */
+  weatherRain?: number;
+  /** Optional live snow intensity in [0, 1] driving winter crosswinds and gusts. */
+  weatherSnow?: number;
+  /** Optional cloud immersion density in [0, 1] driving in-cloud turbulence. */
+  cloudVeil?: number;
 }
 
 export interface AirlinerChaseCameraState {
@@ -1714,6 +1812,23 @@ export function stepAirlinerFlight(
     state.activeRunwayId = guidance.runway.runwayId;
   }
 
+  // Evaluate coherent altitude-sheared wind & weather-modulated turbulence (zero GC via scratch)
+  const wind = evaluateAirlinerWind(
+    state.x,
+    state.y,
+    state.z,
+    state.turbulencePhase as number,
+    input.weatherRain ?? 0,
+    input.weatherSnow ?? 0,
+    input.cloudVeil ?? 0,
+    _windScratch,
+  );
+  state.windDirDeg = wind.dirDeg;
+  state.windSpeedKt = wind.speedKt;
+  const refHdg = guidance ? guidance.runway.headingDeg : state.yawDeg;
+  state.crosswindKt = Math.sin((wind.dirDeg - refHdg) * RAD) * wind.speedKt;
+  state.turbulenceLevel = wind.turbLevel;
+
   const prevX = state.x;
   const prevY = state.y;
   const prevZ = state.z;
@@ -2041,17 +2156,20 @@ export function stepAirlinerFlight(
   let pitchRateRadForG = 0;
   let baseG = 1.0;
 
-  // Subtle multi-frequency atmospheric turbulence (scaled gently by speed; damped out on final flare for precision)
+  // Coherent multi-frequency atmospheric turbulence scaled by speed & live weather severity
+  // (gently damped during Assist ON final flare for precision, full weather feel in Assist OFF)
   const turbT = state.turbulencePhase as number;
-  const flareQuiet = guidance && guidance.overRunway && guidance.wheelAglM < 25 ? 0.25 : 1.0;
-  const turbAmp = smooth01(state.speed, 45, 165) * flareQuiet;
+  const flareQuiet =
+    guidance && guidance.overRunway && guidance.wheelAglM < 25 ? (assist ? 0.20 : 0.48) : 1.0;
+  const weatherBoost = 0.85 + wind.turbLevel * (assist ? 0.85 : 1.55);
+  const turbAmp = smooth01(state.speed, 45, 165) * flareQuiet * weatherBoost;
   const turbRollGust =
     (Math.sin(turbT * 1.37) * 0.55 + Math.sin(turbT * 2.91 + 1.4) * 0.30 + Math.sin(turbT * 5.3 + 0.6) * 0.15) *
-    0.42 *
+    0.46 *
     turbAmp;
   const turbPitchGust =
     (Math.sin(turbT * 1.13 + 2.1) * 0.55 + Math.sin(turbT * 2.47 + 0.4) * 0.30 + Math.sin(turbT * 4.7 + 1.9) * 0.15) *
-    0.18 *
+    0.20 *
     turbAmp;
 
   if (assist) {
@@ -2393,8 +2511,10 @@ export function stepAirlinerFlight(
   const minZ = bounds[1] + AIRLINER_BOUNDS_MARGIN;
   const maxZ = bounds[3] - AIRLINER_BOUNDS_MARGIN;
 
-  state.x = clamp(state.x + (flightDirX * state.speed * dt) / localScale.sx, minX, maxX);
-  state.z = clamp(state.z + (flightDirZ * state.speed * dt) / localScale.sy, minZ, maxZ);
+  // Gentle real crosswind advection in manual Assist OFF flight (rewards authentic crab-and-decrab on final!)
+  const windDriftScale = !assist && !cruiseWarp ? smooth01(state.wheelAgl, 2, 18) * 0.26 : 0;
+  state.x = clamp(state.x + ((flightDirX * state.speed + wind.windVxMps * windDriftScale) * dt) / localScale.sx, minX, maxX);
+  state.z = clamp(state.z + ((flightDirZ * state.speed + wind.windVzMps * windDriftScale) * dt) / localScale.sy, minZ, maxZ);
   state.y = Math.min(AIRLINER_CEILING, state.y + vy * dt);
 
   // Check runway / airfield contact vs terrain/building safety floor
@@ -2460,7 +2580,7 @@ export function stepAirlinerFlight(
       state.gearSquatVel = clamp(2.4 + sinkMps * 1.4, 2.2, 8.8);
       state.wingFlexVel = clamp(-3.2 - sinkMps * 1.45, -10.5, -2.6);
       state.gLoad = clamp(1.2 + sinkMps * 0.28, 1.2, 2.8);
-      state.cameraShake = clamp(0.30 + sinkMps * 0.16, 0.30, 1.0);
+      state.cameraShake = clamp(0.34 + sinkMps * 0.18, 0.34, 1.0);
       state.rolloutRumble = clamp(0.42 + smooth01(state.speed, 20, 72) * 0.26, 0, 1);
       state.bankDeg *= 0.25;
       state.pitchDeg = clamp(state.pitchDeg, -1, 6);

@@ -2350,12 +2350,15 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
   const spawnMainTouchdownSmoke = (state: AirlinerFlightState, sx: number, sy: number) => {
     planeRoot.updateMatrix();
     const sinkMps = clamp(state.touchdown?.sinkMps ?? 1.5, 0.5, 6.0);
-    const intensity = smooth01(sinkMps, 0.6, 4.5);
-    const count = 8 + Math.round(intensity * 6);
+    const intensity = smooth01(sinkMps, 0.5, 4.2);
+    const count = 10 + Math.round(intensity * 6);
+    const yawRad = state.yawDeg * RAD;
+    const rightX = Math.cos(yawRad);
+    const rightZ = Math.sin(yawRad);
     for (let burst = 0; burst < count; burst++) {
       const side = burst % 2 === 0 ? -1 : 1;
-      const zOff = 1.6 + ((burst % 4) - 1.5) * 0.48;
-      const lateralV = side * (1.4 + (burst % 3) * 0.55 + intensity * 0.9);
+      const zOff = 1.55 + ((burst % 4) - 1.5) * 0.52;
+      const lateralV = side * (1.8 + (burst % 3) * 0.65 + intensity * 1.1);
       emitPuff(
         state,
         sx,
@@ -2363,13 +2366,13 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
         side * 4.85,
         -3.95,
         zOff,
-        lateralV,
-        1.65 + (burst % 3) * 0.58 + intensity * 0.85,
-        0,
-        0.16,
-        1.45 + (burst % 3) * 0.30 + intensity * 0.35,
-        2.3 + intensity * 1.1,
-        7.4 + intensity * 3.6,
+        rightX * lateralV,
+        1.85 + (burst % 3) * 0.62 + intensity * 0.95,
+        rightZ * lateralV,
+        0.14,
+        1.75 + (burst % 3) * 0.34 + intensity * 0.42,
+        2.9 + intensity * 1.35,
+        9.0 + intensity * 4.2,
         0,
       );
     }
@@ -2377,8 +2380,12 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
 
   const spawnNoseTouchdownSmoke = (state: AirlinerFlightState, sx: number, sy: number) => {
     planeRoot.updateMatrix();
+    const yawRad = state.yawDeg * RAD;
+    const rightX = Math.cos(yawRad);
+    const rightZ = Math.sin(yawRad);
     for (let i = 0; i < 4; i++) {
       const side = i % 2 === 0 ? -1 : 1;
+      const lateralV = side * (1.2 + i * 0.3);
       emitPuff(
         state,
         sx,
@@ -2386,9 +2393,9 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
         side * 0.42,
         -4.02,
         -21.2 + (i - 1.5) * 0.25,
-        side * (1.2 + i * 0.3),
+        rightX * lateralV,
         1.25 + (i % 2) * 0.45,
-        0,
+        rightZ * lateralV,
         0.18,
         1.15 + (i % 2) * 0.22,
         1.7,
@@ -2750,6 +2757,145 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
       lightMat.dispose();
       smokeMat.dispose();
       contrails.dispose();
+    },
+  };
+}
+
+export interface AirlinerGroundShadowRig {
+  mesh: THREE.Mesh;
+  setVisible(visible: boolean): void;
+  update(
+    state: AirlinerFlightState,
+    groundY: number,
+    renderX: number,
+    renderZ: number,
+  ): void;
+  dispose(): void;
+}
+
+/**
+ * Ground-hugging soft analytical Boeing 787-8 silhouette contact shadow mounted cleanly at scene
+ * level (outside `PlayerAirlinerRig.group`, preserving the <=18 draw-call rig invariant).
+ * Automatically hides above 160 m AGL (0 GPU cost in cruise) and tightens/deepens smoothly during
+ * final approach, flare, touchdown, and rollout for instant AERIS-grade height perception.
+ */
+export function createAirlinerGroundShadow(env: Env): AirlinerGroundShadowRig {
+  const geo = new THREE.PlaneGeometry(88, 88);
+  geo.rotateX(-Math.PI * 0.5);
+
+  const uAglM = { value: 200 };
+  const uBankRad = { value: 0 };
+
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uSunDir: env.uSunDir,
+      uAglM,
+      uBankRad,
+    },
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -5,
+    vertexShader: /* glsl */ `
+      varying vec2 vLocalXZ;
+      void main() {
+        vLocalXZ = position.xz;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uSunDir;
+      uniform float uAglM;
+      uniform float uBankRad;
+      varying vec2 vLocalXZ;
+
+      float sdSeg(vec2 p, vec2 a, vec2 b, float rA, float rB) {
+        vec2 pa = p - a;
+        vec2 ba = b - a;
+        float h = clamp(dot(pa, ba) / max(1e-4, dot(ba, ba)), 0.0, 1.0);
+        return length(pa - ba * h) - mix(rA, rB, h);
+      }
+
+      void main() {
+        // Foreshorten wingspan slightly with aircraft bank angle
+        float wingCos = max(0.35, cos(uBankRad));
+        vec2 p = vec2(abs(vLocalXZ.x) / wingCos, vLocalXZ.y);
+
+        // Authentic tapered Boeing 787-8 top-down planform SDF (nose at -Z, tailcone at +Z)
+        float dNose = sdSeg(p, vec2(0.0, -26.5), vec2(0.0, -14.0), 0.95, 2.85);
+        float dBarrel = sdSeg(p, vec2(0.0, -14.0), vec2(0.0, 11.5), 2.85, 2.85);
+        float dTailcone = sdSeg(p, vec2(0.0, 11.5), vec2(0.0, 26.8), 2.85, 0.72);
+        float dFuse = min(dNose, min(dBarrel, dTailcone));
+        // Swept main wing (root z=-2.0 to raked tip x=29.2, z=11.8)
+        float dWing = sdSeg(p, vec2(2.4, -2.0), vec2(29.2, 11.8), 4.6, 1.15);
+        // Twin underwing GEnx-1B nacelles
+        float dEng = sdSeg(p, vec2(9.6, -7.2), vec2(9.6, -1.6), 1.75, 1.45);
+        // Swept horizontal tailplane
+        float dTail = sdSeg(p, vec2(1.0, 21.6), vec2(10.6, 26.2), 2.25, 0.85);
+
+        float d = min(min(dFuse, dWing), min(dEng, dTail));
+
+        // Physically motivated penumbra softening & fade with wheel height AGL (0..160 m)
+        float aglT = clamp(uAglM / 160.0, 0.0, 1.0);
+        float blur = mix(1.35, 11.5, aglT);
+        float mask = 1.0 - smoothstep(-blur * 0.35, blur, d);
+
+        // Tighter extra under-belly + main-gear contact ambient occlusion below 10 m AGL
+        float contactT = 1.0 - smoothstep(0.0, 10.0, uAglM);
+        float dBelly = sdSeg(p, vec2(0.0, -20.5), vec2(0.0, 12.0), 2.1, 3.2);
+        float contactMask = (1.0 - smoothstep(-0.8, 2.8, dBelly)) * contactT;
+
+        // Smooth edge feather near the 44 m quad boundary so high-AGL penumbra never clips sharply
+        float edgeDist = max(abs(vLocalXZ.x), abs(vLocalXZ.y));
+        float edgeFade = 1.0 - smoothstep(38.0, 44.0, edgeDist);
+
+        // Subtle apron/daylight calibration so shadow never looks harsh at midnight
+        float sunVis = mix(0.28, 1.0, smoothstep(-0.08, 0.18, uSunDir.y));
+        float alpha = clamp((mask * mix(0.46, 0.0, aglT * aglT) + contactMask * 0.28) * sunVis * edgeFade, 0.0, 0.68);
+        if (alpha < 0.005) discard;
+        gl_FragColor = vec4(0.02, 0.028, 0.042, alpha);
+      }
+    `,
+  });
+  mat.customProgramCacheKey = () => 'airliner-contact-shadow-v1';
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'player-airliner-ground-shadow';
+  mesh.frustumCulled = false;
+  mesh.visible = false;
+  mesh.renderOrder = 2;
+
+  return {
+    mesh,
+    setVisible(visible: boolean) {
+      mesh.visible = visible;
+    },
+    update(state, groundY, renderX, renderZ) {
+      const agl = Number.isFinite(state.wheelAgl) ? Math.max(0, state.wheelAgl) : Math.max(0, state.y - groundY);
+      if (!Number.isFinite(groundY) || agl >= 160) {
+        mesh.visible = false;
+        return;
+      }
+      // Gently project shadow away from sun azimuth in true-metre render space; fades smoothly near sunrise/sunset
+      // and converges dead-center under the wheels at touchdown (wheelAgl = 0)!
+      const sun = env.uSunDir.value;
+      const sunFade = smooth01(sun.y, 0.02, 0.14);
+      const elev = Math.max(0.26, sun.y);
+      const projDist = Math.min(agl, 48) * 0.36 * sunFade;
+      const offX = clamp((-sun.x / elev) * projDist, -26, 26);
+      const offZ = clamp((-sun.z / elev) * projDist, -26, 26);
+
+      mesh.position.set(renderX + offX, groundY + 0.24, renderZ + offZ);
+      mesh.rotation.set(0, -state.yawDeg * RAD, 0);
+      uAglM.value = agl;
+      uBankRad.value = clamp(state.bankDeg, -70, 70) * RAD;
+      mesh.visible = true;
+      mesh.updateMatrixWorld(true);
+    },
+    dispose() {
+      geo.dispose();
+      mat.dispose();
     },
   };
 }

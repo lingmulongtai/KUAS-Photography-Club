@@ -13,6 +13,7 @@ import {
   getAirportTerminalSpec,
   isKansaiAirport,
   metricScaleAtLat,
+  parseRunwayDesignators,
   resolveAirportMeta,
   resolveRunwayTaxiSide,
   type AirportId,
@@ -38,6 +39,7 @@ export {
   getAirportTerminalSpec,
   inAirportBuildingMask,
   inAirportClearing,
+  parseRunwayDesignators,
   resolveAirportLedgerElevation,
   resolveAirportMeta,
   type AirportApproachRunwayOption,
@@ -499,10 +501,82 @@ function pushApronFloodlight(
   }
 }
 
+/** Non-overlapping ICAO Annex 14 block-stroke glyph rectangles [x0, y0, x1, y1] in [-1..1] x [-1..1]. */
+const RUNWAY_GLYPHS: Record<string, readonly (readonly [number, number, number, number])[]> = {
+  '0': [[-1, 0.72, 1, 1], [-1, -1, 1, -0.72], [-1, -0.72, -0.64, 0.72], [0.64, -0.72, 1, 0.72]],
+  '1': [[0.06, -0.74, 0.44, 1], [-0.36, 0.66, 0.06, 0.94], [-0.55, -1, 0.85, -0.74]],
+  '2': [[-1, 0.72, 1, 1], [0.64, 0.14, 1, 0.72], [-1, -0.14, 1, 0.14], [-1, -0.72, -0.64, -0.14], [-1, -1, 1, -0.72]],
+  '3': [[-1, 0.72, 1, 1], [-0.68, -0.14, 0.64, 0.14], [-1, -1, 1, -0.72], [0.64, -0.72, 1, 0.72]],
+  '4': [[-1, 0.14, -0.64, 1], [-1, -0.14, 0.42, 0.14], [0.42, -1, 0.78, 1]],
+  '5': [[-1, 0.72, 1, 1], [-1, 0.14, -0.64, 0.72], [-1, -0.14, 1, 0.14], [0.64, -0.72, 1, -0.14], [-1, -1, 1, -0.72]],
+  '6': [[-1, 0.72, 1, 1], [-1, -0.72, -0.64, 0.72], [-0.64, -0.14, 1, 0.14], [0.64, -0.72, 1, -0.14], [-1, -1, 1, -0.72]],
+  '7': [[-1, 0.72, 1, 1], [-1, 0.42, -0.64, 0.72], [0.56, -1, 0.94, 0.72]],
+  '8': [[-1, 0.72, 1, 1], [-0.64, -0.14, 0.64, 0.14], [-1, -1, 1, -0.72], [-1, -0.72, -0.64, 0.72], [0.64, -0.72, 1, 0.72]],
+  '9': [[-1, 0.72, 1, 1], [-1, -0.14, -0.64, 0.72], [-0.64, -0.14, 0.64, 0.14], [0.64, -0.72, 1, 0.72], [-1, -1, 1, -0.72]],
+  L: [[-0.90, -0.72, -0.52, 1], [-0.90, -1, 0.90, -0.72]],
+  R: [[-0.92, -1, -0.56, 1], [-0.56, 0.72, 0.82, 1], [0.46, 0.14, 0.82, 0.72], [-0.56, -0.12, 0.82, 0.14], [0.38, -1, 0.78, -0.12]],
+  C: [[-0.92, 0.72, 0.92, 1], [-0.92, -0.72, -0.56, 0.72], [-0.92, -1, 0.92, -0.72]],
+};
+
+/**
+ * Paint a crisp ICAO runway designator (e.g. '32L', '14R', '09') upright for pilots approaching
+ * threshold `dir` (-1 = start threshold looking +along; +1 = end threshold looking -along).
+ * Merged straight into the existing airport solid MeshBuilder (0 extra draw calls).
+ */
+function pushRunwayDesignator(
+  b: MeshBuilder,
+  f: LocalFrame,
+  dir: -1 | 1,
+  halfL: number,
+  width: number,
+  y: number,
+  designator: string,
+  paint: RGB,
+) {
+  const clean = designator.trim().toUpperCase();
+  if (!clean) return;
+  const digits = clean.slice(0, 2);
+  const letter = clean.length >= 3 ? clean[2] : '';
+  const scale = Math.min(1, width / 56);
+  const fwd = -dir; // +1 at start threshold (dir=-1), -1 at end threshold (dir=+1)
+
+  const pushGlyph = (ch: string, centerAlong: number, centerAcross: number, halfW: number, halfH: number) => {
+    const rects = RUNWAY_GLYPHS[ch];
+    if (!rects) return;
+    for (const [x0, y0, x1, y1] of rects) {
+      const a0 = centerAlong + fwd * y0 * halfH;
+      const a1 = centerAlong + fwd * y1 * halfH;
+      const c0 = centerAcross + fwd * x0 * halfW;
+      const c1 = centerAcross + fwd * x1 * halfW;
+      const p0 = toWorld(f, a0, c0, y);
+      const p1 = toWorld(f, a0, c1, y);
+      const p2 = toWorld(f, a1, c1, y);
+      const p3 = toWorld(f, a1, c0, y);
+      pushTopQuad(b, p0, p1, p2, p3, paint);
+    }
+  };
+
+  // Place 2-digit runway number cleanly past piano keys (-halfL+46) and ahead of first centerline dash (-halfL+90)
+  const numAlong = dir * (halfL - (letter ? 75 : 68));
+  const halfH = 5.6 * scale;
+  const halfW = 2.25 * scale;
+  const digitSep = 3.15 * scale;
+  if (digits.length === 2) {
+    pushGlyph(digits[0], numAlong, -fwd * digitSep, halfW, halfH);
+    pushGlyph(digits[1], numAlong, fwd * digitSep, halfW, halfH);
+  } else {
+    pushGlyph(digits[0], numAlong, 0, halfW, halfH);
+  }
+  if (letter) {
+    // ICAO Annex 14: L/R/C letter sits directly below the runway number (closer to threshold)
+    pushGlyph(letter, dir * (halfL - 58.5), 0, 2.35 * scale, 4.1 * scale);
+  }
+}
+
 /**
  * Build a complete high-detail runway with grooved asphalt texture, tire-skid touchdown zones,
- * piano-key thresholds, aiming points, centerline dashes, ICAO-accurate PAPI (left side abeam
- * aiming point: inner 2 RED, outer 2 WHITE), and bright full-spectrum night airfield lighting.
+ * painted ICAO runway designators (e.g. 32L/14R), distance-remaining boards, piano-key thresholds,
+ * aiming points, centerline dashes, ICAO-accurate PAPI, and bright full-spectrum night lighting.
  */
 function pushRunway(
   b: MeshBuilder,
@@ -510,7 +584,13 @@ function pushRunway(
   length: number,
   width: number,
   y: number,
-  opts?: { approachLen?: number; overWater?: boolean; papiSides?: [1 | -1, 1 | -1]; ilsFurnitureSide?: 1 | -1 },
+  opts?: {
+    approachLen?: number;
+    overWater?: boolean;
+    papiSides?: [1 | -1, 1 | -1];
+    ilsFurnitureSide?: 1 | -1;
+    designators?: [string, string];
+  },
 ) {
   const asphalt: RGB = [0.092, 0.097, 0.105];
   const shoulder: RGB = [0.145, 0.150, 0.156];
@@ -551,7 +631,7 @@ function pushRunway(
   }
   // Piano-key threshold stripes, aiming point blocks (300 m) & touchdown zone (TDZ) pairs
   const bars = width >= 55 ? 6 : 4;
-  for (const dir of [-1, 1]) {
+  for (const dir of [-1, 1] as const) {
     for (let k = 1; k <= bars; k++) {
       const across = (k / (bars + 0.6)) * (halfW - 4.2);
       for (const side of [-1, 1]) {
@@ -567,6 +647,29 @@ function pushRunway(
           pushStripTop(b, f, dir * (halfL - d), side * (halfW * 0.34), y + 0.21, 24, 3.3, paint);
         }
       }
+    }
+    const des = opts?.designators?.[dir === -1 ? 0 : 1];
+    if (des && length >= 1100) {
+      pushRunwayDesignator(b, f, dir, halfL, width, y + 0.215, des, paint);
+    }
+  }
+
+  // ICAO black/white airfield distance-remaining marker boards every 300 m (~1,000 ft) on the non-taxiway
+  // side of the runway (completely clear of taxiway connectors & PAPI), double-faced along ±along (0 extra draw calls)
+  if (length >= 1400) {
+    const signCasing: RGB = [0.065, 0.072, 0.082];
+    const signFace: RGB = [0.84, 0.86, 0.88];
+    const signSide = -(opts?.ilsFurnitureSide ?? 1);
+    const signAcross = signSide * (halfW + 13.5);
+    const numMarkers = Math.min(13, Math.floor((length - 320) / 300));
+    const spanStart = -((numMarkers - 1) * 300) * 0.5;
+    for (let k = 0; k < numMarkers; k++) {
+      const along = spanStart + k * 300;
+      if (Math.abs(Math.abs(along) - (halfL - 340)) < 40) continue; // keep clear of PAPI arrays
+      pushBox(b, f, along, signAcross, y, 0.48, 1.85, 1.35, signCasing, { skipBottom: true });
+      // Crisp illuminated sign faces on BOTH approach faces (+along and -along) outside the 0.48 m housing
+      pushBox(b, f, along - 0.27, signAcross, y + 0.22, 0.08, 1.40, 0.90, signFace, { emit: 0.44, skipBottom: true });
+      pushBox(b, f, along + 0.27, signAcross, y + 0.22, 0.08, 1.40, 0.90, signFace, { emit: 0.44, skipBottom: true });
     }
   }
 
@@ -740,9 +843,18 @@ function pushTaxiway(
         addLight(b, toWorld(f, s + 12, a, y + 0.95), [0.08, 0.44, 1.0], 3.7, 0);
       }
     }
-    // Runway Guard Lights ("wig-wags" — alternating flashing golden amber) + red stop bar at runway holding point
+    // Runway Guard Lights ("wig-wags" — alternating flashing golden amber), red stop bar & ICAO mandatory red hold-short sign boards
     if (wigwags && Math.abs(runwayAcross) < 1) {
       const holdAcross = runwayAcross + signToTaxi * 68;
+      const signHousing: RGB = [0.12, 0.13, 0.15];
+      const holdRed: RGB = [0.80, 0.11, 0.09];
+      for (const sideS of [-1, 1] as const) {
+        pushBox(b, f, s + sideS * 16.2, holdAcross, y, 2.4, 0.55, 1.15, signHousing, { skipBottom: true });
+        pushBox(b, f, s + sideS * 16.2, holdAcross + signToTaxi * 0.30, y + 0.18, 2.05, 0.10, 0.78, holdRed, {
+          emit: 0.55,
+          skipBottom: true,
+        });
+      }
       addLight(b, toWorld(f, s - 14, holdAcross, y + 1.3), [1.0, 0.68, 0.06], 4.6, 4.0);
       addLight(b, toWorld(f, s + 14, holdAcross, y + 1.3), [1.0, 0.68, 0.06], 4.6, 4.5);
       for (const rx of [-7, 0, 7]) {
@@ -880,7 +992,7 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
     const { frame: fB, length: lenB } = frameFromEndpoints(b0, b1, rwyB.deckOffset, islandGround);
 
     // Island 1 — Runway A (06R/24L) + parallel & apron taxiway blue/green lighting over real GSI orthophoto
-    pushRunway(b, fA, lenA, rwyA.width, 0, { approachLen: 680, overWater: true });
+    pushRunway(b, fA, lenA, rwyA.width, 0, { approachLen: 680, overWater: true, designators: parseRunwayDesignators(rwyA.id) });
     pushTaxiway(b, fA, lenA + 180, -190, 0, [-1520, -960, -400, 160, 720, 1320], 0, false, true);
     pushTaxiway(b, fA, lenA - 140, -268, 0, [-1140, -400, 420, 1180], -190, false, false);
     // Terminal 1 SE & NW airside apron taxi lanes + cross-island taxiway bridges into Island 2!
@@ -896,7 +1008,7 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
     }
 
     // Island 2 — Runway B (06L/24R) + parallel & Terminal 2 apron taxiways
-    pushRunway(b, fB, lenB, rwyB.width, 0, { approachLen: 680, overWater: true });
+    pushRunway(b, fB, lenB, rwyB.width, 0, { approachLen: 680, overWater: true, designators: parseRunwayDesignators(rwyB.id) });
     pushTaxiway(b, fB, lenB + 160, 195, 0, [-1820, -1120, -360, 360, 1120, 1820], 0, false, true);
     pushTaxiway(b, fB, 2400, 340, 0, [-950, -250, 450, 1050], 195, false, false);
 
@@ -943,8 +1055,8 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
     const { frame: f32R, length: len32R } = frameFromEndpoints(q0, q1, rwy32R.deckOffset, ground);
 
     // Runway 32L/14R (3,000 m, approach right over 千里川土手) & Runway 32R/14L (1,828 m)
-    pushRunway(b, f32L, len32L, rwy32L.width, 0, { approachLen: 460, papiSides: [-1, -1] });
-    pushRunway(b, f32R, len32R, rwy32R.width, 0, { approachLen: 260, papiSides: [-1, 1] });
+    pushRunway(b, f32L, len32L, rwy32L.width, 0, { approachLen: 460, papiSides: [-1, -1], designators: parseRunwayDesignators(rwy32L.id) });
+    pushRunway(b, f32R, len32R, rwy32R.width, 0, { approachLen: 260, papiSides: [-1, 1], designators: parseRunwayDesignators(rwy32R.id) });
     // Vibrant blue/green/amber taxiway ribbons aligned along real GSI orthophoto taxiways
     pushTaxiway(b, f32L, len32L - 120, 145, 0, [-1350, -820, -250, 320, 880, 1380], 0, false, true);
     pushTaxiway(b, f32R, len32R - 80, 135, 0, [-760, -300, 180, 680], 0, false, true);
@@ -973,7 +1085,7 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
     const { frame: fK, length: lenK } = frameFromEndpoints(p0, p1, rwy.deckOffset, islandGround);
 
     // Runway 09/27 (2,500 m) draped over real Kobe Airport island + over-water approach light piers
-    pushRunway(b, fK, lenK, rwy.width, 0, { approachLen: 520, overWater: true });
+    pushRunway(b, fK, lenK, rwy.width, 0, { approachLen: 520, overWater: true, designators: parseRunwayDesignators(rwy.id) });
     pushTaxiway(b, fK, lenK + 90, -155, 0, [-1120, -520, 0, 520, 1120], 0, false, true);
     pushTaxiway(b, fK, 1450, -250, 0, [-520, 0, 520], -155, false, false);
 
@@ -3032,7 +3144,12 @@ export function createNationwideAirports(
 
       const approachLen = lenM >= 2400 ? 540 : 280;
       const overWater = isOffshore || rwy.id === 'hnd-34R';
-      pushRunway(rb, frame, lenM, rwy.width, 0, { approachLen, overWater, ilsFurnitureSide: taxiSide });
+      pushRunway(rb, frame, lenM, rwy.width, 0, {
+        approachLen,
+        overWater,
+        ilsFurnitureSide: taxiSide,
+        designators: parseRunwayDesignators(rwy.id),
+      });
       yield;
 
       if (rwy.id !== 'sdj-12') {
