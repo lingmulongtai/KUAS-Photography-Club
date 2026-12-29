@@ -1128,7 +1128,7 @@ function buildCockpitFrameGeometry(): THREE.BufferGeometry {
   const efbBody = new THREE.BoxGeometry(0.305, 0.245, 0.022);
   efbBody.rotateX(-0.06);
   efbBody.rotateY(0.48);
-  efbBody.translate(-0.88, -0.090, -1.745);
+  efbBody.translate(-0.885, -0.090, -1.756);
   parts.push(tagGeo(efbBody, bezelDark, MAT_COCKPIT, ANIM_RIGID));
 
   const merged = mergeGeometries(parts);
@@ -2085,6 +2085,15 @@ export interface AirlinerCockpitContext {
   distKm?: number | null;
   locDots?: number | null;
   gsDots?: number | null;
+  navDestCode?: string | null;
+  navBearingDeg?: number | null;
+  navRelBearingDeg?: number | null;
+  navDistKm?: number | null;
+  navEtaSec?: number | null;
+  navTodKm?: number | null;
+  navTodActive?: boolean;
+  runwayHeadingDeg?: number | null;
+  glideSlopeAngleDeg?: number | null;
   windDirDeg?: number;
   windKt?: number;
   nightOverride?: boolean | null;
@@ -2329,6 +2338,9 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
 
   const cockpitScreenMat = new THREE.ShaderMaterial({
     uniforms: { uCity: env.uCity, uScreenTex: { value: cockpitPlaceholderTex as THREE.Texture } },
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
     vertexShader: /* glsl */ `
       varying vec2 vUv;
       void main() {
@@ -3041,17 +3053,41 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
         cockpitScreenAccum += dt;
         const nightNow =
           typeof cockpitCtx?.nightOverride === 'boolean' ? cockpitCtx.nightOverride : env.uCity.value > 0.35;
-        const runwayKey = cockpitCtx?.runwayLabel ?? '';
-        const curSig = `${runwayKey}|${Math.round(state.speed)}|${Math.round(state.y)}|${Math.round(state.yawDeg)}|${Math.round(state.pitchDeg * 2)}|${Math.round(state.bankDeg * 2)}|${state.flaps}|${state.gearDown ? 1 : 0}|${state.assistEnabled ? 1 : 0}|${state.phase}|${nightNow ? 1 : 0}`;
-        const seekChanged = dt === 0 && curSig !== lastCockpitSig;
+        let seekChanged = false;
+        let curSig = lastCockpitSig;
+        if (dt === 0) {
+          const runwayKey = cockpitCtx?.runwayLabel ?? '';
+          const navKey = cockpitCtx?.navDestCode ?? '';
+          const distKey = typeof cockpitCtx?.distKm === 'number' && Number.isFinite(cockpitCtx.distKm) ? Math.round(cockpitCtx.distKm * 10) : '';
+          const locKey = typeof cockpitCtx?.locDots === 'number' && Number.isFinite(cockpitCtx.locDots) ? Math.round(cockpitCtx.locDots * 10) : '';
+          const gsKey = typeof cockpitCtx?.gsDots === 'number' && Number.isFinite(cockpitCtx.gsDots) ? Math.round(cockpitCtx.gsDots * 10) : '';
+          const navDistKey = typeof cockpitCtx?.navDistKm === 'number' && Number.isFinite(cockpitCtx.navDistKm) ? Math.round(cockpitCtx.navDistKm * 10) : '';
+          const navBrgKey = typeof cockpitCtx?.navBearingDeg === 'number' && Number.isFinite(cockpitCtx.navBearingDeg) ? Math.round(cockpitCtx.navBearingDeg) : '';
+          const navRelKey = typeof cockpitCtx?.navRelBearingDeg === 'number' && Number.isFinite(cockpitCtx.navRelBearingDeg) ? Math.round(cockpitCtx.navRelBearingDeg) : '';
+          const navTodKey = typeof cockpitCtx?.navTodKm === 'number' && Number.isFinite(cockpitCtx.navTodKm) ? Math.round(cockpitCtx.navTodKm) : '';
+          const rwyHdgKey = typeof cockpitCtx?.runwayHeadingDeg === 'number' && Number.isFinite(cockpitCtx.runwayHeadingDeg) ? Math.round(cockpitCtx.runwayHeadingDeg) : '';
+          const gsAngKey = typeof cockpitCtx?.glideSlopeAngleDeg === 'number' && Number.isFinite(cockpitCtx.glideSlopeAngleDeg) ? Math.round(cockpitCtx.glideSlopeAngleDeg * 10) : '';
+          curSig = `${runwayKey}|${distKey}|${navKey}|${locKey}|${gsKey}|${navDistKey}|${navBrgKey}|${navRelKey}|${navTodKey}|${cockpitCtx?.navTodActive ? 1 : 0}|${rwyHdgKey}|${gsAngKey}|${Math.round(state.speed)}|${Math.round(state.y)}|${Math.round(state.yawDeg)}|${Math.round(state.pitchDeg * 2)}|${Math.round(state.bankDeg * 2)}|${state.flaps}|${state.gearDown ? 1 : 0}|${state.assistEnabled ? 1 : 0}|${state.phase}|${nightNow ? 1 : 0}`;
+          seekChanged = curSig !== lastCockpitSig;
+        }
         if (cockpitCanvasCtx && cockpitCanvasTex && (enteredCockpit || seekChanged || nightNow !== lastCockpitNight || cockpitScreenAccum >= 0.15)) {
           cockpitScreenAccum = 0;
           lastCockpitNight = nightNow;
-          lastCockpitSig = curSig;
+          if (dt === 0) lastCockpitSig = curSig;
+          else lastCockpitSig = '';
           cockpitDrawExtra.runwayLabel = cockpitCtx?.runwayLabel;
           cockpitDrawExtra.distKm = cockpitCtx?.distKm;
           cockpitDrawExtra.locDots = cockpitCtx?.locDots;
           cockpitDrawExtra.gsDots = cockpitCtx?.gsDots;
+          cockpitDrawExtra.navDestCode = cockpitCtx?.navDestCode ?? null;
+          cockpitDrawExtra.navBearingDeg = cockpitCtx?.navBearingDeg ?? null;
+          cockpitDrawExtra.navRelBearingDeg = cockpitCtx?.navRelBearingDeg ?? null;
+          cockpitDrawExtra.navDistKm = cockpitCtx?.navDistKm ?? null;
+          cockpitDrawExtra.navEtaSec = cockpitCtx?.navEtaSec ?? null;
+          cockpitDrawExtra.navTodKm = cockpitCtx?.navTodKm ?? null;
+          cockpitDrawExtra.navTodActive = Boolean(cockpitCtx?.navTodActive);
+          cockpitDrawExtra.runwayHeadingDeg = cockpitCtx?.runwayHeadingDeg ?? null;
+          cockpitDrawExtra.glideSlopeAngleDeg = cockpitCtx?.glideSlopeAngleDeg ?? null;
           cockpitDrawExtra.windDirDeg = cockpitCtx?.windDirDeg;
           cockpitDrawExtra.windKt = cockpitCtx?.windKt;
           cockpitDrawExtra.nightMode = nightNow;
