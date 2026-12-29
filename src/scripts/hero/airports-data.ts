@@ -754,3 +754,21 @@ export function computeTouchdownRubberLayout(length: number, width: number): Tou
     halfWidthM: width * 0.24,
   };
 }
+
+/**
+ * Derive both painted ICAO threshold designators [startThreshold, oppositeEndThreshold] from a
+ * runway ID such as 'itm-32L' -> ['32L', '14R'] or 'ukb-09' -> ['09', '27'].
+ */
+export function parseRunwayDesignators(runwayId: string): [string, string] {
+  const m = /-(\d{2})([LRC])?$/i.exec(runwayId.trim());
+  if (!m) return ['36', '18'];
+  const rawNum = Number.parseInt(m[1], 10);
+  const num = Number.isFinite(rawNum) && rawNum >= 1 && rawNum <= 36 ? rawNum : 36;
+  const suffix = (m[2] ?? '').toUpperCase();
+  const oppNum = ((num + 17) % 36) + 1;
+  const oppSuffix = suffix === 'L' ? 'R' : suffix === 'R' ? 'L' : suffix;
+  return [
+    `${String(num).padStart(2, '0')}${suffix}`,
+    `${String(oppNum).padStart(2, '0')}${oppSuffix}`,
+  ];
+}
