@@ -950,11 +950,50 @@ function buildMainGearGeometry(side: -1 | 1): THREE.BufferGeometry {
  * (0, 2.35, -24.2) so it sits cleanly past near=1.4 m, frames the lower 24% & side corners of
  * a 40-deg vFOV cockpit view like a true flight simulator, and keeps the runway/PAPI/HGS 100% clear.
  */
+export type CockpitPanelId = 'pfd' | 'nd-eicas' | 'mcp' | 'efb';
+
+interface CockpitPanelSpec {
+  readonly id: CockpitPanelId;
+  readonly cx: number;
+  readonly cy: number;
+  readonly cz: number;
+  readonly w: number;
+  readonly h: number;
+  readonly rotX: number;
+  readonly rotY: number;
+  readonly u0: number;
+  readonly v0: number;
+  readonly u1: number;
+  readonly v1: number;
+}
+
+/**
+ * Shared 3D flight-deck quad layout used by BOTH `buildCockpitScreensGeometry()` and the
+ * analytical zero-allocation `hitTestCockpitPanel()` ray-quad picker.
+ */
+export const COCKPIT_PANELS: readonly CockpitPanelSpec[] = [
+  // Top half of 1024x512 canvas (flipY=true -> pixel y=8..248 maps to v = 264/512..504/512): Captain PFD & ND/EICAS
+  { id: 'pfd', cx: -0.35, cy: -0.534, cz: -1.731, w: 0.62, h: 0.198, rotX: -0.09, rotY: 0, u0: 8 / 1024, v0: 264 / 512, u1: 504 / 1024, v1: 504 / 512 },
+  { id: 'nd-eicas', cx: 0.35, cy: -0.534, cz: -1.731, w: 0.62, h: 0.198, rotX: -0.09, rotY: 0, u0: 520 / 1024, v0: 264 / 512, u1: 1016 / 1024, v1: 504 / 512 },
+  // Bottom half of 1024x512 canvas (flipY=true -> pixel y=264..504 maps to v = 8/512..248/512): MCP LED Bar & Left-Pillar KPC EFB
+  { id: 'mcp', cx: 0.0, cy: -0.388, cz: -1.746, w: 0.94, h: 0.080, rotX: -0.05, rotY: 0, u0: 8 / 1024, v0: 8 / 512, u1: 504 / 1024, v1: 248 / 512 },
+  { id: 'efb', cx: -0.874, cy: -0.090, cz: -1.730, w: 0.28, h: 0.22, rotX: -0.06, rotY: 0.48, u0: 520 / 1024, v0: 8 / 512, u1: 1016 / 1024, v1: 248 / 512 },
+] as const;
+
+/**
+ * Build the 3D Boeing 787-8 cockpit interior frame (matte glareshield coaming, contoured side
+ * windshield A-pillars, parked black windshield wipers, recessed MCP & wide PFD/ND display bezels,
+ * left-pillar KPC EFB rugged tablet mount, plus vertex-animated GEnx-1B thrust levers with reverse
+ * interlock paddles, speedbrake handle, white-capped flaps lever & sculpted Captain Control Yoke).
+ * Rendered in 1 shared draw call ONLY when cameraMode === 'cockpit'.
+ */
 function buildCockpitFrameGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const dashCharcoal: RGB = [0.052, 0.062, 0.078];
   const bezelDark: RGB = [0.022, 0.028, 0.038];
   const metalKnob: RGB = [0.34, 0.38, 0.44];
+  const flapWhite: RGB = [0.76, 0.80, 0.84];
+  const yokeCharcoal: RGB = [0.044, 0.050, 0.062];
 
   // Contoured upper glareshield coaming deck (horizontal top lip at y = -0.320, front edge z = -1.80 so MCP below is 100% unobstructed!)
   const centerDash = new THREE.BoxGeometry(1.56, 0.030, 0.22);
@@ -969,21 +1008,78 @@ function buildCockpitFrameGeometry(): THREE.BufferGeometry {
   // Recessed Boeing 787 Mode Control Panel (MCP) fascia bezel tucked cleanly below glareshield sightline
   const mcpBezel = new THREE.BoxGeometry(0.98, 0.088, 0.036);
   mcpBezel.rotateX(-0.05);
-  mcpBezel.translate(0, -0.398, -1.770);
+  mcpBezel.translate(0, -0.388, -1.770);
   parts.push(tagGeo(mcpBezel, [0.070, 0.084, 0.104], MAT_COCKPIT, ANIM_RIGID));
 
-  // Center pedestal shoulder + metallic twin GEnx thrust lever stalks rising subtly at bottom-center
-  const pedestal = new THREE.BoxGeometry(0.32, 0.22, 0.24);
-  pedestal.translate(0, -0.76, -1.68);
+  // Center pedestal shoulder (top surface strictly at y = -0.705 so Modes 16-18 levers emerge cleanly into view!)
+  const pedestal = new THREE.BoxGeometry(0.32, 0.16, 0.24);
+  pedestal.translate(0, -0.785, -1.68);
   parts.push(tagGeo(pedestal, [0.045, 0.052, 0.065], MAT_COCKPIT, ANIM_RIGID));
+
+  // Mode 16: Twin GEnx-1B Center Pedestal Thrust Levers (strictly inside |x| <= 0.031 so 0% PFD/ND occlusion,
+  // rising visibly in the center gap between PFD & ND with piggyback reverse interlock paddles clear in front of grips)
+  const thrPivotY = -0.705;
+  const thrPivotZ = -1.665;
+  const ANIM_THRUST: AnimVec4 = [16, thrPivotY, thrPivotZ, 0];
+  const ANIM_THRUST_REV: AnimVec4 = [16, thrPivotY, thrPivotZ, 1];
   for (const s of [-1, 1] as const) {
-    const stalk = new THREE.BoxGeometry(0.024, 0.13, 0.028);
-    stalk.rotateX(-0.22);
-    stalk.translate(s * 0.045, -0.635, -1.66);
-    parts.push(tagGeo(stalk, metalKnob, MAT_METAL, ANIM_RIGID));
-    const grip = new THREE.BoxGeometry(0.052, 0.028, 0.042);
-    grip.translate(s * 0.045, -0.575, -1.645);
-    parts.push(tagGeo(grip, bezelDark, MAT_COCKPIT, ANIM_RIGID));
+    const stalk = new THREE.BoxGeometry(0.014, 0.136, 0.018);
+    stalk.translate(s * 0.017, thrPivotY + 0.068, thrPivotZ);
+    parts.push(tagGeo(stalk, metalKnob, MAT_METAL, ANIM_THRUST));
+    const grip = new THREE.BoxGeometry(0.028, 0.022, 0.030);
+    grip.translate(s * 0.017, thrPivotY + 0.142, thrPivotZ);
+    parts.push(tagGeo(grip, bezelDark, MAT_COCKPIT, ANIM_THRUST));
+    // Metallic reverse-thrust piggyback interlock paddle (0 overlap at rest at z_rel = -0.021; rises clear above grip on reverse!)
+    const revPaddle = new THREE.BoxGeometry(0.022, 0.028, 0.008);
+    revPaddle.translate(s * 0.017, thrPivotY + 0.130, thrPivotZ - 0.021);
+    parts.push(tagGeo(revPaddle, metalKnob, MAT_METAL, ANIM_THRUST_REV));
+  }
+
+  // Mode 17: Left Pedestal Speedbrake Handle (x = -0.098, rises +7.9 cm above pedestal top -0.705,
+  // top -0.626 strictly 2.1 cm below PFD bottom sightline -0.605 -> 0% occlusion!)
+  const sbPivotY = -0.705;
+  const sbPivotZ = -1.645;
+  const ANIM_SPEEDBRAKE: AnimVec4 = [17, sbPivotY, sbPivotZ, 0];
+  const sbStalk = new THREE.BoxGeometry(0.012, 0.068, 0.014);
+  sbStalk.translate(-0.098, sbPivotY + 0.034, sbPivotZ);
+  parts.push(tagGeo(sbStalk, metalKnob, MAT_METAL, ANIM_SPEEDBRAKE));
+  const sbKnob = new THREE.BoxGeometry(0.030, 0.014, 0.024);
+  sbKnob.translate(-0.098, sbPivotY + 0.072, sbPivotZ);
+  parts.push(tagGeo(sbKnob, bezelDark, MAT_COCKPIT, ANIM_SPEEDBRAKE));
+
+  // Mode 18: Right Pedestal White-Capped Boeing 787 Flaps Lever (UP -> F15 -> F30, proud above pedestal & cleanly below ND!)
+  const flpPivotY = -0.705;
+  const flpPivotZ = -1.645;
+  const ANIM_FLAPS_LEVER: AnimVec4 = [18, flpPivotY, flpPivotZ, 0];
+  const flpStalk = new THREE.BoxGeometry(0.012, 0.068, 0.014);
+  flpStalk.translate(0.098, flpPivotY + 0.034, flpPivotZ);
+  parts.push(tagGeo(flpStalk, metalKnob, MAT_METAL, ANIM_FLAPS_LEVER));
+  const flpCap = new THREE.BoxGeometry(0.034, 0.014, 0.026);
+  flpCap.translate(0.098, flpPivotY + 0.072, flpPivotZ);
+  parts.push(tagGeo(flpCap, flapWhite, MAT_COCKPIT, ANIM_FLAPS_LEVER));
+
+  // Mode 19: Sculpted Boeing 787-8 Captain Control Yoke (x = -0.35, pivot y = -0.705, z = -1.56;
+  // column aAnim.w = 0 pitches fore/aft only; wheel/horns aAnim.w = 1 bank +/-26 deg + pitch fore/aft;
+  // horn tops at y = -0.614 — 4.1 cm below PFD bottom sightline -0.573, 0% occlusion & clearly visible above bottom HUD!)
+  const yokeX = -0.35;
+  const yokeY = -0.705;
+  const yokeZ = -1.56;
+  const ANIM_YOKE_COL: AnimVec4 = [19, yokeX, yokeY, 0];
+  const ANIM_YOKE_WHEEL: AnimVec4 = [19, yokeX, yokeY, 1];
+  const yokeCol = new THREE.BoxGeometry(0.040, 0.165, 0.042);
+  yokeCol.translate(yokeX, yokeY - 0.082, yokeZ);
+  parts.push(tagGeo(yokeCol, yokeCharcoal, MAT_COCKPIT, ANIM_YOKE_COL));
+  const yokeHub = new THREE.BoxGeometry(0.068, 0.056, 0.048);
+  yokeHub.translate(yokeX, yokeY, yokeZ);
+  parts.push(tagGeo(yokeHub, bezelDark, MAT_COCKPIT, ANIM_YOKE_WHEEL));
+  const yokeBar = new THREE.BoxGeometry(0.246, 0.024, 0.028);
+  yokeBar.translate(yokeX, yokeY - 0.004, yokeZ);
+  parts.push(tagGeo(yokeBar, yokeCharcoal, MAT_COCKPIT, ANIM_YOKE_WHEEL));
+  for (const s of [-1, 1] as const) {
+    const horn = new THREE.BoxGeometry(0.028, 0.096, 0.032);
+    horn.rotateZ(s * -0.10);
+    horn.translate(yokeX + s * 0.116, yokeY + 0.041, yokeZ);
+    parts.push(tagGeo(horn, bezelDark, MAT_COCKPIT, ANIM_YOKE_WHEEL));
   }
 
   for (const side of [-1, 1] as const) {
@@ -993,10 +1089,10 @@ function buildCockpitFrameGeometry(): THREE.BufferGeometry {
     sideDash.translate(side * 1.12, -0.345, -1.84);
     parts.push(tagGeo(sideDash, dashCharcoal, MAT_COCKPIT, ANIM_RIGID));
 
-    // Wide-format Boeing 787 PFD & ND/EICAS display bezel frames (positioned clearly above bottom HUD bar & below MCP)
+    // Wide-format Boeing 787 PFD & ND/EICAS display bezel frames (positioned cleanly above bottom HUD & below MCP)
     const mfdBezel = new THREE.BoxGeometry(0.66, 0.214, 0.036);
     mfdBezel.rotateX(-0.09);
-    mfdBezel.translate(side * 0.35, -0.558, -1.755);
+    mfdBezel.translate(side * 0.35, -0.534, -1.755);
     parts.push(tagGeo(mfdBezel, bezelDark, MAT_COCKPIT, ANIM_RIGID));
 
     // Twin parked black windshield wiper arms resting cleanly along bottom glass sill
@@ -1085,12 +1181,10 @@ function buildCockpitScreensGeometry(): THREE.BufferGeometry {
     }
   };
 
-  // Top half of 1024x512 canvas (flipY=true -> pixel y=8..248 maps to v = 264/512..504/512): Captain PFD & ND/EICAS
-  pushPanel(-0.35, -0.558, -1.731, 0.62, 0.198, -0.09, 0, 8 / 1024, 264 / 512, 504 / 1024, 504 / 512);
-  pushPanel( 0.35, -0.558, -1.731, 0.62, 0.198, -0.09, 0, 520 / 1024, 264 / 512, 1016 / 1024, 504 / 512);
-  // Bottom half of 1024x512 canvas (flipY=true -> pixel y=264..504 maps to v = 8/512..248/512): MCP LED Bar & Left-Pillar KPC EFB
-  pushPanel(0.0, -0.398, -1.746, 0.94, 0.080, -0.05, 0, 8 / 1024, 8 / 512, 504 / 1024, 248 / 512);
-  pushPanel(-0.874, -0.090, -1.730, 0.28, 0.22, -0.06, 0.48, 520 / 1024, 8 / 512, 1016 / 1024, 248 / 512);
+  for (let i = 0; i < COCKPIT_PANELS.length; i++) {
+    const p = COCKPIT_PANELS[i];
+    pushPanel(p.cx, p.cy, p.cz, p.w, p.h, p.rotX, p.rotY, p.u0, p.v0, p.u1, p.v1);
+  }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -1105,6 +1199,8 @@ interface AirlinerShaderUniforms {
   uAileron: { value: number };
   uElevator: { value: number };
   uRudder: { value: number };
+  uThrottle: { value: number };
+  uReverser: { value: number };
   uGearSquat: { value: number };
   uBogieTilt: { value: number };
   uTireSpin: { value: number };
@@ -1409,6 +1505,8 @@ function createAirlinerMaterials(env: Env): {
     uAileron: { value: 0.0 },
     uElevator: { value: 0.0 },
     uRudder: { value: 0.0 },
+    uThrottle: { value: 0.64 },
+    uReverser: { value: 0.0 },
     uGearSquat: { value: 0.0 },
     uBogieTilt: { value: 0.0 },
     uTireSpin: { value: 0.0 },
@@ -1426,6 +1524,8 @@ function createAirlinerMaterials(env: Env): {
       uniform float uAileron;
       uniform float uElevator;
       uniform float uRudder;
+      uniform float uThrottle;
+      uniform float uReverser;
       uniform float uGearSquat;
       uniform float uBogieTilt;
       uniform float uTireSpin;
@@ -1561,6 +1661,38 @@ function createAirlinerMaterials(env: Env): {
         } else if (mode == 15.0) {
           // The engine is rigid on the flexible pylon. Keep the fan and sleeve concentric.
           pos.y += wingFlexDisp(abs(aAnim.y), uWingFlex);
+        } else if (mode == 16.0) {
+          // Mode 16: Twin GEnx-1B center-pedestal thrust levers + reverse-thrust interlock paddles (aAnim.w > 0.5)
+          float thrAng = mix(0.32, -0.42, clamp(uThrottle, 0.0, 1.0));
+          rotateSection(pos.yz, nrm.yz, aAnim.yz, thrAng);
+          if (aAnim.w > 0.5 && uReverser > 0.01) {
+            float rev = clamp(uReverser, 0.0, 1.0);
+            float ct = cos(thrAng), st = sin(thrAng);
+            // Lift metallic interlock paddle cleanly upward above black grip & tilt aft on rollout reverse
+            pos.yz += vec2(ct, st) * (rev * 0.026);
+            vec2 revPivot = aAnim.yz + vec2(ct * 0.145 - st * (-0.017), st * 0.145 + ct * (-0.017));
+            rotateSection(pos.yz, nrm.yz, revPivot, rev * 0.52);
+          }
+        } else if (mode == 17.0) {
+          // Mode 17: Left pedestal speedbrake lever (0 stowed forward -> 1 full UP aft)
+          float sbAng = mix(-0.18, 0.42, clamp(uSpoilers.x, 0.0, 1.0));
+          rotateSection(pos.yz, nrm.yz, aAnim.yz, sbAng);
+        } else if (mode == 18.0) {
+          // Mode 18: Right pedestal white-capped Boeing 787 flaps lever (UP -> F15 -> F30)
+          float flpAng = mix(-0.20, 0.38, clamp(uFlapDeploy, 0.0, 1.0));
+          rotateSection(pos.yz, nrm.yz, aAnim.yz, flpAng);
+        } else if (mode == 19.0) {
+          // Mode 19: Captain Boeing 787-8 Control Yoke — column (aAnim.w < 0.5) pitches fore/aft only;
+          // wheel & ergonomic horns (aAnim.w > 0.5) bank +/-26 deg around Z & pitch fore/aft cleanly below PFD!
+          if (aAnim.w > 0.5) {
+            float rollAng = -clamp(uAileron, -1.0, 1.0) * 0.46;
+            float c = cos(rollAng), s = sin(rollAng);
+            vec2 pivotXY = vec2(aAnim.y, aAnim.z);
+            vec2 dxy = pos.xy - pivotXY;
+            pos.xy = pivotXY + vec2(dxy.x * c - dxy.y * s, dxy.x * s + dxy.y * c);
+            nrm.xy = vec2(nrm.x * c - nrm.y * s, nrm.x * s + nrm.y * c);
+          }
+          pos.z += clamp(uElevator, -1.0, 1.0) * 0.032;
         }
         if (mode == 0.0 || mode == 6.0 || mode == 8.0 || mode == 9.0 || mode == 10.0 || mode == 13.0 || mode == 14.0) {
           float x = abs(pos.x);
@@ -1955,11 +2087,13 @@ export interface AirlinerCockpitContext {
   gsDots?: number | null;
   windDirDeg?: number;
   windKt?: number;
+  nightOverride?: boolean | null;
 }
 
 export interface PlayerAirlinerRig {
   group: THREE.Group;
   setVisible(visible: boolean): void;
+  hitTestCockpitPanel?(ndcX: number, ndcY: number, camera: THREE.Camera): CockpitPanelId | null;
   update(
     state: AirlinerFlightState,
     dtSec: number,
@@ -2151,6 +2285,22 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
   cockpitScreensMesh.frustumCulled = false;
   cockpitGroup.add(cockpitScreensMesh);
   root.add(cockpitGroup);
+
+  // Precomputed inverse transforms + reusable scratch objects for 0-allocation analytical cockpit panel hit-testing
+  const cockpitPanelInvMats = COCKPIT_PANELS.map((p) =>
+    new THREE.Matrix4()
+      .makeTranslation(p.cx, p.cy, p.cz)
+      .multiply(new THREE.Matrix4().makeRotationY(p.rotY))
+      .multiply(new THREE.Matrix4().makeRotationX(p.rotX))
+      .invert(),
+  );
+  const pickRay = new THREE.Raycaster();
+  const pickNdc = new THREE.Vector2();
+  const pickInvCockpit = new THREE.Matrix4();
+  const pickLocalOrig = new THREE.Vector3();
+  const pickLocalDir = new THREE.Vector3();
+  const pickPanelOrig = new THREE.Vector3();
+  const pickPanelDir = new THREE.Vector3();
 
   // 7. Exterior aviation lights (port red, starboard green, 2 strobes, 2 beacons, nose landing, 2 wing-root landing, tail strobe)
   const LIGHT_COUNT = 10;
@@ -2415,6 +2565,36 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
         contrails.reset();
       }
     },
+    hitTestCockpitPanel(ndcX: number, ndcY: number, camera: THREE.Camera): CockpitPanelId | null {
+      if (!root.visible || !cockpitGroup.visible) return null;
+      if (!Number.isFinite(ndcX) || !Number.isFinite(ndcY)) return null;
+      root.updateMatrixWorld(true);
+      pickInvCockpit.copy(cockpitGroup.matrixWorld).invert();
+      pickNdc.set(ndcX, ndcY);
+      pickRay.setFromCamera(pickNdc, camera);
+      pickLocalOrig.copy(pickRay.ray.origin).applyMatrix4(pickInvCockpit);
+      pickLocalDir.copy(pickRay.ray.direction).transformDirection(pickInvCockpit);
+
+      let bestId: CockpitPanelId | null = null;
+      let bestT = Infinity;
+      for (let i = 0; i < COCKPIT_PANELS.length; i++) {
+        const panel = COCKPIT_PANELS[i];
+        const invMat = cockpitPanelInvMats[i];
+        pickPanelOrig.copy(pickLocalOrig).applyMatrix4(invMat);
+        pickPanelDir.copy(pickLocalDir).transformDirection(invMat);
+        // Front-face only: display quads face +Z in panel-local space so incoming rays must have dir.z < 0
+        if (pickPanelDir.z >= -1e-6) continue;
+        const t = -pickPanelOrig.z / pickPanelDir.z;
+        if (t <= 0.05 || t >= bestT) continue;
+        const hx = pickPanelOrig.x + pickPanelDir.x * t;
+        const hy = pickPanelOrig.y + pickPanelDir.y * t;
+        if (Math.abs(hx) <= panel.w * 0.5 && Math.abs(hy) <= panel.h * 0.5) {
+          bestT = t;
+          bestId = panel.id;
+        }
+      }
+      return bestId;
+    },
     update(state, dtSec, reducedMotion, scaleX, scaleZ, camRollDeg, cockpitCtx) {
       const dt = clamp(dtSec, 0, 0.1);
       elapsed += dt;
@@ -2502,6 +2682,8 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
       uniforms.uAileron.value = clamp(state.aileron, -1, 1);
       uniforms.uElevator.value = clamp(state.elevator, -1, 1);
       uniforms.uRudder.value = clamp(state.rudder, -1, 1);
+      uniforms.uThrottle.value = clamp(state.throttle, 0, 1);
+      uniforms.uReverser.value = clamp(state.reverser, 0, 1);
 
       // Retractable landing gear pivots (oleo squat & bogie tilt handled smoothly in vertex shader)
       const gearVis = g > 0.02;
@@ -2560,16 +2742,15 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
           }
         }
         cockpitScreenAccum += dt;
-        const nightNow = env.uCity.value > 0.35;
+        const nightNow =
+          typeof cockpitCtx?.nightOverride === 'boolean' ? cockpitCtx.nightOverride : env.uCity.value > 0.35;
         const runwayKey = cockpitCtx?.runwayLabel ?? '';
-        const seekChanged =
-          dt === 0 &&
-          `${runwayKey}|${Math.round(state.speed)}|${Math.round(state.y)}|${Math.round(state.yawDeg)}|${Math.round(state.pitchDeg * 2)}|${Math.round(state.bankDeg * 2)}|${state.flaps}|${state.gearDown ? 1 : 0}|${state.phase}|${nightNow ? 1 : 0}` !==
-            lastCockpitSig;
+        const curSig = `${runwayKey}|${Math.round(state.speed)}|${Math.round(state.y)}|${Math.round(state.yawDeg)}|${Math.round(state.pitchDeg * 2)}|${Math.round(state.bankDeg * 2)}|${state.flaps}|${state.gearDown ? 1 : 0}|${state.assistEnabled ? 1 : 0}|${state.phase}|${nightNow ? 1 : 0}`;
+        const seekChanged = dt === 0 && curSig !== lastCockpitSig;
         if (cockpitCanvasCtx && cockpitCanvasTex && (enteredCockpit || seekChanged || nightNow !== lastCockpitNight || cockpitScreenAccum >= 0.15)) {
           cockpitScreenAccum = 0;
           lastCockpitNight = nightNow;
-          lastCockpitSig = `${runwayKey}|${Math.round(state.speed)}|${Math.round(state.y)}|${Math.round(state.yawDeg)}|${Math.round(state.pitchDeg * 2)}|${Math.round(state.bankDeg * 2)}|${state.flaps}|${state.gearDown ? 1 : 0}|${state.phase}|${nightNow ? 1 : 0}`;
+          lastCockpitSig = curSig;
           cockpitDrawExtra.runwayLabel = cockpitCtx?.runwayLabel;
           cockpitDrawExtra.distKm = cockpitCtx?.distKm;
           cockpitDrawExtra.locDots = cockpitCtx?.locDots;
