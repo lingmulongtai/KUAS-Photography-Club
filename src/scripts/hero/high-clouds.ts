@@ -111,3 +111,102 @@ export const HIGH_CLOUD_GLSL = /* glsl */ `
     return highClouds(ro, rd, 1e9);
   }
 `;
+
+/**
+ * Enhanced v2 high-cloud shader chunk (kept separate from frozen `HIGH_CLOUD_GLSL` so legacy
+ * `clouds.ts` (`v2 = false`) stays 100% SHA-256 byte-identical):
+ * - Two-sided plane intersection so high-altitude flights (> 4.6 km / > 8.2 km) see sunlit
+ *   altocumulus & cirrus decks beneath their wings with smooth altitude-crossing fade.
+ * - Golden-hour / civil-twilight coral-rose underside afterglow & cirrus forward solar aureole.
+ * - Physically ordered front-to-back compositing helper `compositeHighClouds()` for FL180+ cruise.
+ */
+export const HIGH_CLOUD_V2_GLSL = /* glsl */ `
+  uniform float uCirrus, uAlto;
+  uniform vec2 uOffset, uWind;
+  /** Henyey-Greenstein phase, times 4π so isotropic scattering is 1. */
+  float hg(float mu, float g){
+    float d = max(1. + g * g - 2. * g * mu, 1e-5);
+    return (1. - g * g) / (d * sqrt(d));
+  }
+
+  float puffHash(ivec2 cell){
+    uint h = uint(cell.x) * 0x9e3779b9u ^ uint(cell.y) * 0x85ebca6bu;
+    h = (h ^ (h >> 16u)) * 0x7feb352du;
+    h = (h ^ (h >> 15u)) * 0x846ca68bu;
+    return float((h ^ (h >> 16u)) >> 8u) * (1. / 16777216.);
+  }
+
+  float puffNoise(vec2 p){
+    ivec2 cell = ivec2(floor(p));
+    vec2 f = fract(p);
+    f = f * f * (3. - 2. * f);
+    return mix(
+      mix(puffHash(cell), puffHash(cell + ivec2(1, 0)), f.x),
+      mix(puffHash(cell + ivec2(0, 1)), puffHash(cell + ivec2(1, 1)), f.x), f.y);
+  }
+
+  /** One of the thin high layers at height y, two-sided for FL150-FL380 cruise, premultiplied RGBA. */
+  vec4 highLayer(vec3 ro, vec3 rd, float y, bool cirrus, float maxDist){
+    float dy = y - ro.y;
+    if (dy * rd.y <= 0. || abs(rd.y) < .002 || (cirrus ? uCirrus : uAlto) <= 0.) return vec4(0.);
+    float t = dy / rd.y;
+    if (t <= 1. || t >= maxDist) return vec4(0.);
+    vec3 pos = ro + rd * t;
+    float dist = length(pos.xz - ro.xz);
+    if (dist > 70000.) return vec4(0.);
+    vec2 p = pos.xz * K * .6 - uWind * 1.6 + uOffset * 1.7;
+    float a;
+    if (cirrus){
+      vec2 s = mat2(.92, -.39, .39, .92) * p;
+      vec2 w0 = vec2(vnoise(p * 1.45 + 3.1), vnoise(p * 1.45 - 5.2)) - .5;
+      vec2 w1 = vec2(vnoise(s * 4.2 + w0 * 1.4 + 7.4), vnoise(s * 4.2 - w0 * 1.2 - 2.9)) - .5;
+      vec2 q = s + w0 * .48 + w1 * .24;
+      float wisps = fbm(q * vec2(1.6, 5.2));
+      float fibers = fbm(q * vec2(4.8, 15.5) + w1 * .75);
+      float patchy = smoothstep(.30, .78, vnoise(p * 1.25 + w0 * .45 + 11.));
+      float veil = smoothstep(.48, .86, wisps * .55 + fibers * .45);
+      a = veil * patchy * uCirrus * .38;
+    } else {
+      vec2 s = mat2(.8, -.6, .6, .8) * p;
+      float field = smoothstep(.38, .78, vnoise(p * 1.7 + 4.));
+      vec2 detail = mat2(.8, .6, -.6, .8) * s;
+      float puffs = puffNoise(s * vec2(52., 34.)) * .62 + puffNoise(detail * 125.) * .38;
+      a = smoothstep(.64 - .24 * field, .92 - .18 * field, puffs) * field * uAlto * .56;
+    }
+    // Fade gently when passing right through the layer altitude, near horizontal graze, and toward the horizon
+    float sheetFade = smoothstep(25., 260., abs(dy));
+    a *= sheetFade * smoothstep(.002, .012, abs(rd.y)) * (1. - smoothstep(30000., 70000., dist));
+    if (a < .002) return vec4(0.);
+    float mu = dot(rd, uSunDir);
+    float aboveLayer = smoothstep(0., 350., ro.y - y);
+    // High clouds stay lit warm coral-amber after ground sunset while still illuminated from below the horizon
+    float afterglow = smoothstep(-.10, -.01, uSunDir.y) * (1. - smoothstep(.04, .22, uSunDir.y)) * (1. - uCity * .45);
+    vec3 sunsetTint = mix(vec3(1.0), vec3(1.18, .66, .52), afterglow * (cirrus ? .68 : .52));
+    // Subtle forward ice-crystal solar aureole when thin cirrus crosses the daytime sun
+    float iceGlint = cirrus ? pow(clamp(mu, 0., 1.), 10.0) * smoothstep(.02, .22, uSunDir.y) * .36 : 0.;
+    vec3 sun = uCloudLight * sunsetTint * ((.75 + .25 * hg(mu, .5) + iceGlint) * (cirrus ? 1.15 : 1.) * mix(1.0, 1.14, aboveLayer));
+    vec3 amb = mix(uHorizon, uZenith, mix(.6, .75, aboveLayer)) * .9 + vec3(.012, .007, .003) * uCity;
+    vec3 col = sun + amb;
+    col = mix(col, hazeColor(rd), smoothstep(12000., 60000., dist) * .7);
+    return vec4(col * a, a);
+  }
+
+  vec4 highClouds(vec3 ro, vec3 rd, float maxDist){
+    vec4 alto = highLayer(ro, rd, ${ALTO_Y.toFixed(1)}, false, maxDist);
+    vec4 cir = highLayer(ro, rd, ${CIRRUS_Y.toFixed(1)}, true, maxDist);
+    // Above cirrus looking down, cirrus is closer than altocumulus; otherwise altocumulus is nearer.
+    return (ro.y > ${CIRRUS_Y.toFixed(1)} && rd.y < 0.)
+      ? cir + alto * (1. - clamp(cir.a, 0., 1.))
+      : alto + cir * (1. - clamp(alto.a, 0., 1.));
+  }
+
+  vec4 highClouds(vec3 ro, vec3 rd){
+    return highClouds(ro, rd, 1e9);
+  }
+
+  vec4 compositeHighClouds(vec4 lowC, vec4 highC, float eyeY, float rdY){
+    return (eyeY > ${ALTO_Y.toFixed(1)} && rdY < 0.)
+      ? highC + lowC * (1. - clamp(highC.a, 0., 1.))
+      : lowC + highC * (1. - clamp(lowC.a, 0., 1.));
+  }
+`;
