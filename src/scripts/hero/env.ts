@@ -110,6 +110,12 @@ export function createEnv() {
     uRainbow: { value: 0 },
     /** Active high-altitude cirrus coverage (0..1, synced from clouds.weather.cirrus) for 22-deg ice halo & sundogs. */
     uCirrus: { value: 0 },
+    /** Analytical basin/valley morning & evening mist (x: density 1/m, y: baseY m ASL, z: scaleH m, w: seaSuppress). */
+    uValleyMist: { value: new THREE.Vector4(0, 38, 44, 1) },
+    /** Linear HDR tint for analytical basin/valley mist. */
+    uValleyMistColor: { value: new THREE.Color(0.55, 0.58, 0.64) },
+    /** Floating-origin mod 2048 m offset so periodic valley-mist billows stay world-locked nationwide. */
+    uValleyMistOrigin: { value: new THREE.Vector2(0, 0) },
     /** 1 during planar water reflection pass, 0 otherwise. */
     uReflectPass: { value: 0 },
     uWaterSunVis: { value: 1 },
