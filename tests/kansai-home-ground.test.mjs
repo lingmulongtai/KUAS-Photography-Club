@@ -72,9 +72,9 @@ test('regional ground uses orthophoto-driven organic night lights, tone-matched 
   assert.match(citySrc,/budget\.detailRadius\*540/);
   assert.match(citySrc,/forwardSkyExtra/);
 
-  // FXC compile-time guardrails: single shared fadeHorizon(applyHaze(...)) exit (never duplicated in renderSea),
+  // FXC compile-time guardrails: single shared fadeHorizon([applyValleyMist(]applyHaze(...))) exit (never duplicated in renderSea),
   // zero extra cloudShadow(wp) call inside renderSea, native 40 m canopy bitmask, and mounted-patch tracking.
-  const hazeExits = groundSrc.match(/fadeHorizon\(applyHaze\(/g) ?? [];
+  const hazeExits = groundSrc.match(/fadeHorizon\((?:applyValleyMist(?:Emit)?\()?applyHaze\(/g) ?? [];
   assert.equal(hazeExits.length, 1, `expected single shared fadeHorizon(applyHaze(...)) exit, got ${hazeExits.length}`);
   assert.doesNotMatch(groundSrc, /float csh=cloudShadow\(wp\);/);
   assert.match(groundSrc, /canopyPresentBits/);
