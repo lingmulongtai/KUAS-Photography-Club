@@ -1469,6 +1469,7 @@ export function createHero(
   let updateVoxelTerrainCamera: ((eye: THREE.Vector3) => void) | null = null;
   let updateVoxelRoads: ((eye: THREE.Vector3) => void) | null = null;
   let updateVoxelStreetProps: ((eye: THREE.Vector3) => void) | null = null;
+  let updateVoxelStreetlife: ((eye: THREE.Vector3) => void) | null = null;
   let disposeVoxelExtras: (() => void) | null = null;
   let disposeVoxelTerrain: (() => void) | null = null;
   let disposeVoxelForest: (() => void) | null = null;
@@ -2553,11 +2554,17 @@ export function createHero(
     let colliderBoxes: typeof buildings.boxes | null = buildings.boxes;
     let colliderPolys: typeof modeledBuildings.polys | null = modeledBuildings.polys;
     let colliderSacredSites: SacredSite[] | null = coreSacred;
+    let vPropsColliderReady = false;
+    let streetlifeColliderReady = false;
     const clearCoreColliderBuffers = () => {
       if (colliderBoxes) { colliderBoxes.length = 0; colliderBoxes = null; }
       if (colliderPolys) { colliderPolys.length = 0; colliderPolys = null; }
       colliderSacredSites = null;
       stationExcludedSet.clear();
+    };
+    const maybeClearCoreColliderBuffers = () => {
+      if (coreCollidersState !== 'done' || !vPropsColliderReady || !streetlifeColliderReady) return;
+      clearCoreColliderBuffers();
     };
     const openingLandmarkExcludePoint = (x: number, z: number) => {
       const towerPos = landmarks.positions.kyotoTower;
@@ -2647,7 +2654,7 @@ export function createHero(
           );
           if (isCoreCollidersDone()) return;
           coreCollidersState = 'done';
-          clearCoreColliderBuffers();
+          maybeClearCoreColliderBuffers();
           nationwide?.landmarks.setCollider(collider);
         } catch (err) {
           coreCollidersState = 'pending';
@@ -4067,9 +4074,11 @@ export function createHero(
     // entering immediately pauses all non-essential background geometry builds and network downloads.
     let vRoadsHandle: Awaited<ReturnType<typeof voxel.buildRoadsAsync>> | null = null;
     let vPropsHandle: Awaited<ReturnType<typeof voxel.buildStreetPropsAsync>> | null = null;
+    let streetlifeHandle: import('./streetlife-atlas').StreetlifeAtlasResult | null = null;
     let deferredLandmarksMesh: THREE.Object3D | null = null;
     let vRoadsSavedVis = true;
     let vPropsSavedVis = true;
+    let streetlifeSavedVis = true;
     let carsSavedVis = true;
     let deferredLandmarksSavedVis = true;
     let extrasInReflection = false;
@@ -4079,11 +4088,13 @@ export function createHero(
       if (active) {
         if (vRoadsHandle) { vRoadsSavedVis = vRoadsHandle.group.visible; vRoadsHandle.group.visible = false; }
         if (vPropsHandle) { vPropsSavedVis = vPropsHandle.group.visible; vPropsHandle.group.visible = false; }
+        if (streetlifeHandle) { streetlifeSavedVis = streetlifeHandle.group.visible; streetlifeHandle.group.visible = false; }
         if (cars) { carsSavedVis = cars.group.visible; cars.group.visible = false; }
         if (deferredLandmarksMesh) { deferredLandmarksSavedVis = deferredLandmarksMesh.visible; deferredLandmarksMesh.visible = false; }
       } else {
         if (vRoadsHandle) vRoadsHandle.group.visible = vRoadsSavedVis;
         if (vPropsHandle) vPropsHandle.group.visible = vPropsSavedVis;
+        if (streetlifeHandle) streetlifeHandle.group.visible = streetlifeSavedVis;
         if (cars) cars.group.visible = carsSavedVis;
         if (deferredLandmarksMesh) deferredLandmarksMesh.visible = deferredLandmarksSavedVis;
       }
@@ -4091,13 +4102,16 @@ export function createHero(
     let vRoadsLoaded = false;
     let vRoadsLoading = false;
     let vPropsDone = false;
+    let streetlifeLoaded = false;
+    let streetlifeLoading = false;
+    let streetlifeDone = false;
     let carsDone = false;
     let lampsDone = openingLampsMounted;
     let basinTransportDone = !meta.basinTransport;
     let railwaysDone = false;
     const maybeReleaseCoreLines = () => {
-      if (vRoadsLoading) return;
-      if (!bridgesDone || !vPropsDone || !carsDone || !lampsDone || !basinTransportDone || !railwaysDone) return;
+      if (vRoadsLoading || streetlifeLoading) return;
+      if (!bridgesDone || !vPropsDone || !streetlifeDone || !carsDone || !lampsDone || !basinTransportDone || !railwaysDone) return;
       if (!vRoadsLoaded && adaptiveQuality.tier > 0 && !(coarse && adaptiveQuality.preset !== 'ultra')) return;
       if (!hasReleasedStaticBuffers()) return;
       lines.length = 0;
@@ -4136,15 +4150,100 @@ export function createHero(
         }
       })();
     };
+    let extrasDisposed = false;
+    const ensureStreetlife = () => {
+      if (
+        streetlifeLoaded ||
+        streetlifeLoading ||
+        adaptiveQuality.tier === 0 ||
+        (coarse && adaptiveQuality.preset !== 'ultra') ||
+        pageHidden ||
+        extrasDisposed
+      ) {
+        return;
+      }
+      streetlifeLoading = true;
+      void (async () => {
+        try {
+          const { buildStreetlifeAtlasAsync } = await import('./streetlife-atlas');
+          await nextAnimationFrame();
+          const buildTier = adaptiveQuality.tier;
+          if (buildTier === 0 || pageHidden || extrasDisposed) return;
+
+          const hasCoreBuffers = Boolean(colliderBoxes && colliderBoxes.length > 0);
+          const loadedBuildings = hasCoreBuffers ? null : await loadBuildings();
+          const guardBoxes = hasCoreBuffers ? colliderBoxes!.slice() : loadedBuildings!.boxes;
+          const signHostBoxes = hasCoreBuffers
+            ? guardBoxes.filter((b) => cityKeep(b) && !stationExcludedSet.has(b))
+            : guardBoxes.filter((b) => cityKeep(b));
+          const signHostPolys = hasCoreBuffers
+            ? (colliderPolys ?? []).filter((p) => !stationExcludedSet.has(p))
+            : loadedBuildings!.polys;
+          const slLines = lines.length > 0 ? lines.slice() : await withoutTunnels(loadLines(waterFiles));
+          if (adaptiveQuality.tier === 0 || pageHidden || extrasDisposed) return;
+
+          const sl = await buildStreetlifeAtlasAsync(
+            env,
+            hf,
+            guardBoxes,
+            slLines,
+            adaptiveQuality.tier,
+            { signHostBoxes, signHostPolys },
+          );
+          if (extrasDisposed || pageHidden) {
+            sl.dispose();
+            return;
+          }
+          await nextAnimationFrame();
+          if (extrasDisposed || pageHidden) {
+            sl.dispose();
+            return;
+          }
+          await prepare(sl.group);
+          if (extrasDisposed || pageHidden) {
+            sl.dispose();
+            return;
+          }
+          if (extrasInReflection) {
+            streetlifeSavedVis = sl.group.visible;
+            sl.group.visible = false;
+          }
+          streetlifeHandle = sl;
+          streetlifeLoaded = true;
+          addFrozen(basinLod.detail, sl.group);
+          updateVoxelStreetlife = sl.update;
+          sl.setQualityTier(adaptiveQuality.tier);
+          sl.update(camera.position);
+          mustPaint = true;
+        } catch (error) {
+          console.warn('Streetlife atlas unavailable', error);
+        } finally {
+          streetlifeLoading = false;
+          streetlifeDone = true;
+          streetlifeColliderReady = true;
+          maybeClearCoreColliderBuffers();
+          maybeReleaseCoreLines();
+        }
+      })();
+    };
     setVoxelExtrasTier = (tier: number) => {
       vRoadsHandle?.setQualityTier(tier);
       vPropsHandle?.setQualityTier(tier);
-      if (tier > 0 && !(coarse && adaptiveQuality.preset !== 'ultra') && !vRoadsLoaded && !vRoadsLoading) ensureVoxelRoads();
-      else if (tier === 0 || (coarse && adaptiveQuality.preset !== 'ultra')) maybeReleaseCoreLines();
+      streetlifeHandle?.setQualityTier(tier);
+      if (tier > 0 && !(coarse && adaptiveQuality.preset !== 'ultra')) {
+        if (!vRoadsLoaded && !vRoadsLoading) ensureVoxelRoads();
+        if (!streetlifeLoaded && !streetlifeLoading) ensureStreetlife();
+      } else if (tier === 0 || (coarse && adaptiveQuality.preset !== 'ultra')) {
+        maybeReleaseCoreLines();
+      }
     };
     disposeVoxelExtras = () => {
+      extrasDisposed = true;
       vRoadsHandle?.dispose();
       vPropsHandle?.dispose();
+      streetlifeHandle?.dispose();
+      streetlifeHandle = null;
+      updateVoxelStreetlife = null;
     };
 
     // Priority 0a: Deferred Kyoto landmark compounds (pre-baked VXB1 incl. Katsura Station -> 0ms live voxelization).
@@ -4226,10 +4325,31 @@ export function createHero(
         console.warn('Voxel street-props unavailable', error);
       } finally {
         vPropsDone = true;
+        vPropsColliderReady = true;
+        maybeClearCoreColliderBuffers();
         maybeReleaseCoreLines();
       }
     }, 0, false, () => {
       vPropsDone = true;
+      vPropsColliderReady = true;
+      maybeClearCoreColliderBuffers();
+      maybeReleaseCoreLines();
+    });
+
+    // Priority 0c2 (Wave M): 1-DC Kyoto illuminated projecting shop signs & coin-parking atlas (lazy chunk, 0 startup bytes).
+    schedulePostOpenUpgrade(async () => {
+      if (adaptiveQuality.tier === 0 || (coarse && adaptiveQuality.preset !== 'ultra')) {
+        streetlifeDone = true;
+        streetlifeColliderReady = true;
+        maybeClearCoreColliderBuffers();
+        maybeReleaseCoreLines();
+        return;
+      }
+      ensureStreetlife();
+    }, 0, false, () => {
+      streetlifeDone = true;
+      streetlifeColliderReady = true;
+      maybeClearCoreColliderBuffers();
       maybeReleaseCoreLines();
     });
 
@@ -11804,6 +11924,7 @@ export function createHero(
         updateVoxelTerrainCamera?.(camera.position);
         updateVoxelRoads?.(camera.position);
         updateVoxelStreetProps?.(camera.position);
+        updateVoxelStreetlife?.(camera.position);
         updateVoxelForestView?.(camera, birdFlying ? { speed: liveFlightSpeed, agl: camAglNow, fastFlight: liveFastFlight } : undefined);
       }
       updateDynamicSceneMatrices(scene);
