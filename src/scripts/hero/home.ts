@@ -1108,10 +1108,12 @@ export async function startHome(driver?: SceneDriver) {
     flightCamHintEl.classList.remove('is-fading');
     setHidden(flightCamHintEl, true);
   };
+  const isFlightTouchUi = () =>
+    matchMedia('(pointer: coarse)').matches || (navigator.maxTouchPoints > 0 && window.innerWidth <= 1024);
   const showFlightCamHint = (camMode: string) => {
     if (!flightCamHintEl || cameraActive || lastFlightSnap?.replay?.active) return;
     clearFlightCamHintTimers();
-    setText(flightCamHintEl, getAirlinerCameraHint(camMode, en));
+    setText(flightCamHintEl, getAirlinerCameraHint(camMode, en, isFlightTouchUi()));
     flightCamHintEl.classList.remove('is-fading');
     setHidden(flightCamHintEl, false);
     flightCamHintFadeTimer = window.setTimeout(() => {
@@ -1843,7 +1845,7 @@ export async function startHome(driver?: SceneDriver) {
       flightShootBtn.title = en ? 'Open Pro Viewfinder (24–200mm · EXIF)' : '光学ファインダーで撮影（24–200mm・EXIF枠）';
     }
     if (flightCamHintEl && !flightCamHintEl.hidden && lastAirlinerHintCam) {
-      setText(flightCamHintEl, getAirlinerCameraHint(lastAirlinerHintCam, en));
+      setText(flightCamHintEl, getAirlinerCameraHint(lastAirlinerHintCam, en, isFlightTouchUi()));
     }
     renderFlightHud(lastFlightSnap);
   };

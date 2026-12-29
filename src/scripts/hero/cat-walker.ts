@@ -53,6 +53,11 @@ export interface CatChaseCamera {
   vy: number;
   vz: number;
   fovOffset: number;
+  orbitYawDeg?: number;
+  orbitPitchDeg?: number;
+  orbitDistScale?: number;
+  orbitReturning?: boolean;
+  lastCameraMode?: CatCameraMode;
 }
 
 export interface CatRig {
@@ -296,6 +301,38 @@ export function stepCatWalk(
   state.headYawRad += (targetHeadYaw - state.headYawRad) * (1 - Math.exp(-9 * dt));
 }
 
+/** Adjust free 360° orbit offset around the cat (360° in `chase`, head-look in `first-person`). */
+export function orbitCatChaseCamera(
+  chase: CatChaseCamera,
+  dYawDeg: number,
+  dPitchDeg: number,
+  cameraMode: CatCameraMode = 'chase',
+): void {
+  if (!Number.isFinite(dYawDeg) || !Number.isFinite(dPitchDeg)) return;
+  chase.orbitReturning = false;
+  if (cameraMode === 'first-person') {
+    chase.orbitYawDeg = clamp((chase.orbitYawDeg ?? 0) + dYawDeg, -58, 58);
+    chase.orbitPitchDeg = clamp((chase.orbitPitchDeg ?? 0) + dPitchDeg, -20, 34);
+    return;
+  }
+  const rawYaw = (chase.orbitYawDeg ?? 0) + dYawDeg;
+  chase.orbitYawDeg = ((((rawYaw + 180) % 360) + 360) % 360) - 180;
+  chase.orbitPitchDeg = clamp((chase.orbitPitchDeg ?? 0) + dPitchDeg, -18, 62);
+}
+
+/** Zoom the cat chase camera smoothly in/out (`scaleFactor < 1` zooms closer, `> 1` pulls out). */
+export function zoomCatChaseCamera(chase: CatChaseCamera, scaleFactor: number): void {
+  if (!Number.isFinite(scaleFactor) || scaleFactor <= 0) return;
+  chase.orbitReturning = false;
+  const cur = Number.isFinite(chase.orbitDistScale) ? (chase.orbitDistScale as number) : 1;
+  chase.orbitDistScale = clamp(cur * scaleFactor, 0.55, 2.5);
+}
+
+/** Smoothly spring free orbit angles & zoom back behind the cat. */
+export function resetCatChaseOrbit(chase: CatChaseCamera): void {
+  chase.orbitReturning = true;
+}
+
 export function stepCatChaseCamera(
   chase: CatChaseCamera,
   state: CatWalkState,
@@ -308,14 +345,42 @@ export function stepCatChaseCamera(
   snap = false,
 ): void {
   const dt = clamp(Number.isFinite(dtRaw) ? dtRaw : 0.016, 0, 0.1);
+  if (!Number.isFinite(chase.orbitYawDeg)) chase.orbitYawDeg = 0;
+  if (!Number.isFinite(chase.orbitPitchDeg)) chase.orbitPitchDeg = 0;
+  if (!Number.isFinite(chase.orbitDistScale)) chase.orbitDistScale = 1;
+  if (chase.lastCameraMode !== undefined && chase.lastCameraMode !== state.cameraMode) {
+    chase.orbitYawDeg = 0;
+    chase.orbitPitchDeg = 0;
+    chase.orbitDistScale = 1;
+    chase.orbitReturning = false;
+  }
+  chase.lastCameraMode = state.cameraMode;
+  if (chase.orbitReturning) {
+    const retAlpha = snap || reducedMotion ? 1 : 1 - Math.exp(-6.5 * dt);
+    chase.orbitYawDeg = (chase.orbitYawDeg as number) * (1 - retAlpha);
+    chase.orbitPitchDeg = (chase.orbitPitchDeg as number) * (1 - retAlpha);
+    chase.orbitDistScale = (chase.orbitDistScale as number) + (1 - (chase.orbitDistScale as number)) * retAlpha;
+    if (
+      Math.abs(chase.orbitYawDeg) < 0.08 &&
+      Math.abs(chase.orbitPitchDeg) < 0.08 &&
+      Math.abs((chase.orbitDistScale as number) - 1) < 0.003
+    ) {
+      chase.orbitYawDeg = 0;
+      chase.orbitPitchDeg = 0;
+      chase.orbitDistScale = 1;
+      chase.orbitReturning = false;
+    }
+  }
   const sx = Math.max(0.25, scaleX);
   const sz = Math.max(0.25, scaleZ);
   const invSx = 1 / sx;
   const invSz = 1 / sz;
   const yawRad = state.yawDeg * RAD;
-  const pitchRad = state.pitchDeg * RAD;
   const fwdX = Math.sin(yawRad);
   const fwdZ = -Math.cos(yawRad);
+  const orbitYaw = chase.orbitYawDeg ?? 0;
+  const orbitPitch = chase.orbitPitchDeg ?? 0;
+  const orbitDistScale = clamp(chase.orbitDistScale ?? 1, 0.55, 2.5);
 
   let desiredX: number;
   let desiredY: number;
@@ -330,23 +395,51 @@ export function stepCatChaseCamera(
     desiredX = state.x + fwdX * 0.28 * invSx;
     desiredY = eyeY;
     desiredZ = state.z + fwdZ * 0.28 * invSz;
+    const lookYawRad = (state.yawDeg + clamp(orbitYaw, -58, 58)) * RAD;
+    const lookPitchRad = clamp(state.pitchDeg + clamp(orbitPitch, -20, 34), -32, 62) * RAD;
     const lookDist = 10;
-    desiredLookX = desiredX + fwdX * Math.cos(pitchRad) * lookDist * invSx;
-    desiredLookY = desiredY + Math.sin(pitchRad) * lookDist;
-    desiredLookZ = desiredZ + fwdZ * Math.cos(pitchRad) * lookDist * invSz;
+    desiredLookX = desiredX + Math.sin(lookYawRad) * Math.cos(lookPitchRad) * lookDist * invSx;
+    desiredLookY = desiredY + Math.sin(lookPitchRad) * lookDist;
+    desiredLookZ = desiredZ - Math.cos(lookYawRad) * Math.cos(lookPitchRad) * lookDist * invSz;
     desiredFovOffset = 14; // Wide 24mm street cat-eye perspective!
   } else {
     const anchorX = state.x;
     const anchorY = state.y + 0.38;
     const anchorZ = state.z;
-    let camX = anchorX - fwdX * CAT_CHASE_BACK_DIST * invSx;
-    let camZ = anchorZ - fwdZ * CAT_CHASE_BACK_DIST * invSz;
-    const camGround = safeGround(groundAt, camX, camZ);
-    // Low street-level camera: keep the calico cat comfortably framed in the lower third even while gazing upward!
+    const effDist = CAT_CHASE_BACK_DIST * orbitDistScale;
     const chasePitchDeg = clamp(state.pitchDeg, -14, 24);
     const chasePitchRad = chasePitchDeg * RAD;
     const pitchDip = clamp(chasePitchDeg / 24, 0, 1) * 0.14;
+    let camX = anchorX - fwdX * effDist * invSx;
+    let camZ = anchorZ - fwdZ * effDist * invSz;
+    const camGround = safeGround(groundAt, camX, camZ);
+    // Low street-level camera: keep the calico cat comfortably framed in the lower third even while gazing upward!
     let camY = Math.max(camGround + 0.34, state.y + CAT_CHASE_HEIGHT - pitchDip);
+
+    const orbitMag = Math.hypot(orbitYaw, orbitPitch);
+    const lookDist = 8.5;
+    let baseLookX = state.x + fwdX * Math.cos(chasePitchRad) * lookDist * invSx;
+    let baseLookY = state.y + 0.56 + Math.sin(chasePitchRad) * lookDist;
+    let baseLookZ = state.z + fwdZ * Math.cos(chasePitchRad) * lookDist * invSz;
+
+    if (orbitMag > 0.05) {
+      const t = clamp(orbitMag / 12, 0, 1);
+      const obBlend = t * t * (3 - 2 * t);
+      const azRad = (state.yawDeg + orbitYaw) * RAD;
+      const elRad = clamp(14 + orbitPitch, -14, 68) * RAD;
+      const cosEl = Math.cos(elRad);
+      const orbX = anchorX - Math.sin(azRad) * cosEl * effDist * invSx;
+      const orbZ = anchorZ + Math.cos(azRad) * cosEl * effDist * invSz;
+      const orbGround = safeGround(groundAt, orbX, orbZ);
+      const orbY = Math.max(orbGround + 0.34, anchorY + Math.sin(elRad) * effDist);
+      camX = camX + (orbX - camX) * obBlend;
+      camZ = camZ + (orbZ - camZ) * obBlend;
+      const blendedGround = safeGround(groundAt, camX, camZ);
+      camY = Math.max(blendedGround + 0.34, camY + (orbY - camY) * obBlend);
+      baseLookX = baseLookX + (anchorX - baseLookX) * obBlend;
+      baseLookY = baseLookY + (anchorY - baseLookY) * obBlend;
+      baseLookZ = baseLookZ + (anchorZ - baseLookZ) * obBlend;
+    }
 
     if (collider) {
       const hit = collider.raycastSpringArm(
@@ -355,22 +448,28 @@ export function stepCatChaseCamera(
         0.24,
       );
       if (hit.hit && hit.t < 0.99) {
-        const pull = Math.max(0.26, hit.t - 0.08);
+        const minPull = clamp(0.55 / Math.max(0.55, effDist), 0.12, 0.45);
+        const pull = Math.max(minPull, hit.t - 0.08);
         camX = anchorX + (camX - anchorX) * pull;
         camZ = anchorZ + (camZ - anchorZ) * pull;
         const pulledGround = safeGround(groundAt, camX, camZ);
         camY = Math.max(pulledGround + 0.30, anchorY + (camY - anchorY) * pull);
       }
+      const camPos = { x: camX, y: camY, z: camZ };
+      collider.resolveSphere(camPos, 0.28, { verticalRadius: 0.24 });
+      camX = camPos.x;
+      camZ = camPos.z;
+      const resolvedGround = safeGround(groundAt, camX, camZ);
+      camY = Math.max(resolvedGround + 0.30, camPos.y);
     }
 
     desiredX = camX;
     desiredY = camY;
     desiredZ = camZ;
 
-    const lookDist = 8.5;
-    desiredLookX = state.x + fwdX * Math.cos(chasePitchRad) * lookDist * invSx;
-    desiredLookY = state.y + 0.56 + Math.sin(chasePitchRad) * lookDist;
-    desiredLookZ = state.z + fwdZ * Math.cos(chasePitchRad) * lookDist * invSz;
+    desiredLookX = baseLookX;
+    desiredLookY = baseLookY;
+    desiredLookZ = baseLookZ;
     desiredFovOffset = 9 + clamp(Math.hypot(state.vx * sx, state.vz * sz) / 9.5, 0, 1) * 4;
   }
 

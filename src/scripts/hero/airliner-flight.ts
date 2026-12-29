@@ -668,7 +668,7 @@ export interface AirlinerChaseCameraState {
   orbitYawDeg?: number;
   /** Free chase/wing orbit elevation offset (deg, clamped per view). */
   orbitPitchDeg?: number;
-  /** Smooth chase camera orbit zoom distance multiplier in [0.55, 2.2]. */
+  /** Smooth chase camera orbit zoom distance multiplier in [0.55, 2.5]. */
   orbitDistScale?: number;
   /** True while smoothly springing orbit offsets back to default after `Home` / double-click. */
   orbitReturning?: boolean;
@@ -2703,7 +2703,7 @@ export function stepAirlinerFlight(
   return { state, guidance: gAfter };
 }
 
-/** Adjust free 360° orbit offset around the airliner (full 360° in `chase`, clamped window look in `wing`). */
+/** Adjust free 360° orbit offset around the airliner (360° in `chase`, window look in `wing`, head-look in `cockpit`). */
 export function orbitAirlinerChaseCamera(
   cam: AirlinerChaseCameraState,
   dYawDeg: number,
@@ -2711,11 +2711,16 @@ export function orbitAirlinerChaseCamera(
   cameraMode: AirlinerCameraMode = 'chase',
 ): void {
   if (!Number.isFinite(dYawDeg) || !Number.isFinite(dPitchDeg)) return;
-  if (cameraMode !== 'chase' && cameraMode !== 'wing') return;
+  if (cameraMode !== 'chase' && cameraMode !== 'wing' && cameraMode !== 'cockpit') return;
   cam.orbitReturning = false;
   if (cameraMode === 'wing') {
     cam.orbitYawDeg = clamp((cam.orbitYawDeg ?? 0) + dYawDeg, -36, 36);
     cam.orbitPitchDeg = clamp((cam.orbitPitchDeg ?? 0) + dPitchDeg, -22, 22);
+    return;
+  }
+  if (cameraMode === 'cockpit') {
+    cam.orbitYawDeg = clamp((cam.orbitYawDeg ?? 0) + dYawDeg, -22, 22);
+    cam.orbitPitchDeg = clamp((cam.orbitPitchDeg ?? 0) + dPitchDeg, -10, 14);
     return;
   }
   cam.orbitYawDeg = wrapAngle180((cam.orbitYawDeg ?? 0) + dYawDeg);
@@ -2730,7 +2735,7 @@ export function zoomAirlinerChaseCamera(
   if (!Number.isFinite(scaleFactor) || scaleFactor <= 0) return;
   cam.orbitReturning = false;
   const cur = Number.isFinite(cam.orbitDistScale) ? (cam.orbitDistScale as number) : 1;
-  cam.orbitDistScale = clamp(cur * scaleFactor, 0.55, 2.2);
+  cam.orbitDistScale = clamp(cur * scaleFactor, 0.55, 2.5);
 }
 
 /** Smoothly spring free orbit angles & zoom back behind the 787 tail (triggered by `Home` or double-click). */
@@ -2806,11 +2811,27 @@ export function computeAirlinerCameraTarget(
     // Pitch boresight slightly downward (-2.6° around aircraft right axis) so runway & PAPI sit cleanly below glareshield
     const cosD = Math.cos(-2.6 * RAD);
     const sinD = Math.sin(-2.6 * RAD);
-    const lookFwd = {
+    let lookFwd = {
       x: pBasis.forward.x * cosD + pBasis.up.x * sinD,
       y: pBasis.forward.y * cosD + pBasis.up.y * sinD,
       z: pBasis.forward.z * cosD + pBasis.up.z * sinD,
     };
+    const headYaw = clamp(orbitYawDeg, -22, 22) * RAD;
+    const headPitch = clamp(orbitPitchDeg, -10, 14) * RAD;
+    if (Math.abs(headYaw) > 1e-4) {
+      lookFwd = rotateAroundUnitAxis(lookFwd, pBasis.up, -headYaw);
+    }
+    if (Math.abs(headPitch) > 1e-4) {
+      const pitchAxis = normalizeVec3(
+        lookFwd.y * pBasis.up.z - lookFwd.z * pBasis.up.y,
+        lookFwd.z * pBasis.up.x - lookFwd.x * pBasis.up.z,
+        lookFwd.x * pBasis.up.y - lookFwd.y * pBasis.up.x,
+        pBasis.right.x,
+        pBasis.right.y,
+        pBasis.right.z,
+      );
+      lookFwd = rotateAroundUnitAxis(lookFwd, pitchAxis, headPitch);
+    }
     return {
       posX,
       posY,
@@ -2863,7 +2884,7 @@ export function computeAirlinerCameraTarget(
     };
   }
 
-  const effDist = chaseDist * clamp(orbitDistScale, 0.55, 2.2);
+  const effDist = chaseDist * clamp(orbitDistScale, 0.55, 2.5);
   const fwd = viewForward(camYawDeg, camPitchDeg);
   // Raise chase camera slightly during approach/rollout so the tailfin never blocks the runway ahead
   const approachLift =
@@ -3397,7 +3418,7 @@ export function stepAirlinerChaseCamera(
     cam.upY = curUp.y;
     cam.upZ = curUp.z;
 
-    const effChaseDist = cam.chaseDist * clamp(cam.orbitDistScale ?? 1, 0.55, 2.2);
+    const effChaseDist = cam.chaseDist * clamp(cam.orbitDistScale ?? 1, 0.55, 2.5);
     const approachLift = plane.gearDeploy * 3.0;
     const upLift = AIRLINER_CHASE_HEIGHT + approachLift;
     const rawX = plane.x - (curFwd.x * effChaseDist) / sx + (curUp.x * upLift) / sx;
@@ -3445,11 +3466,13 @@ export function stepAirlinerChaseCamera(
       cam.orbitPitchDeg ?? 0,
       cam.orbitDistScale ?? 1,
     );
-    if (useFree3DCam && plane.cameraMode === 'cockpit') {
-      // Smoothly track true 3D aircraft dorsal up in cockpit mode for gimbal-lock-free loops & rolls
+    const useFree3DCockpit = !plane.assistEnabled && plane.phase === 'flying' && plane.cameraMode === 'cockpit';
+    if (useFree3DCockpit) {
+      // Smoothly track true 3D aircraft dorsal up in cockpit mode for gimbal-lock-free loops & rolls,
+      // preserving up-vector continuity even while glancing around via cockpit head-look!
       const cosD = Math.cos(-2.6 * RAD);
       const sinD = Math.sin(-2.6 * RAD);
-      const lookFwd = normalizeVec3(
+      let lookFwd = normalizeVec3(
         pBasis.forward.x * cosD + pBasis.up.x * sinD,
         pBasis.forward.y * cosD + pBasis.up.y * sinD,
         pBasis.forward.z * cosD + pBasis.up.z * sinD,
@@ -3457,6 +3480,22 @@ export function stepAirlinerChaseCamera(
         pBasis.forward.y,
         pBasis.forward.z,
       );
+      const headYaw = clamp(cam.orbitYawDeg ?? 0, -22, 22) * RAD;
+      const headPitch = clamp(cam.orbitPitchDeg ?? 0, -10, 14) * RAD;
+      if (Math.abs(headYaw) > 1e-4) {
+        lookFwd = rotateAroundUnitAxis(lookFwd, pBasis.up, -headYaw);
+      }
+      if (Math.abs(headPitch) > 1e-4) {
+        const pitchAxis = normalizeVec3(
+          lookFwd.y * pBasis.up.z - lookFwd.z * pBasis.up.y,
+          lookFwd.z * pBasis.up.x - lookFwd.x * pBasis.up.z,
+          lookFwd.x * pBasis.up.y - lookFwd.y * pBasis.up.x,
+          pBasis.right.x,
+          pBasis.right.y,
+          pBasis.right.z,
+        );
+        lookFwd = rotateAroundUnitAxis(lookFwd, pitchAxis, headPitch);
+      }
       const targetUp = orthoUpFromForward(
         lookFwd,
         {
@@ -3540,9 +3579,12 @@ export function stepAirlinerChaseCamera(
   }
 
   if (collider && !isCabinAttached && !isExternalFixedCam) {
+    const { sx: armSx, sy: armSy } = metricScaleAtZ(plane.z);
     const anchor = { x: plane.x, y: plane.y + 3, z: plane.z };
+    const airCamDist = Math.hypot((nextX - anchor.x) * armSx, nextY - anchor.y, (nextZ - anchor.z) * armSy);
+    const minArm = clamp(22 / Math.max(22, airCamDist), 0.14, 0.35);
     const armHit = collider.raycastSpringArm(anchor, { x: nextX, y: nextY, z: nextZ }, 1.6);
-    const desiredArm = armHit.hit ? clamp(armHit.t - 0.03, 0.35, 1) : 1;
+    const desiredArm = armHit.hit ? clamp(armHit.t - 0.03, minArm, 1) : 1;
     const armRate = desiredArm < (cam.armScale ?? 1) ? 22 : 4.5;
     cam.armScale = (cam.armScale ?? 1) + (desiredArm - (cam.armScale ?? 1)) * (1 - Math.exp(-armRate * dt));
     if (cam.armScale < 0.998) {

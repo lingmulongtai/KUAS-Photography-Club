@@ -80,6 +80,12 @@ export interface HeroTelemetryState {
   actualMode?: string | null;
   view?: string | null;
   flightVehicle?: 'eagle' | 'airliner' | 'cat' | null;
+  flightCameraMode?: string | null;
+  cameraOrbitYaw?: number | null;
+  cameraOrbitPitch?: number | null;
+  cameraDistScale?: number | null;
+  cameraZoomScale?: number | null;
+  cameraFov?: number | null;
   selectedQuality?: string | null;
   effectiveQualityTier?: number | null;
   areaLoading?: boolean;
