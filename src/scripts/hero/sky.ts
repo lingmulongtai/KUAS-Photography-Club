@@ -82,7 +82,9 @@ export function buildSkyDome(env: Env) {
         }
 
         // High-altitude cruising jet contrails (飛行機雲) & tropopause fibrous cirrus streaks (0 extra draw calls)
-        c = addHighSkyContrailsAndCirrus(c, dir, skyKm, shellPx);
+        // Suppress bright cirrus streaks in planar water reflections so open bays never show blotchy white bands.
+        vec3 skyWithCirrus = addHighSkyContrailsAndCirrus(c, dir, skyKm, shellPx);
+        c = mix(skyWithCirrus, c, uReflectPass * 0.96);
 
         // 22-deg cirrus ice halo & sundogs, post-rain double rainbow, and distant rain-shaft virga (0 extra draw calls)
         c = addSkyAtmosphericOptics(c, dir, skyKm, uCloudShadowCover, uCloudShadowClear);

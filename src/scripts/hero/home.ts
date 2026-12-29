@@ -941,15 +941,23 @@ export async function startHome(driver?: SceneDriver) {
   const renderStratosphericHud = (status: StratosphericStatus | null) => {
     if (!stratHud) return;
     if (!status || !status.active) {
+      const wasActive = stratActive;
       stratActive = false;
       stratHud.hidden = true;
       lastStratBadge = '';
       lastStratMeta = '';
       lastStratPct = -1;
+      if (wasActive) hero.classList.remove('is-strat-travel');
       if (areaLoadingActive) areaStatus.hidden = false;
       return;
     }
+    const wasActive = stratActive;
     stratActive = true;
+    if (!wasActive) {
+      hero.classList.add('is-strat-travel');
+      hideArrivalBanner(true);
+      arrivalTracker.reset(true);
+    }
     if (stratHud.hidden) stratHud.hidden = false;
     if (!areaStatus.hidden) areaStatus.hidden = true;
     const label = en ? status.labelEn : status.labelJa;
@@ -3427,6 +3435,7 @@ export async function startHome(driver?: SceneDriver) {
     }
     if (arrivalBannerEnabled && !cinemaActive) {
       const suppressed =
+        stratActive ||
         hero.classList.contains('is-camera') ||
         hero.classList.contains('is-replay') ||
         isAtlasOpen() ||
@@ -5607,6 +5616,7 @@ export async function startHome(driver?: SceneDriver) {
     const canToggleMinimap = () =>
       Boolean(
         demo &&
+        !stratActive &&
         hero.classList.contains('is-ready') &&
         !hero.classList.contains('no-3d') &&
         !hero.classList.contains('is-cinema') &&

@@ -67,28 +67,26 @@ function streetMaterial(env:Env,boundary:Boundary){
         bool inKansaiWater=(vWorld.x>-76000. && vWorld.x<-18000. && vWorld.z>27000. && vWorld.z<68000.)
                         || (vWorld.x>8000. && vWorld.x<48000. && vWorld.z>-42000. && vWorld.z<8000.);
         if(owner(vWorld.xz)==0 && !inKansaiWater)discard;
-        vec3 baseAlb=pow(vColor,vec3(2.2));
+        vec3 baseAlb=pow(max(vColor,vec3(1e-6)),vec3(2.2));
         float snowCov=uSnow>.001&&uSnowLatScale>.001?snowCoverAt(n,vWorld,0.):0.;
         vec3 surfAlb=snowCov>.01?snowMixAlbedo(baseAlb,vWorld,snowCov):baseAlb;
         vec3 color=shade(surfAlb,n,vWorld,sh);
         if(snowCov>.01)color=applySnowShading(color,n,vWorld,sh,snowCov);
         if(uWetness>.004)color=applySurfaceRainWeather(color,baseAlb,n,vWorld,sh,snowCov);
         vec3 emit=vec3(0.);
-        if(uCity>.01 && n.y>.5){
-          // Warm jittered streetlamp pools & distant avenue ribbons matching Kyoto's night roads
-          // along Uji outskirts, Otsu, Seta, Kusatsu, viaducts, and waterfront promenades.
+        float roadNight=smoothstep(.16,.62,uCity);
+        if(roadNight>.001 && n.y>.5){
+          // Continuous organic warm streetlamp radiance along Uji outskirts, Otsu, Seta, Kusatsu,
+          // Osaka/Kobe viaducts, and waterfront promenades (zero Cartesian dot grids, gated to twilight/night).
           vec2 p=vWorld.xz;
           float dist=length(vWorld-cameraPosition);
-          vec2 cell=p/26.;
-          float s=hash12(floor(cell));
-          vec2 jitter=(vec2(s,fract(s*7.13))-.5)*.38;
-          vec2 d=fract(cell)-.5-jitter;
-          float pool=exp(-dot(d,d)*15.)*step(.28,s);
-          float soft=mix(pool,.46,smoothstep(3.5,14.,fp));
+          vec2 warp=vec2(vnoise(p*.011+1.7),vnoise(p*.011-3.9))-.5;
+          float soft=.42+.58*vnoise(p*.024+warp*1.4);
+          soft=mix(soft,.68,smoothstep(4.,18.,fp));
           float farGlow=smoothstep(700.,3600.,dist);
           float roadBright=smoothstep(.16,.38,dot(vColor,vec3(.2126,.7152,.0722)));
-          vec3 lampCol=mix(vec3(1.,.68,.36),vec3(1.,.84,.62),step(.62,s)*.65+roadBright*.35);
-          emit=lampCol*(.016+.056*soft+farGlow*(.024+.028*roadBright))*uCity*cityLightShimmer(vWorld);
+          vec3 lampCol=mix(vec3(1.,.68,.36),vec3(1.,.84,.62),clamp(.35*soft+.45*roadBright,0.,1.));
+          emit=lampCol*(.018+.048*soft+farGlow*(.024+.028*roadBright))*roadNight*cityLightShimmer(vWorld);
         }
         gl_FragColor=vec4(applyValleyMistEmit(applyHaze(color,emit,vWorld),emit,vWorld),1.);
       }`});

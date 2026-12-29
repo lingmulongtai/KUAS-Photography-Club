@@ -123,7 +123,7 @@ export const REFLECTION_SITES: readonly ReflectionSite[] = [
   { id: 'yogo', kansai: true, x: 39620, z: -57800, y: 132.8, radius: 5500, maxAlt: 650, heightTol: 4.5, maxMix: 0.92, bounds: YOGO_SITE_BOUNDS },
   { id: 'biwaSouth', kansai: true, x: 15500, z: -3200, y: 85.0, radius: 10500, maxAlt: 900, heightTol: 3.5, maxMix: 0.85, bounds: BIWA_BOUNDS },
   { id: 'biwaNorth', kansai: true, x: 38000, z: -31000, y: 85.0, radius: 22000, maxAlt: 900, heightTol: 3.5, maxMix: 0.85, bounds: BIWA_BOUNDS },
-  { id: 'osakaBay', kansai: true, x: -24500, z: 37500, y: 0.4, radius: 20000, maxAlt: 900, heightTol: 4.0, maxMix: 0.78, bounds: OSAKA_BAY_BOUNDS },
+  { id: 'osakaBay', kansai: true, x: -24500, z: 37500, y: 0.4, radius: 20000, maxAlt: 900, heightTol: 4.0, maxMix: 0.50, bounds: OSAKA_BAY_BOUNDS },
   { id: 'kamo', kansai: true, x: 900, z: 0, y: 42.0, radius: 900, maxAlt: 150, heightTol: 4.5, maxMix: 0.65, bounds: KAMO_SITE_BOUNDS },
   // Iconic nationwide Japanese waters (kansai: false)
   // Lake Kawaguchi (~4.5 km x 2.5 km) for Sakasa-Fuji (逆さ富士) from the north shore
@@ -132,15 +132,15 @@ export const REFLECTION_SITES: readonly ReflectionSite[] = [
   makeNationwideSite('motosuko', 35.468, 138.584, 900.0, 2400, 2000, 7500, 900, 5.0, 0.94),
   makeNationwideSite('ashinoko', 35.203, 139.022, 724.5, 1800, 3200, 6500, 750, 5.0, 0.94),
   // Tokyo Bay / Odaiba / Rainbow Bridge / Shibaura waterfront (~8 km x 6 km)
-  makeNationwideSite('tokyoBay', 35.632, 139.766, 0.0, 4000, 3000, 14000, 900, 4.0, 0.82),
+  makeNationwideSite('tokyoBay', 35.632, 139.766, 0.0, 4000, 3000, 14000, 900, 4.0, 0.44),
   // Yokohama Port / Minato Mirai (~5 km x 5 km)
-  makeNationwideSite('yokohamaPort', 35.455, 139.645, 0.0, 2500, 2500, 10000, 900, 4.0, 0.82),
+  makeNationwideSite('yokohamaPort', 35.455, 139.645, 0.0, 2500, 2500, 10000, 900, 4.0, 0.46),
   // Miyajima / Itsukushima Channel (~4 km x 4 km) for the Floating Torii & Shrine
-  makeNationwideSite('miyajima', 34.298, 132.318, 0.0, 2000, 2000, 8500, 750, 4.0, 0.88),
+  makeNationwideSite('miyajima', 34.298, 132.318, 0.0, 2000, 2000, 8500, 750, 4.0, 0.74),
   // Hakata Bay / Fukuoka Tower (~6 km x 5 km)
-  makeNationwideSite('hakataBay', 33.600, 130.352, 0.0, 3000, 2500, 11000, 900, 4.0, 0.82),
+  makeNationwideSite('hakataBay', 33.600, 130.352, 0.0, 3000, 2500, 11000, 900, 4.0, 0.46),
   // Hakodate Bay (~6 km true E-W x 6 km N-S at 41.77 deg N)
-  makeNationwideSite('hakodateBay', 41.770, 140.715, 0.0, 3300, 3000, 11000, 900, 4.0, 0.82),
+  makeNationwideSite('hakodateBay', 41.770, 140.715, 0.0, 3300, 3000, 11000, 900, 4.0, 0.46),
   // Hiroshima Motoyasu River & Peace Memorial Park (~2 km x 2 km tidal river at sea level)
   makeNationwideSite('hiroshimaRiver', 34.3955, 132.4530, 0.0, 1200, 1400, 5000, 500, 4.0, 0.86),
   // Kagoshima Kinko Bay looking toward Sakurajima Volcano (~7 km x 6 km)

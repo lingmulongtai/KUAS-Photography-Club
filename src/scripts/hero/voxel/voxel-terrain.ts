@@ -3,6 +3,7 @@ import { ENV_GLSL, SHADOW_GLSL, type Env } from '../env.ts';
 import { SURFACE_WEATHER_GLSL, VALLEY_MIST_GLSL } from '../valley-mist-glsl.ts';
 import { WET_ROAD_GLSL } from '../wet-road-glsl.ts';
 import { BUILT_GLSL } from '../building-occlusion.ts';
+import { STREET_LAMPS_GLSL } from '../street-lamps-glsl.ts';
 import { RAIL_BALLAST } from '../rail-ballast.ts';
 import { BAY_HANDOFF, type Box } from '../geo.ts';
 import { releaseGeometryOnUpload } from '../geometry-memory.ts';
@@ -452,6 +453,7 @@ function buildMosaicFragmentShader(
     ${Array.from({ length: photoCount }, (_, i) => `uniform vec4 uPhotoBox${i}; uniform sampler2D uPhoto${i}; uniform float uPhotoOn${i}; uniform float uPhotoRaw${i};`).join('\n')}
     ${VOXEL_TERRAIN_ROAD_GLSL}
     ${BUILT_GLSL}
+    ${STREET_LAMPS_GLSL}
     uniform vec4 uStrokes[4];
     varying vec3 vWorld;
     varying vec2 vGeo;
@@ -771,7 +773,8 @@ function buildMosaicFragmentShader(
       float grid1 = max(l1.x, l1.y) * octMix * (1.0 - smoothstep(0.18, 0.34, fw1));
       float voxelGridLine = clamp(grid0 + grid1, 0.0, 1.0) * (1.0 - onRoad * 0.65) * mosaicWeight;
 
-      // Snow cover
+      // Snow cover (keep snowy Kyoto mountains frosty white while clearing patchy winter snow off plowed urban lowlands)
+      float lowlandUrban = clamp(max(urban, (1. - basinSurface.a) * basin), 0., 1.);
       float snowCover = 0.;
       float snowSheenCover = 0.;
       if (uSnow > .001) {
@@ -781,8 +784,9 @@ function buildMosaicFragmentShader(
         float cellMottle = mix(smoothSnowMottle, discreteSnowMottle, mosaicWeight * .35);
         snowCover = snowCoverFrom(n, vec3(p.x, vElevRaw, p.y), 0., cellMottle)
                   * (1. - green * evgCached * .26 * (1. - smoothstep(.78, .96, n.y)));
+        snowCover *= 1. - smoothstep(.05, .32, lowlandUrban) * (1. - smoothstep(95., 210., vElevRaw)) * .80;
         snowCover *= mix(1., mix(.28, .11, evgCached), farForest);
-        snowSheenCover = snowCover * (1. - farForest * .78);
+        snowSheenCover = snowCover * (1. - farForest * .78) * (1. - uCity * .78);
       }
 
       // Uniform-flow sun shadow evaluation
@@ -798,12 +802,19 @@ function buildMosaicFragmentShader(
         vec3 surface = albedo;
         if (layer == 1) {
           surface = surveyedGroundAlbedo(surveyPhoto);
-          if (uCity > .01) {
-            float albLuma = dot(surface, vec3(.2126, .7152, .0722));
-            float albChroma = max(surface.r, max(surface.g, surface.b)) - min(surface.r, min(surface.g, surface.b));
-            float paleGround = (1. - smoothstep(.03, .14, albChroma)) * smoothstep(.11, .34, albLuma);
-            surface *= 1. - .38 * paleGround * uCity;
-          }
+        }
+        if (uCity > .01) {
+          // Compress midday-baked pale concrete/roof glare AND harmonize aerial orthophoto white-balance
+          // across sheets (aerial-wide / aerial-south / aerial-otokuni) at dusk/night so zero sheet seams show.
+          float albLuma = dot(surface, vec3(.2126, .7152, .0722));
+          float albChroma = max(surface.r, max(surface.g, surface.b)) - min(surface.r, min(surface.g, surface.b));
+          float paleGround = (1. - smoothstep(.03, .14, albChroma)) * smoothstep(.06, .26, albLuma);
+          surface *= (1. - .68 * paleGround * uCity) * mix(1., .64, uCity * smoothstep(.05, .20, albLuma) * (1. - green));
+          float unifyNight = smoothstep(.30, .85, uCity);
+          vec3 nocturnalBase = vec3(dot(surface, vec3(.2126, .7152, .0722))) * vec3(.86, .92, 1.02);
+          surface = mix(surface, nocturnalBase, .58 * unifyNight * (1. - green * .65));
+        }
+        if (layer == 1) {
           if (farCanopyWeight > .001) surface = mix(surface, farCanopyAlb, farCanopyWeight);
           surface *= 1.0 - 0.06 * terraceBand;
         }
@@ -812,8 +823,10 @@ function buildMosaicFragmentShader(
         vec3 lit = shade(surface, n, vWorld, sh) * (1.0 - 0.068 * voxelGridLine);
         if (uSnow > .001) lit = applySnowShading(lit, n, vWorld, sh, snowSheenCover);
         if (uCity > .01) {
-          vec3 night = layer == 0 ? vec3(.020, .026, .040) : vec3(.018, .024, .036);
-          lit += surface * night * uCity;
+          // Keep snow-dusted lowlands softly toned at night so winter ground never reads as dusty grey patches.
+          vec3 nightSurf = mix(surface, surface * .42, snowCover * uCity);
+          vec3 night = layer == 0 ? vec3(.018, .024, .036) : vec3(.016, .022, .034);
+          lit += nightSurf * night * uCity;
         }
         if (layer == 0) albedo = surface;
         col = layer == 0 ? lit : mix(col, lit, outerBlend);
@@ -838,54 +851,107 @@ function buildMosaicFragmentShader(
       }
 
       vec3 emit = vec3(0.);
-      float shimmer = uCity > .01 ? uCity * cityLightShimmer(vWorld) : 0.;
+      // Natural sunset-to-night ramp (ZERO dot grids): stays 100% off in daylight (uCity <= 0.16),
+      // warms up visibly at golden sunset (16:50, SUN 0 deg, uCity ~ 0.42 -> ~60%), and hits 100% at blue hour/night.
+      float nightRoadGate = smoothstep(.16, .62, uCity);
+      float nightGroundGate = smoothstep(.18, .66, uCity);
+      float shimmer = nightRoadGate > .001 ? cityLightShimmer(vWorld) : 0.;
       float distantLight = 0.;
       float closeDetail = 0.;
-      if (uCity > .01) {
+      if (nightRoadGate > .001) {
         float inTamba = 1. - smoothstep(-13500., -10500., p.x);
         float roadBoost = 1. + 2.4 * inTamba;
-        float inKerb = max(-rd.avenue, 0.);
-        float ph = fract(s / 28.) - .5;
-        float pool = exp(-inKerb * inKerb / 14.) * exp(-ph * ph * 40.);
-        pool = mix(.3, pool * 1.7, (1. - smoothstep(3., 9., fwWorld)) * straight);
-        emit += vec3(1., .62, .32) * (.03 * roadBoost) * (onRoad - onAve * onRoad);
-        emit += vec3(1., .80, .56) * onAve * ((.012 + .1 * pool) * roadBoost) * (1. + mark * .6);
-        emit += vec3(1., .82, .60) * walk * ((.01 + .05 * pool) * roadBoost);
-        float halo = smoothstep(900., 4000., dist);
-        emit += vec3(1., .70, .42) * exp(-max(rd.avenue, 0.) / 14.) * (1. - smoothstep(16., 30., rd.avenue)) * halo * (.18 * roadBoost);
-
-        distantLight = (1. - basinSurface.a) * basin
-          + (1. - outerSurface.a) * (1. - basin) * uOuterOn * inside(uOuterBox, p, 120.);
         float coreInset = boxInset(uBuiltBox, p);
-        float core = uRoadsOn * smoothstep(0., 180., coreInset);
+        float core = uRoadsOn * smoothstep(-120., 280., coreInset);
         float detailed = max(
           uRoadsOn * smoothstep(-30., 0., coreInset),
           uRegionRoadsOn * smoothstep(-30., 0., boxInset(uRegionRoadBox, p))
         );
-        float resolved = 1. - smoothstep(30., 110., fwWorld);
+        // Anisotropic grazing-aware footprint: oblique viewpoints (e.g. Mt. Tennozan at -8.3 deg)
+        // stretch length(dy) 6-8x while length(dx) stays 6-9 m/px across mid-distance suburbs.
+        float fpAniso = mix(min(length(dx), length(dy)), fwWorld, .28);
+        float resolved = 1. - smoothstep(26., 92., fpAniso);
         closeDetail = detailed * resolved;
-        emit *= mix(1., resolved, max(core, detailed));
-        float overviewGain = mix(.08, 1., smoothstep(1200., 4000., dist));
-        vec2 lampCell = p / 18.;
-        float lampSeed = hash12(floor(lampCell));
-        vec2 lampAt = fract(lampCell) - .5 - (vec2(lampSeed, fract(lampSeed * 7.13)) - .5) * .5;
-        float lampAA = max(fwWorld / 18., .02);
-        float lampDot = 1. - smoothstep(.22 - lampAA, .22 + lampAA, length(lampAt));
-        // At high altitudes where 18 m lamps alias to 1.0, preserve organic town-block sparkle
-        // and orthophoto urban contrast so Uji/Fushimi sparkle crisply instead of glowing flat tan.
-        vec2 farRot = mat2(.819, -.574, .574, .819) * (p / 64.);
-        float farSeed = hash12(floor(farRot));
-        vec2 farAt = fract(farRot) - .5 - (vec2(farSeed, fract(farSeed * 5.71)) - .5) * .48;
-        float farAA = max(fwWorld / 64., .04);
-        float farDot = (1. - smoothstep(.24 - farAA, .24 + farAA, length(farAt))) * smoothstep(.22, .85, farSeed);
-        float photoBuilt = (1. - smoothstep(.008, .042, surveyPhoto.g - max(surveyPhoto.r, surveyPhoto.b * .92)))
-          * smoothstep(.04, .22, dot(surveyPhoto, vec3(.2126, .7152, .0722)));
-        float farGrain = mix(.38, 1.32, clamp(farDot * 1.45 + photoBuilt * .42, 0., 1.));
-        float lamps = mix(lampDot * step(lampSeed, .7) / (.7 * 3.1416 * .22 * .22), farGrain, smoothstep(.35, 1., lampAA * 2.));
-        float overview = distantLight * overviewGain * (1. - max(core * resolved, closeDetail));
-        overview = (1. - exp(-overview * (1.6 + 1.4 * inTamba))) / 1.6 * (.54 + .52 * inTamba);
-        vec3 overviewCol = mix(vec3(.78, .50, .24), vec3(.96, .78, .54), smoothstep(.42, .85, farSeed) * .45 + photoBuilt * .25);
-        emit = max(emit, overviewCol * overview * lamps);
+        float coreResolved = core * resolved;
+        float regionalCrisp = (1. - core) * uRegionRoadsOn;
+
+        float inKerb = max(-rd.avenue, 0.);
+        float ph = fract(s / 28.) - .5;
+        float pool = exp(-inKerb * inKerb / 14.) * exp(-ph * ph * 40.);
+        pool = mix(.3, pool * 1.7, (1. - smoothstep(3., 9., fwWorld)) * straight);
+        float roadTex = mix(1.0, .74 + .48 * vnoise(p * .042 + 2.1), regionalCrisp);
+        emit += vec3(1., .64, .32) * (.036 * roadBoost) * (onRoad - onAve * onRoad) * mix(1.0, .82, regionalCrisp);
+        emit += vec3(1., .80, .52) * onAve * ((.020 + .12 * pool) * roadBoost * roadTex) * (1. + mark * .6);
+        emit += vec3(1., .82, .60) * walk * ((.014 + .06 * pool) * roadBoost);
+        // Tight luminous arterial ribbon (crisp expressways/avenues without 80 m blurry chalk smears)
+        float halo = smoothstep(700., 3200., dist) * (1. - .42 * smoothstep(6500., 13500., dist));
+        float haloScale = mix(7.2, 3.4, regionalCrisp);
+        float haloCutLo = mix(9.5, 4.2, regionalCrisp);
+        float haloCutHi = mix(19., 9.5, regionalCrisp);
+        float haloStrength = mix(.13, .085, regionalCrisp);
+        emit += vec3(1., .74, .42) * exp(-max(rd.avenue, 0.) / haloScale) * (1. - smoothstep(haloCutLo, haloCutHi, rd.avenue)) * halo * (haloStrength * roadBoost * roadTex);
+
+        distantLight = (1. - basinSurface.a) * basin
+          + (1. - outerSurface.a) * (1. - basin) * uOuterOn * inside(uOuterBox, p, 120.);
+        // Never fade core Kyoto roads to zero at grazing ranges where southern-night-lights.bin is zero.
+        float hasOverview = smoothstep(.015, .07, distantLight);
+        float roadRetain = mix(max(resolved, .62), resolved, hasOverview);
+        emit *= mix(1., roadRetain, max(core, detailed)) * nightRoadGate;
+
+        // Zero-dot crisp urban night tapestry across South Kyoto / Muko / Nagaokakyo / Fushimi:
+        // NEVER gate on aerial photo blue-cast (which varies across GSI sheets and sliced sharp seams);
+        // southern-night-lights.bin already encodes zero on Katsura/Uji/Kizu rivers, and energy-conserving
+        // dual-scale ribbons + sparkles keep mid-distance suburbs (6-11 km) seamlessly luminous from
+        // foreground highways all the way into central Kyoto while rivers and forests stay crisp dark.
+        if (nightGroundGate > .001) {
+          float nonWoods = 1. - smoothstep(.22, .60, mappedForest);
+          float overviewGain = mix(.55, 1., smoothstep(500., 2600., dist));
+          float dlBase = distantLight > 1e-5 ? pow(distantLight, .82) : 0.;
+          // Keep foreground regional-road zones crisp (real OSM avenues shine there);
+          // give full weight to the mid-distance gap (z = 6200..8500) where only overview lights exist.
+          float regDamp = mix(1., .34, detailed * resolved * (1. - core));
+          float farCoreFill = core * smoothstep(.08, .38, dense) * smoothstep(6800., 10800., dist) * .26;
+          float rawOverview = max(dlBase * overviewGain * (1. - coreResolved) * regDamp, farCoreFill) * nonWoods;
+          float overview = (1. - exp(-rawOverview * (1.65 + 1.0 * inTamba))) / 1.65 * (.62 + .34 * inTamba);
+          if (overview > .006) {
+            float streetMask = clamp(max(onRoad * .55 + onAve * .45, smoothstep(.05, .36, overview)), 0., 1.);
+            float avenueBias = clamp(onAve * .85 + overview * .48, 0., 1.);
+            vec3 organicGlow = evalStreetLamps(p, dx, dy, streetMask, avenueBias);
+
+            const mat2 R_SUB1 = mat2(.985, -.174, .174, .985);
+            const mat2 R_SUB2 = mat2(.174, .985, -.985, .174);
+            float midVis = 1. - smoothstep(22., 96., fpAniso);
+            float microVis = 1. - smoothstep(10., 52., fpAniso);
+            float net = 0.;
+            float sparkle = 0.;
+            if (midVis > .01) {
+              float mA = vnoise((R_SUB1 * p) * .028 + 2.3);
+              float mB = vnoise((R_SUB2 * p) * .021 + 7.1);
+              float mRibA = (mA - .5) / mix(.042, .095, 1. - midVis);
+              float mRibB = (mB - .5) / mix(.048, .105, 1. - midVis);
+              net = max(exp(-(mRibA * mRibA)), exp(-(mRibB * mRibB)) * .72) * midVis * .72;
+            }
+            if (microVis > .01) {
+              float cA = vnoise((R_SUB1 * p) * .062 + 1.7);
+              float cB = vnoise((R_SUB2 * p) * .088 + 6.9);
+              float ribA = (cA - .5) / mix(.048, .11, 1. - microVis);
+              float ribB = (cB - .5) / mix(.055, .12, 1. - microVis);
+              net = max(net, max(exp(-(ribA * ribA)), exp(-(ribB * ribB)) * .68) * microVis);
+              float sRaw = clamp((cA * .52 + cB * .48 - .56) / .38, 0., 1.);
+              sparkle = sRaw * sRaw * microVis;
+            }
+            float baseFill = mix(.15, .055, max(midVis * .7, microVis));
+            float duskGroundScale = nightGroundGate * mix(.28, 1., smoothstep(.42, .82, uCity));
+            vec3 warmCol = mix(vec3(1.0, .62, .24), vec3(1.0, .86, .58), clamp(net * .6 + overview * .35, 0., 1.));
+            vec3 sparkCol = mix(vec3(1.0, .80, .48), vec3(.98, .95, .88), smoothstep(.18, .52, overview));
+            vec3 basinGlow = (
+              warmCol * (overview * (baseFill + .38 * net))
+              + sparkCol * (sparkle * overview * .95)
+              + organicGlow * mix(.08, .20, overview) * (.32 + .68 * max(net, sparkle))
+            ) * duskGroundScale;
+            emit = max(emit, basinGlow);
+          }
+        }
         emit *= shimmer;
       }
 
@@ -902,9 +968,9 @@ function buildMosaicFragmentShader(
       ${allowCutout ? `if (river.r > .5 || bayDiscard) discard;` : ''}
 
       if (outerBlend > 0.) {
-        // Seamless orthophoto-driven organic night-light fallback where southern-night-lights.bin
-        // has zero coverage (western Otsu x in [9000..14000] & Joyo/northern Nara), matching regional-ground.ts.
-        if (uCity > .01 && distantLight < .06) {
+        // Seamless orthophoto-driven zero-dot organic night-light fallback where southern-night-lights.bin
+        // has zero coverage (western Otsu x in [9000..14000] & Joyo/northern Nara/Tamba), matching regional-ground.ts.
+        if (nightGroundGate > .001 && distantLight < .06) {
           float fallbackGate = outerBlend * (1. - smoothstep(.015, .06, distantLight)) * (1. - closeDetail);
           if (fallbackGate > .005) {
             vec2 itmD = p - vec2(-29138., 24612.);
@@ -923,28 +989,19 @@ function buildMosaicFragmentShader(
             float oForest = 1. - smoothstep(.18, .55, mappedForest);
             float oUrban = (1. - oGreen) * (1. - oWater) * smoothstep(.07, .24, oLuma) * (.32 + .68 * oNeutral) * oFlat * oForest * airfieldMask;
             if (oUrban > .01) {
-              vec2 oCell = p / 20.;
-              float oSeed = hash12(floor(oCell));
-              vec2 oAt = fract(oCell) - .5 - (vec2(oSeed, fract(oSeed * 7.13)) - .5) * .54;
-              float oAA = max(fwWorld / 20., .025);
-              float oDot = 1. - smoothstep(.19 - oAA, .19 + oAA, length(oAt));
-              float oLamps = mix(oDot * step(oSeed, .62) / (.62 * 3.1416 * .19 * .19), .85, smoothstep(.35, 1., oAA * 2.));
-              vec2 oBlk = mat2(.819, -.574, .574, .819) * (p / 58.);
-              float oBlkSeed = hash12(floor(oBlk));
-              vec2 oBlkAt = fract(oBlk) - .5 - (vec2(oBlkSeed, fract(oBlkSeed * 5.71)) - .5) * .48;
-              float oBlkAA = max(fwWorld / 58., .04);
-              float oBlkSpark = (1. - smoothstep(.24 - oBlkAA, .24 + oBlkAA, length(oBlkAt))) * smoothstep(.25, .82, oBlkSeed);
               vec2 oWarp = vec2(vnoise(p * .0016 + 3.1), vnoise(p * .0016 + 17.4)) * 220.;
-              float oFil = exp(-pow(abs(vnoise((p + oWarp) * .0024) - .5) * 16., 2.)) * smoothstep(.28, .72, vnoise(p * .0009 + 5.2));
+              float oFilD = (vnoise((p + oWarp) * .0024) - .5) * 16.;
+              float oFil = exp(-(oFilD * oFilD)) * smoothstep(.28, .72, vnoise(p * .0009 + 5.2));
+              float oCluster = smoothstep(.26, .76, vnoise(p * .00062 + 2.1));
               // Boost Yagi & Sonobe town basins in Tamba (higher elevation valley floor) so distant towns shine warmly
               float yagiHub = exp(-dot(p - vec2(-21383., -7378.), p - vec2(-21383., -7378.)) / (2800. * 2800.));
               float sonobeHub = exp(-dot(p - vec2(-25400., -11100.), p - vec2(-25400., -11100.)) / (4000. * 4000.));
-              float tambaTown = 1. + 2.6 * max(yagiHub, sonobeHub) + 1.15 * oInTamba;
-              vec3 oCol = mix(vec3(.98, .58, .20), vec3(1., .84, .56), step(.66, oSeed) * .48 + oFil * .32);
-              float oGain = mix(.045, .105, smoothstep(500., 4000., dist)) * tambaTown;
-              float oStrength = .085 * oLamps * oGain + oBlkSpark * (.062 * tambaTown) + oFil * (.048 * tambaTown);
-              float oEnergy = (1. - exp(-oStrength * oUrban * 2.2)) / 1.8;
-              vec3 fallbackEmit = oCol * oEnergy * shimmer;
+              float tambaTown = 1. + 2.4 * max(yagiHub, sonobeHub) + 1.05 * oInTamba;
+              vec3 oCol = mix(vec3(.98, .60, .24), vec3(1., .84, .58), clamp(oFil * .55 + oCluster * .35, 0., 1.));
+              vec3 oOrganic = evalStreetLamps(p, dx, dy, oUrban, clamp(oFil * .75 + .25, 0., 1.));
+              float oStrength = (.020 + .026 * oCluster + .052 * oFil) * tambaTown;
+              float oEnergy = (1. - exp(-oStrength * oUrban * 2.3)) / 2.3;
+              vec3 fallbackEmit = (oCol * oEnergy + oOrganic * (.08 * tambaTown)) * nightGroundGate * shimmer;
               emit = mix(emit, max(emit, fallbackEmit), fallbackGate);
             }
           }

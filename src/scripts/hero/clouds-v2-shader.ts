@@ -1,5 +1,5 @@
 import { ENV_GLSL } from './env';
-import { CLOUD_COLUMN_LOOKUP, WEATHER_SCALE } from './cloud-columns.ts';
+import { CLOUD_COLUMN_LOOKUP_V2, WEATHER_SCALE } from './cloud-columns.ts';
 import { CLOUD_DEPTH_GLSL, HIGH_CLOUD_V2_GLSL } from './high-clouds.ts';
 
 /**
@@ -12,7 +12,7 @@ import { CLOUD_DEPTH_GLSL, HIGH_CLOUD_V2_GLSL } from './high-clouds.ts';
 export function buildCloudsV2FragmentShader(detail: number, far: number): string {
   return /* glsl */ `
       ${ENV_GLSL}
-      ${CLOUD_COLUMN_LOOKUP}
+      ${CLOUD_COLUMN_LOOKUP_V2}
       ${CLOUD_DEPTH_GLSL}
       uniform mediump sampler3D uCloudNoise;
       uniform mediump sampler3D uCloudShape;
@@ -160,7 +160,7 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
                            : .42;
         float topStart = mix(baseTopStart, isDeck ? .74 : .66, deckFill);
         float topGrad = 1. - smoothstep(topStart, 1., hn);
-        topGrad = pow(max(topGrad, 0.), mix(.82, .72, deckFill));
+        topGrad = topGrad <= 1e-5 ? 0. : pow(topGrad, mix(.82, .72, deckFill));
 
         float grad = baseGrad * topGrad;
         if (isStyle(4.) && col.b > .001){
@@ -208,9 +208,13 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
         float d = clamp(remap(shaped, 1. - min(1., effCov * covBoost), 1., 0., 1.), 0., 1.) * mix(.70, 1., effCov);
         if (d <= .0005) return 0.;
 
+        float highAlt = smoothstep(uTop + 200., uTop + 3200., cameraPosition.y);
         float hn = clamp(h / max(col.r, .08), 0., 1.);
         if (detailLevel > 0){
-          float detailFade = 1. - smoothstep(tower ? 18000. : 9000., tower ? 38000. : 24000., dist);
+          // Keep 3D cauliflower sculpting crisp out to 72 km when cruising above the cloud deck.
+          float detailStart = tower ? 18000. : mix(9000., 28000., highAlt);
+          float detailEnd = tower ? 38000. : mix(24000., 72000., highAlt);
+          float detailFade = 1. - smoothstep(detailStart, detailEnd, dist);
           if (detailFade > .001){
             // Curl-like 3D distortion from shape bands + buoyant vertical advection.
             vec3 curl = vec3(
@@ -246,8 +250,12 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
           }
         }
 
+        if (d <= 1e-5) return 0.;
+        // Soften outer cloud-margin opacity gently when looking down from stratospheric cruise so
+        // clouds read as wispy, billowing 3D formations rather than sharp uniform cutout blobs.
+        float softMargin = mix(1.0, smoothstep(0.0, 0.34, effCov) * (0.48 + 0.52 * smoothstep(0.06, 0.45, d)), highAlt * 0.65);
         float densityProfile = mix(.66, 1.28, smoothstep(.05, .44, hn));
-        return clamp(pow(max(d, 0.), 1.05) * densityProfile, 0., 1.);
+        return clamp(pow(d, mix(1.05, 1.26, highAlt * 0.5)) * densityProfile * softMargin, 0., 1.);
       }
 
       void main(){
@@ -263,9 +271,13 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
         float distSum = 0., wSum = 0.;
 
         // Ray interval inside the low-cloud slab, clamped to the nearest opaque scene surface.
+        // Extend draw distance from 44 km (ground views -> identical perf) out to 135 km at high cruise
+        // so stratospheric views see continuous clouds sweeping all the way to the distant horizon.
+        float highCruise = smoothstep(uTop + 300., uTop + 4200., ro.y);
+        float effFar = mix(${far.toFixed(1)}, 135000., highCruise);
         vec2 reconFragCoord = floor(gl_FragCoord.xy) * max(uSubpixelScale, vec2(1.)) + uSubpixelOffset + .5;
         float sceneDist = cloudSceneDistAt(reconFragCoord);
-        float t0 = 0., t1 = min(${far.toFixed(1)}, sceneDist);
+        float t0 = 0., t1 = min(effFar, sceneDist);
         if (abs(rd.y) > 1e-7) {
           float baseHit = (uBase - ro.y) / rd.y, topHit = (uTop - ro.y) / rd.y;
           t0 = max(0., min(baseHit, topHit));
@@ -372,10 +384,11 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
               }
             }
 
-            float baseFine = min(mix(nearStep, farStep, smoothstep(600., 32000., t)) * qualityScale, verticalCap);
+            float ultraFarStep = mix(farStep, 195., smoothstep(38000., 125000., t) * highCruise);
+            float baseFine = min(mix(nearStep, ultraFarStep, smoothstep(600., 36000., t)) * qualityScale, verticalCap * mix(1.0, 2.2, smoothstep(38000., 125000., t) * highCruise));
             float relax = 1. + max(0., float(fineCount - 75)) * .055;
             float fineStep = baseFine * relax;
-            float maxEmpty = mix(95., 340., smoothstep(2500., 24000., t)) * qualityScale;
+            float maxEmpty = mix(95., mix(340., 780., smoothstep(36000., 120000., t) * highCruise), smoothstep(2500., 24000., t)) * qualityScale;
             float dt = fineMode ? fineStep : min(maxEmpty, max(minEmptyStep, baseFine * emptyStride));
             dt = min(dt, t1 - t);
             if (dt <= .01) break;
@@ -428,18 +441,19 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
             float hn = clamp(h / max(colData.r, .08), 0., 1.);
 
             // Cone-sampled sun optical depth using the v2 density (5 samples at tier >= 3, 4 at tier 2;
-            // final distant sample uses shape noise only).
+            // cap to 2 shape-only sun steps beyond 50 km cruise horizon to keep stratospheric FPS locked).
             float od = 0.;
-            for (int s = 0; s < sunSteps; ++s) {
-              float sdDist = (sunSteps > 4 ? sunDist5[s] : sunDist4[s]) * ls;
-              float sdWeight = sunSteps > 4 ? sunW5[s] : sunW4[s];
+            bool farCruiseSun = sampleDist > 50000.;
+            int effSunSteps = farCruiseSun ? min(sunSteps, 2) : sunSteps;
+            for (int s = 0; s < 5; ++s) {
+              if (s >= effSunSteps) break;
+              float sdDist = (farCruiseSun ? (s == 0 ? 1.4 : 4.2) : (sunSteps > 4 ? sunDist5[s] : sunDist4[s])) * ls;
+              float sdWeight = farCruiseSun ? (s == 0 ? .55 : .45) : (sunSteps > 4 ? sunW5[s] : sunW4[s]);
               vec2 cd = coneDir[s];
               vec3 sp = pos + uSunDir * sdDist + (sunRight * cd.x + sunUp * cd.y) * (sdDist * .24);
               vec3 scol = lookupColumnV2(sp);
               if (scol.g > .001 || (isStyle(4.) && scol.b > .001)) {
-                // Near sun-cone samples use primary 32^3 detail (skipping the fine 2nd pass);
-                // final distant sample uses shape noise only.
-                int sunDetail = s < sunSteps - 1 ? 1 : 0;
+                int sunDetail = (!farCruiseSun && s < effSunSteps - 1) ? 1 : 0;
                 od += densityV2(sp, sampleDist + sdDist, scol, sunDetail) * sdWeight;
               }
             }
@@ -476,14 +490,21 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
             vec3 sky = skyTint * skyVis * (1.08 - .54 * uCity) * (isStyle(5.) ? .74 : 1.0);
             sky = mix(sky, min(sky * .40, stormTint + sky * .14), storm);
             // Above-the-cloud-sea sculptural relief: warm luminous sunlit cloud crests, deep cool cerulean
-            // hollows, and crisp backlit silver cloud rims when flying above the cloud deck.
+            // hollows, crisp backlit silver cloud rims, and soft twilight sky-dome top bounce when flying high.
             if (aboveSea > .005) {
               float sunlitCrest = exp(-od * .52) * smoothstep(.26, .88, hn);
               float hollowCool = (1. - sunlitCrest) * (1. - smoothstep(.06, .76, hn));
               float silverRim = exp(-od * .85) * (1. - exp(-d * 3.8)) * silverPhase;
               sun *= mix(1.0, 1.0 + .56 * sunlitCrest * (1. - storm * .75), aboveSea);
               sun += uCloudLight * (silverRim * .48 * aboveSea * (1. - storm * .72));
-              sky = mix(sky, aboveTroughCol * mix(.44, .92, hn), hollowCool * aboveSea * .56 * (1. - storm * .5));
+              sky = mix(sky, aboveTroughCol * mix(.34, .88, hn), hollowCool * aboveSea * .56 * (1. - storm * .5));
+              // Sculpted blue-hour/twilight dimensionality: luminous dome crests + deep indigo crevices so
+              // clouds viewed from 8 km never look like flat uniform grey-purple cutouts.
+              float domeGrad = smoothstep(.18, .92, hn) * exp(-od * .48);
+              float duskNight = smoothstep(.18, .92, uCity);
+              sky *= mix(1.0, mix(.42, 1.18, domeGrad), aboveSea * duskNight * .65);
+              vec3 twilightTop = mix(uHorizon, uMid, .58) * (.26 + .20 * (1. - storm));
+              sky += twilightTop * (domeGrad * aboveSea * duskNight * .62);
             }
             vec3 below = vec3(0.);
             if (hasNightLight) {
@@ -517,11 +538,11 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
         if (wSum > 0.){
           // Distant clouds blend smoothly into aerial perspective haze; high-altitude cruise sees farther cleanly.
           float dist = distSum / wSum;
-          float altHazeScale = mix(1.0, 1.55, smoothstep(1200., 5500., ro.y));
-          float haze = smoothstep(7000. * altHazeScale, 36000. * altHazeScale, dist) * .85;
+          float altHazeScale = mix(1.0, 2.35, highCruise);
+          float haze = smoothstep(7000. * altHazeScale, 36000. * altHazeScale, dist) * .82;
           vec3 hc = hazeColor(rd);
           L = mix(L, hc * lowA, haze);
-          float fade = 1. - smoothstep(${(far * .62).toFixed(1)}, ${far.toFixed(1)}, dist);
+          float fade = 1. - smoothstep(effFar * .58, effFar, dist);
           L *= fade;
           lowA *= fade;
         }

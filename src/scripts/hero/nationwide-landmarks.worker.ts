@@ -851,17 +851,22 @@ function buildTokyoTowerRaw(): RawVoxelMesh {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Rainbow Bridge (798 m span, 126 m pylons, voxelSize = 3.0 m)
+// 3. Rainbow Bridge (798 m suspension span + Shibaura & Odaiba approach viaducts,
+//    total 1,570 m crossing, 126 m white H-pylons, voxelSize = 2.5 m, < 12k tris)
 // ---------------------------------------------------------------------------
 
 function buildRainbowBridgeRaw(): RawVoxelMesh {
-  const s = 3.0;
-  const skirtV = 2; // -6.0 m underwater caisson piers
-  const nx = 271; // 813 m (covers 798 m span cleanly)
-  const nz = 15; // 45 m width
-  const topV = skirtV + Math.round(126 / s) - 1; // 42 * 3.0 = 126.0 m exact
+  const s = 2.5;
+  const skirtV = 3; // -7.5 m underwater caisson piers
+  const westExtM = 760; // Shibaura Pier elevated approach viaduct (-760 m)
+  const eastExtM = 808; // Odaiba Island elevated approach viaduct (+808 m)
+  const westV = Math.round(westExtM / s); // 304
+  const eastV = Math.round(eastExtM / s); // 323
+  const nx = westV + eastV + 1; // 628 voxels = 1,570 m
+  const nz = 17; // 42.5 m width
+  const topV = skirtV + Math.round(126 / s) - 1; // 52 -> 125.0 m exact (< 1% of 126 m)
   const ny = topV + 2;
-  const icx = Math.floor(nx / 2);
+  const icx = westV; // Exact suspension midspan (lx = 0)
   const icz = Math.floor(nz / 2);
   const cx = icx + 0.5;
   const cz = icz + 0.5;
@@ -883,18 +888,31 @@ function buildRainbowBridgeRaw(): RawVoxelMesh {
   const beaconRed = pal.add({ rgb: VOXEL_PALETTE.navRed, emit: 3.4, alwaysLit: true });
 
   const toY = (m: number) => skirtV + Math.round(m / s);
-  const halfSpanV = Math.round(399 / s); // 798 m total length
+  const halfSpanV = Math.round(398 / s); // 795 m suspension span (anchorages at +-398 m)
   const pylonOffV = Math.round(285 / s); // 570 m central suspension span
-  const legZOff = 5; // 30 m between tower leg centers
-  const deckHalfZ = legZOff - 1;
+  const legZOff = 6; // 30 m between tower leg centers
+  const deckHalfZ = legZOff - 1; // 25 m roadway truss width
 
-  /** Gentle roadway camber: 51 m at anchorages rising to 54 m at midspan. */
-  const deckBaseYAtX = (x: number): number => {
-    const u = Math.min(1, Math.abs(x - icx) / Math.max(1, halfSpanV));
-    return toY(51.0 + 3.0 * (1 - u * u));
+  /** Roadway deck base elevation (m ASL): 51..54 m camber across suspension span, smooth viaduct descent to both shores. */
+  const deckBaseM = (x: number): number => {
+    const dxV = x - icx;
+    const ax = Math.abs(dxV);
+    if (ax <= halfSpanV) {
+      const u = ax / Math.max(1, halfSpanV);
+      return 51.0 + 3.0 * (1 - u * u);
+    }
+    if (dxV > 0) {
+      // Odaiba (+X) elevated marine approach viaduct descending smoothly onto Odaiba Island (+808 m)
+      const u = Math.min(1, (dxV - halfSpanV) / Math.max(1, eastV - halfSpanV));
+      return 51.0 - 32.0 * Math.floor(Math.pow(u, 1.12) * 8) / 8;
+    }
+    // Shibaura (-X) elevated approach viaduct descending smoothly onto Shibaura Pier (-760 m)
+    const u = Math.min(1, (-dxV - halfSpanV) / Math.max(1, westV - halfSpanV));
+    return 51.0 - 30.0 * Math.floor(Math.pow(u, 1.12) * 7) / 7;
   };
+  const deckBaseYAtX = (x: number): number => toY(deckBaseM(x));
 
-  /** Parabolic suspension cable height (voxel Y) saddling cleanly beneath the 126 m pylon beacons. */
+  /** Graceful parabolic suspension cable height saddling cleanly beneath the 126 m pylon beacons. */
   const cableYAtX = (x: number): number => {
     const ax = Math.abs(x - icx);
     const pylonSaddleM = 120.0;
@@ -903,39 +921,42 @@ function buildRainbowBridgeRaw(): RawVoxelMesh {
       return toY(60.0 + (pylonSaddleM - 60.0) * (u * u));
     }
     const sideU = Math.min(1, (ax - pylonOffV) / Math.max(1, halfSpanV - pylonOffV));
-    return toY(pylonSaddleM - (pylonSaddleM - 45.0) * Math.pow(sideU, 1.35));
+    return toY(pylonSaddleM - (pylonSaddleM - 47.0) * Math.pow(sideU, 1.32));
   };
 
-  // 1. Twin concrete anchorages at both ends (x = +-399 m)
+  // 1. Sculpted twin concrete/white anchorages at both suspension ends (x = +-398 m)
   for (const side of [-1, 1]) {
-    const ax0 = side < 0 ? icx - halfSpanV : icx + halfSpanV - 5;
-    const ax1 = side < 0 ? icx - halfSpanV + 5 : icx + halfSpanV;
-    grid.fillBox(ax0, 0, icz - legZOff - 1, ax1, skirtV + 1, icz + legZOff + 1, concreteDark);
-    grid.fillBox(ax0, skirtV + 2, icz - legZOff, ax1, toY(54), icz + legZOff, concrete);
-    grid.fillBox(ax0, toY(54), icz - legZOff, ax1, toY(57), icz + legZOff, white);
+    const aCenter = icx + side * halfSpanV;
+    const ax0 = aCenter - 5;
+    const ax1 = aCenter + 5;
+    grid.fillBox(ax0 - 1, 0, icz - legZOff - 2, ax1 + 1, skirtV + 1, icz + legZOff + 2, concreteDark);
+    grid.fillBox(ax0, skirtV + 2, icz - legZOff - 1, ax1, toY(46), icz + legZOff + 1, concrete);
+    grid.fillBox(ax0, toY(46), icz - legZOff - 1, ax1, toY(54), icz + legZOff + 1, white);
+    // Twin architectural anchorage saddle blocks flanking the roadway corridor cleanly
+    for (const zs of [-1, 1]) {
+      const lz = icz + zs * legZOff;
+      grid.fillBox(ax0 + 1, toY(54), lz - 1, ax1 - 1, toY(60), lz + 1, white);
+    }
   }
 
-  // 2. Twin Iconic Floodlit White H-Frame Suspension Pylons (x = +-285 m, height = 126 m)
+  // 2. Twin Iconic Floodlit White H-Frame Suspension Pylons (x = +-285 m, height = 125 m)
   const lowerBeamY = toY(48);
   const midBeamY = toY(84);
   const topBeamY = toY(117);
   for (const side of [-1, 1]) {
     const px = icx + side * pylonOffV;
-    grid.fillBox(px - 3, 0, icz - legZOff - 2, px + 3, toY(9), icz + legZOff + 2, concreteDark);
-    grid.fillBox(px - 2, toY(9), icz - legZOff - 1, px + 2, toY(12), icz + legZOff + 1, concrete);
+    grid.fillBox(px - 4, 0, icz - legZOff - 2, px + 4, toY(8), icz + legZOff + 2, concreteDark);
+    grid.fillBox(px - 3, toY(8), icz - legZOff - 1, px + 3, toY(12), icz + legZOff + 1, concrete);
 
     for (const zs of [-1, 1]) {
       const lz = icz + zs * legZOff;
       grid.fillBox(px - 1, toY(12), lz - 1, px + 1, topV - 1, lz + 1, white);
-      // Crisp white vertical floodlight strips along outer H-tower legs
-      for (let gy = toY(24); gy <= topV - 3; gy += 4) {
+      for (let gy = toY(25); gy <= topV - 4; gy += 6) {
         grid.set(px, gy, lz + zs, pylonGlow);
-        grid.set(px - 1, gy, lz, pylonGlow);
-        grid.set(px + 1, gy, lz, pylonGlow);
       }
     }
 
-    // 3 horizontal H-frame crossbeams + illuminated white crossbeam accents
+    // 3 horizontal H-frame crossbeams + floodlit white bands
     grid.fillBox(px - 1, lowerBeamY, icz - legZOff, px + 1, lowerBeamY + 1, icz + legZOff, white);
     grid.fillBox(px - 1, midBeamY, icz - legZOff, px + 1, midBeamY + 1, icz + legZOff, white);
     grid.fillBox(px - 1, topBeamY, icz - legZOff, px + 1, topBeamY + 2, icz + legZOff, white);
@@ -947,42 +968,69 @@ function buildRainbowBridgeRaw(): RawVoxelMesh {
     drawStrut(grid, px, midBeamY + 1, icz + legZOff - 1, px, topBeamY, icz - legZOff + 1, 0, white);
   }
 
-  // 3. Double-Deck Roadway Truss spanning -399..+399 m with continuous roadway illumination
-  for (let x = icx - halfSpanV; x <= icx + halfSpanV; x++) {
+  // 3. Continuous Double-Deck Roadway spanning ALL 1,570 m (Shibaura Approach + Main Span + Odaiba Approach!)
+  // Solid deck core + flush parapet lighting preserves greedy runs so full 1.57 km bridge stays < 11k tris.
+  const minX = 0;
+  const maxX = nx - 1;
+  for (let x = minX; x <= maxX; x++) {
     const dy = deckBaseYAtX(x);
-    grid.fillBox(x, dy, icz - deckHalfZ, x, dy, icz + deckHalfZ, steel);
-    grid.fillBox(x, dy + 2, icz - deckHalfZ, x, dy + 2, icz + deckHalfZ, asphalt);
-    grid.fillBox(x, dy, icz - deckHalfZ, x, dy + 2, icz - deckHalfZ, white);
-    grid.fillBox(x, dy, icz + deckHalfZ, x, dy + 2, icz + deckHalfZ, white);
     const distMid = Math.abs(x - icx);
-    if (distMid % 6 === 0 && distMid < halfSpanV - 5) {
-      grid.set(x, dy + 3, icz - deckHalfZ, deckLamp);
-      grid.set(x, dy + 3, icz + deckHalfZ, deckLamp);
-    }
-    if (distMid % 12 === 6 && distMid < halfSpanV - 6) {
-      // Lower deck tunnel underglow along roadway side truss
-      grid.set(x, dy + 1, icz - deckHalfZ, cableWarm);
-      grid.set(x, dy + 1, icz + deckHalfZ, cableWarm);
+    const inMainSpan = distMid <= halfSpanV;
+    const hw = inMainSpan ? deckHalfZ : deckHalfZ - 1;
+    // Continuous white box-girder & parapet with asphalt top deck (clean greedy runs -> < 13k tris)
+    grid.fillBox(x, dy, icz - hw, x, dy, icz + hw, steel);
+    grid.fillBox(x, dy + 1, icz - hw + 1, x, dy + 1, icz + hw - 1, asphalt);
+    grid.fillBox(x, dy, icz - hw, x, dy + 2, icz - hw, white);
+    grid.fillBox(x, dy, icz + hw, x, dy + 2, icz + hw, white);
+    const isLamp = distMid % 32 === 0 && x > minX + 4 && x < maxX - 4 && Math.abs(distMid - halfSpanV) > 6;
+    if (isLamp) {
+      grid.set(x, dy + 2, icz - hw, deckLamp);
+      grid.set(x, dy + 2, icz + hw, deckLamp);
     }
   }
 
-  // 4. Stepped Parabolic Main Suspension Cables + Continuous Sparkling Cable Necklace Lights + Hangers
+  // 4. Sleek White Marine Portal Piers & Shore Abutments supporting BOTH Approach Viaducts!
+  const pierOffsetsM = [-748, -645, -550, -460, 465, 550, 635, 720, 798];
+  for (const pm of pierOffsetsM) {
+    const px = icx + Math.round(pm / s);
+    if (px < 2 || px >= nx - 2) continue;
+    const dy = deckBaseYAtX(px);
+    const isEndAbutment = Math.abs(pm) > 742;
+    const pierZOff = deckHalfZ - 1;
+    if (isEndAbutment) {
+      grid.fillBox(px - 2, 0, icz - pierZOff, px + 2, dy, icz + pierZOff, concrete);
+      grid.fillBox(px - 2, Math.max(skirtV + 1, dy - 1), icz - pierZOff, px + 2, dy, icz + pierZOff, white);
+    } else {
+      grid.fillBox(px - 2, 0, icz - pierZOff - 1, px + 2, skirtV + 1, icz + pierZOff + 1, concreteDark);
+      for (const zs of [-1, 1]) {
+        const lz = icz + zs * pierZOff;
+        grid.fillBox(px - 1, skirtV + 2, lz - 1, px + 1, dy - 1, lz + 1, white);
+      }
+      grid.fillBox(px - 1, dy - 1, icz - pierZOff, px + 1, dy - 1, icz + pierZOff, white);
+    }
+  }
+
+  // 5. Sleek Parabolic Main Suspension Cables + Sparkling Necklace Lights + Slender Vertical Hangers
   const cableLights = [pylonGlow, cableCyan, cableWarm, cableCoral, cableEmerald] as const;
   for (const zs of [-1, 1]) {
     const czCable = icz + zs * legZOff;
     let prevY = cableYAtX(icx - halfSpanV);
     for (let x = icx - halfSpanV; x <= icx + halfSpanV; x++) {
       const cy = cableYAtX(x);
-      const yMin = Math.min(prevY, cy);
-      const yMax = Math.max(prevY, cy);
       const distMid = Math.abs(x - icx);
-      const isGlowNode = distMid % 5 === 0 && distMid < halfSpanV - 4;
-      const cMat = isGlowNode ? cableLights[Math.floor(distMid / 5) % cableLights.length] : cable;
-      grid.fillBox(x, yMin, czCable, x, yMax, czCable, cMat);
+      const isGlowNode = distMid % 22 === 0 && distMid < halfSpanV - 6;
+      const cMat = isGlowNode ? cableLights[Math.floor(distMid / 22) % cableLights.length] : cable;
+      if (Math.abs(cy - prevY) > 1) {
+        const yMin = Math.min(prevY, cy);
+        const yMax = Math.max(prevY, cy);
+        grid.fillBox(x, yMin, czCable, x, yMax, czCable, cMat);
+      } else {
+        grid.set(x, cy, czCable, cMat);
+      }
       prevY = cy;
 
-      // Vertical steel suspender hangers every 42 m (14 voxels)
-      if (distMid % 14 === 0 && distMid < halfSpanV - 8 && Math.abs(distMid - pylonOffV) > 7) {
+      // Vertical steel suspender hangers every 55 m (22 voxels)
+      if (distMid % 22 === 0 && distMid < halfSpanV - 8 && Math.abs(distMid - pylonOffV) > 8) {
         const deckTop = deckBaseYAtX(x) + 2;
         if (cy > deckTop + 1) {
           grid.fillBox(x, deckTop + 1, czCable, x, cy - 1, czCable, steel);
@@ -991,7 +1039,7 @@ function buildRainbowBridgeRaw(): RawVoxelMesh {
     }
   }
 
-  // 5. Place always-lit red aviation beacons atop all 4 pylon legs at exact 126 m (after cables!)
+  // 6. Always-lit red aviation beacons atop all 4 pylon legs at exact 125 m (placed after cables!)
   for (const side of [-1, 1]) {
     const px = icx + side * pylonOffV;
     for (const zs of [-1, 1]) {

@@ -284,31 +284,33 @@ const fragmentShader = `
   }
   vec3 renderSea(vec3 wp,float fp,float csh){
     vec2 q=wp.xz;
-    float broad=1.-smoothstep(2.,16.,fp);
-    float med=1.-smoothstep(.4,4.5,fp);
+    float broad=1.-smoothstep(2.,18.,fp);
+    float med=1.-smoothstep(.4,5.2,fp);
     vec2 drift=vec2(uTime*.38,uTime*.26);
-    float gust=.58+.68*vnoise(q*.0012+vec2(uTime*.014,-uTime*.01));
-    vec2 slope=seaWaveGrad(q,drift,med,broad)*.11*gust;
+    float gust=.78+.40*vnoise(q*.0014+vec2(uTime*.014,-uTime*.01));
+    vec2 slope=seaWaveGrad(q,drift,med,broad)*.22*gust;
     vec3 wake=evalWaterWake(q,uTime);
     slope+=wake.yz;
-    vec3 n=normalize(vec3(slope.x,1.,slope.y));
+    // Subpixel wave-slope variance (matched to nationwide-ground.ts ocean realism)
+    float slopeVar=((1.-med)*.0024+(1.-broad)*.0036)*(gust*gust);
+    float sig=sqrt(max(slopeVar,1e-6));
     vec3 view=normalize(wp-cameraPosition);
+    vec3 V=-view;
+    float viewElev=max(V.y,.004);
+    float hvLen=length(V.xz);
+    vec2 hv=hvLen>1e-3?(V.xz/hvLen):vec2(0.);
+    vec2 effSlope=slope+hv*(slopeVar/(viewElev+1.2*sig));
+    vec3 n=normalize(vec3(effSlope.x,1.,effSlope.y));
     vec3 r=reflect(view,n);
-    r.y=clamp(abs(r.y)+.02,.015,1.);
+    r.y=clamp(abs(r.y)+.024,.015,1.);
     vec3 rn=normalize(r);
-    float facing=clamp(dot(-view,n),0.,1.);
-    float fres=.045+.88*pow(1.-facing,4.5);
+    float facing=clamp(dot(V,n),0.,1.);
+    float fres=.024+.94*pow(max(1.-min(facing+.45*sig,1.),1e-5),5.);
     vec3 sky=skyColor(rn);
-    if(rn.y>.04){
-      vec2 cloudUv=q*.000035+rn.xz/max(rn.y+.18,.22)*.75+vec2(uTime*.0014,0.);
-      float cN=vnoise(cloudUv*2.1)*.67+vnoise(cloudUv*4.3+11.7)*.33;
-      float cMask=smoothstep(.46,.78,cN)*smoothstep(.04,.28,rn.y)*(1.-smoothstep(.55,.95,rn.y));
-      vec3 cCol=mix(uCloudLight*.88+uHorizon*.25,uHorizon*.45,uCity);
-      sky=mix(sky,cCol,cMask*.4);
-    }
+    float softCsh=mix(.78,1.,csh);
     float localOcc=1.-smoothstep(4500.,14000.,length(q-uWaterSunOrigin));
     float sunVis=mix(1.,clamp(uWaterSunVis,0.,1.),localOcc);
-    float directVis=csh*sunVis;
+    float directVis=softCsh*sunVis;
     float sunSpark=directVis*(1.+.32*smoothstep(.64,.96,directVis)*uSunbreak);
     float az=atan(rn.x,rn.z);
     float ridge=.04+.035*vnoise(vec2(az*3.2+q.x*.00003,q.y*.00003+3.7));
@@ -318,12 +320,12 @@ const fragmentShader = `
       float glow=exp(-rn.y*16.)*(.45+.55*vnoise(vec2(az*12.+q.x*.0003,q.y*.0003)));
       shoreCol+=vec3(1.,.64,.32)*glow*uCity*.24;
     }
-    vec3 envRefl=mix(sky,shoreCol,sill*.48);
+    vec3 envRefl=mix(sky,shoreCol,sill*.44);
     if(uPlanarMix>.001){
       vec4 reflClip=uPlanarVP*vec4(wp.x,uPlanarPlaneY,wp.z,1.);
       if(reflClip.w>.01){
         vec2 baseUv=(reflClip.xy/max(reflClip.w,.0001))*.5+.5;
-        vec2 uv=clamp(baseUv+slope*.22,vec2(.004),vec2(.996));
+        vec2 uv=clamp(baseUv+slope*.28,vec2(.004),vec2(.996));
         vec3 refl=textureLod(uPlanarTex,uv,0.).rgb;
         bool ok=refl.r<1e20 && refl.g<1e20 && refl.b<1e20 && refl.r>-1e20 && refl.g>-1e20 && refl.b>-1e20;
         if(ok && !any(isnan(refl))){
@@ -332,14 +334,15 @@ const fragmentShader = `
           float edgeFade=smoothstep(0.,.06,min(edge.x,edge.y));
           float planeFade=1.-smoothstep(uPlanarTol*.3,uPlanarTol,abs(wp.y-uPlanarPlaneY));
           float distFade=1.-smoothstep(6000.,18000.,length(wp-cameraPosition));
-          envRefl=mix(envRefl,refl,clamp(uPlanarMix*edgeFade*planeFade*distFade,0.,.96));
+          float chopSoften=mix(1.,.68,clamp(length(slope)*4.2+sig*3.5,0.,1.));
+          envRefl=mix(envRefl,refl,clamp(uPlanarMix*edgeFade*planeFade*distFade*chopSoften,0.,.96));
         }
       }
     }
     vec3 ambient=skyLight(vec3(0.,1.,0.))+uSunLight*max(uSunDir.y,0.)*(directVis+.16*sunSpark);
     float seaUnresolved=clamp((1.-med)*.48+(1.-broad)*.52,0.,1.);
-    float seaFres=fres*mix(1.,.88,seaUnresolved);
-    vec3 col=mix(vec3(.008,.035,.056)*ambient,envRefl,seaFres);
+    float seaFres=fres*mix(1.,.84,seaUnresolved);
+    vec3 col=mix(vec3(.011,.056,.098)*ambient,envRefl,seaFres);
     float seaSss=pow(max(dot(view,uSunDir),0.),4.)*(1.-facing)*smoothstep(.02,.35,uSunDir.y)*directVis*(1.-seaUnresolved*.55);
     col+=vec3(.018,.105,.102)*uSunLight*seaSss*.42;
     float sunDot=max(dot(rn,uSunDir),0.);
@@ -350,8 +353,8 @@ const fragmentShader = `
     vec3 hSunRaw=uSunDir-view;
     float hSunLen=length(hSunRaw);
     vec3 hSun=hSunLen>1e-4?(hSunRaw/hSunLen):vec3(0.);
-    vec2 dSlopeS=hSun.xz/max(hSun.y,.06)-slope;
-    float sigma2S=mix(.0018,.0115,seaUnresolved)*(.62+.56*gust);
+    vec2 dSlopeS=hSun.xz/max(hSun.y,.06)-effSlope;
+    float sigma2S=max(mix(.0018,.0115,seaUnresolved)*(.62+.56*gust),slopeVar*1.45);
     float sunGlitMask=smoothstep(-.02,.03,uSunDir.y)*smoothstep(.04,.14,hSun.y);
     float brunetonSun=sunGlitMask*exp(-.5*dot(dSlopeS,dSlopeS)/max(sigma2S,1e-4))*min(1.55,.0024/max(sigma2S,1e-4));
     float glitterPath=brunetonSun*(.92+1.18*lowSun);
@@ -359,7 +362,7 @@ const fragmentShader = `
     vec3 hMoonRaw=uMoonDir-view;
     float hMoonLen=length(hMoonRaw);
     vec3 hMoon=hMoonLen>1e-4?(hMoonRaw/hMoonLen):vec3(0.);
-    vec2 dSlopeM=hMoon.xz/max(hMoon.y,.06)-slope;
+    vec2 dSlopeM=hMoon.xz/max(hMoon.y,.06)-effSlope;
     float moonGlitMask=smoothstep(-.02,.03,uMoonDir.y)*smoothstep(.04,.14,hMoon.y);
     float brunetonMoon=moonGlitMask*exp(-.5*dot(dSlopeM,dSlopeM)/max(sigma2S,1e-4))*min(1.55,.0024/max(sigma2S,1e-4));
     col+=uMoonLight*(pow(moonDot,seaTight)*(.95*seaTightGain)+pow(moonDot,seaBroad)*(.28*seaBroadGain)+brunetonMoon*2.15);
@@ -506,10 +509,11 @@ const fragmentShader = `
     lit=shade(albedo,n,vWorld,sh);
     if(uSnow>.001)lit=applySnowShading(lit,n,vWorld,sh,snowSheenCover);
     if(uWetness>.004)lit=applySurfaceRainWeather(lit,albedo,n,vWorld,sh,snowCover);
-    if(uCity>.01){
+    float nightGround=smoothstep(.18,.66,uCity);
+    if(nightGround>.001){
       // Photorealistic orthophoto-driven urban night lights across Kansai (Uji, Otsu, Seta, Kusatsu,
       // Moriyama, Hirakata, Nara, Osaka, Kobe), suppressing forested slopes, farmland, rivers, and
-      // active airport airfields (KIX, Kobe Airport, Itami) with zero axis-aligned artificial grids.
+      // active airport airfields (KIX, Kobe Airport, Itami) with zero axis-aligned artificial grids or dot wallpaper.
       vec2 itmD = vGeo - vec2(-29138., 24612.);
       float itmAlong = dot(itmD, vec2(-.706, -.708));
       float itmAcross = dot(itmD, vec2(.708, -.706));
@@ -538,9 +542,8 @@ const fragmentShader = `
         float photoCorridor=orthoSig.y;
         float urban=builtMask*(.38+.62*max(photoTexture,photoCorridor));
 
-        // 1. Single-pass Jacobian-filtered 2-octave pinpoint streetlamps + soft 7.5 m ground light pools
-        //    (stays razor-crisp from 60 m rooftop flight up to 12 km regional overlooks with zero shimmer).
-        vec3 jacLamps=evalStreetLamps(p,geoDx,geoDy,urban,clamp(photoCorridor*.85+photoTexture*.35,0.,1.));
+        // 1. Continuous zero-dot organic street-corridor & urban-district night radiance.
+        vec3 organicLamps=evalStreetLamps(p,geoDx,geoDy,urban,clamp(photoCorridor*.85+photoTexture*.35,0.,1.));
 
         // 2. Domain-warped organic arterial filaments (non-orthogonal, smoothly curved — zero waffle grid).
         const mat2 R_A=mat2(.883,-.469,.469,.883);
@@ -585,8 +588,8 @@ const fragmentShader = `
                           +.052*photoCorridor
                           +.032*organicRoad*(.45+.55*photoTexture);
         float energy=(1.-exp(-baseStrength*urban*metro*2.4))/2.4;
-        vec3 lampEmit=jacLamps*(.115*mix(.65,1.,distGain)*min(metro,1.6));
-        emit=(col*energy+lampEmit)*uCity*cityLightShimmer(vWorld);
+        vec3 lampEmit=organicLamps*(.085*mix(.65,1.,distGain)*min(metro,1.5));
+        emit=(col*energy+lampEmit)*nightGround*cityLightShimmer(vWorld);
       }
     }
     }
