@@ -261,25 +261,33 @@ vec3 shadeVoxelSurfaceCore(
 ){
   vec3 n = normalize(worldNormal);
   vec3 nLoc = normalize(localNormal);
-  // Pre-filter voxel seams and per-voxel hash jitter strictly below Nyquist (fw <= 0.22..0.34)
-  // so grazing roofs, campus hip steps, and roads never produce crawling moire during orbit.
-  vec2 axisDetail = 1. - smoothstep(vec2(.08), vec2(.22), fwv);
+  // Keep strict Nyquist anti-moire pre-filtering on grazing roofs & crosswalks, while smoothly preserving crisp
+  // vertical facade seams and material grain through mid-range with zero pop on converging roof-riser normals.
+  float wallMask = (1. - smoothstep(.35, .65, abs(nLoc.y))) * (1. - step(.5, uVoxelStripeFade));
+  vec2 detailLo = mix(vec2(.08), vec2(.14), wallMask);
+  vec2 detailHi = mix(vec2(.22), vec2(.38), wallMask);
+  vec2 axisDetail = 1. - smoothstep(detailLo, detailHi, fwv);
   float detail = min(axisDetail.x, axisDetail.y);
 
-  // Subtle per-voxel micro-variation (even across greedy-merged quads), faded well before sub-pixel shimmer.
+  // Subtle per-voxel micro-variation (even across greedy-merged quads), faded before sub-pixel shimmer.
   vec3 faceCell = vec3(floor(voxelUv), dot(nLoc, vec3(13.7, 29.3, 47.1)));
   float h1 = hash13(faceCell * 1.13 + .37);
   float h2 = hash13(faceCell * 1.71 + 7.13);
-  float varFade = 1. - smoothstep(.14, .34, fw);
+  float varFade = mix(1. - smoothstep(.14, .34, fw), 1. - smoothstep(.24, .62, fw), wallMask);
   float nonEmit = step(abs(signedEmit), .01);
   // Night-only emissive cells (windows/lanterns, signedEmit > 0) read as dark architectural glass
   // or muted washi paper in daylight instead of glowing neon-orange; blend to baseAlbedo at night.
-  vec3 dayEmitBase = mix(vec3(.052, .072, .102), vec3(.34, .29, .22), smoothstep(1.45, 2.30, signedEmit));
+  vec3 dayEmitBase = mix(vec3(.042, .060, .088), vec3(.34, .29, .22), smoothstep(1.45, 2.30, signedEmit));
   vec3 albedo = signedEmit > .001
     ? mix(dayEmitBase, baseAlbedo, smoothstep(.06, .42, uCity))
     : baseAlbedo;
   albedo *= 1. + (h1 * 2. - 1.) * uVoxelToneAmp * varFade * nonEmit;
   albedo *= 1. + vec3(.5, 0., -.5) * (h2 * 2. - 1.) * uVoxelHueAmp * varFade * nonEmit;
+  // Subtle linear chroma richness on daytime non-emissive architecture so AgX never renders walls chalky.
+  if (nonEmit > .5) {
+    float alLuma = dot(albedo, vec3(.2126, .7152, .0722));
+    albedo = max(mix(vec3(alLuma), albedo, mix(1.09, 1.0, uCity)), vec3(0.));
+  }
 
   // Bandwidth-limited anti-aliasing for high-contrast road paint (crosswalk zebra bars / lane dashes)
   // when bar width approaches sub-pixel grazing angles: converge smoothly toward road-paint area average.
@@ -329,19 +337,26 @@ vec3 shadeVoxelSurfaceCore(
     lit += mix(uZenith, uHorizon, .55) * fresW * mix(.34, .22, uCity);
   }
 
-  // Local-axis face contrast (preserves MagicaVoxel readability close up, softens gently at grazing sub-pixel step angles).
+  // Local-axis face contrast & crisp daytime shadow separation: keeps sunlit facets bright and shaded walls
+  // grounded in cool architectural shadow so cities read with sculptural 3D volume instead of milky flat blocks.
   float sunT = max(dot(n, uSunDir), 0.) * sh;
   vec3 an = abs(nLoc);
-  float faceK = nLoc.y > .5 ? 1.0 : (nLoc.y < -.5 ? .52 : (an.x > .5 ? .86 : .74));
-  float faceStrength = mix(.48, .26, smoothstep(.20, .55, fw));
-  lit *= mix(1., faceK, faceStrength * (1. - .60 * sunT));
+  float faceK = nLoc.y > .5 ? 1.0 : (nLoc.y < -.5 ? .46 : (an.x > .5 ? .84 : .70));
+  float faceStrength = mix(
+    mix(.48, .26, smoothstep(.20, .55, fw)),
+    mix(.56, .38, smoothstep(.24, .70, fw)),
+    wallMask
+  );
+  lit *= mix(1., faceK, faceStrength * (1. - .58 * sunT));
 
-  // Baked 4-neighbor vertex AO: cool sky-tinted chromatic AO in daylight, neutral pockets at night.
-  float aoFactor = clamp(ao, .34, 1.);
+  // Baked 4-neighbor vertex AO + grounded daytime shadow contrast against additive sky wash.
+  float aoFactor = clamp(ao, .26, 1.);
   float dayAo = smoothstep(-.02, .22, uSunDir.y) * (1. - uCity);
-  vec3 aoTint = mix(vec3(aoFactor), mix(vec3(.88, .94, 1.06), vec3(1.), aoFactor) * aoFactor, dayAo);
-  lit *= mix(vec3(1.), aoTint, 1. - .45 * sunT);
-  lit *= 1. - .075 * seam;
+  vec3 aoTint = mix(vec3(aoFactor), mix(vec3(.84, .91, 1.05), vec3(1.), aoFactor) * aoFactor, dayAo);
+  lit *= mix(vec3(1.), aoTint, 1. - .30 * sunT);
+  float inDayShade = (1. - smoothstep(.04, .42, sunT)) * dayAo * nonEmit;
+  lit *= mix(vec3(1.), vec3(.78, .82, .88), inDayShade * .36);
+  lit *= 1. - mix(.075, .105, wallMask) * seam;
 
   if (snowCov > .01) {
     lit = applySnowShading(lit, n, worldPos, sh, snowCov);
@@ -368,11 +383,11 @@ vec3 shadeVoxelSurfaceCore(
     lit += albedo * localBounce * aoFactor * uCity;
   }
 
-  // Gently compress diffuse non-emissive peak highlights for AgX (knee 0.92, asymptote 1.18)
-  // so sunlit white plaster/787/sakura look crisp & bright without triggering daytime bloom (1.05).
+  // Gently compress diffuse non-emissive peak highlights for AgX (knee 0.94, asymptote 1.045)
+  // so sunlit faces keep bright sculptural pop over cool shadows while staying strictly below daytime bloom (1.05).
   float litPeak = max(max(lit.r, lit.g), lit.b);
-  if (litPeak > .92) {
-    float compressed = .92 + .26 * (1. - exp(-(litPeak - .92) * 1.8));
+  if (litPeak > .94) {
+    float compressed = .94 + .105 * (1. - exp(-(litPeak - .94) * 2.2));
     lit *= compressed / litPeak;
   }
 

@@ -39,6 +39,8 @@ import {
   isDetailedCampus,
   packExtrudedSteps,
   quantizeBuildingAngle,
+  sanitizeBuildingHeight,
+  sanitizePolyBuildingHeight,
   voxelRoofFor,
   type HeightfieldSnapshot,
   type PackedCityInput,
@@ -531,9 +533,12 @@ const AERIAL_SAMPLE_GLSL = /* glsl */ `
     // Reject deep cast shadows, blown highlights, and dark olive tree canopy while keeping
     // real cyan-green / sage Japanese waterproofed roofs and painted metal roofs intact.
     if (luma < .055 || luma > .86 || (greenExcess > .045 && rgb.b < rgb.g * .62 && luma < .21)) return vec4(0.);
-    // Restore subtle orthophoto haze compression so real roof & district hues stay vivid and authentic.
-    vec3 lifted = max(vec3(0.), mix(vec3(luma), rgb, 1.48));
-    return vec4(lifted * (clamp(luma, .075, .68) / max(luma, .001)), 1.);
+    // Strip satellite atmospheric grey-veil haze, restore true roof/facade chroma, and cap washed-out luma.
+    vec3 dehazed = max(rgb - vec3(.011, .012, .015) * smoothstep(.03, .22, luma), vec3(0.));
+    float dLuma = max(dot(dehazed, vec3(.2126, .7152, .0722)), .001);
+    vec3 lifted = max(vec3(0.), mix(vec3(dLuma), dehazed, 1.62));
+    float targetLuma = clamp(dLuma * .84, .052, .44);
+    return vec4(lifted * (targetLuma / dLuma), 1.);
   }
 `;
 
@@ -857,7 +862,9 @@ const VOXEL_POLY_VS = /* glsl */ `
     bool isHouseUse = abs(use - 1.) < .5;
     float archMode = 0.;
     if (isWooden) {
-      if (abs(use - 6.) < .5) {
+      if (h > 13.8) {
+        archMode = 0.;
+      } else if (abs(use - 6.) < .5) {
         archMode = 1.;
       } else {
         bool inCore = abs(position.x) < 2800. && abs(position.z) < 2400.;
@@ -1044,11 +1051,11 @@ ${allowDiscard ? `
       baseWall = wallColor(kind, seed, H);
       if (role != 3. && aerialConf > .001) {
         float baseLuma = dot(baseWall, vec3(.2126, .7152, .0722));
-        float targetLuma = mix(baseLuma, clamp(aerialLuma * 1.12, .14, .64), .48);
-        vec3 tinted = aerialChroma > .012
-          ? aerialCol * (targetLuma / max(.09, aerialLuma))
-          : baseWall * (targetLuma / max(.09, baseLuma));
-        baseWall = mix(baseWall, clamp(tinted, vec3(.11), vec3(.76)), (.30 + .12 * r2) * aerialConf);
+        float targetLuma = mix(baseLuma, clamp(aerialLuma * 1.04, .12, .56), .34);
+        vec3 tinted = aerialChroma > .018
+          ? aerialCol * (targetLuma / max(.08, aerialLuma))
+          : baseWall * (targetLuma / max(.08, baseLuma));
+        baseWall = mix(baseWall, clamp(tinted, vec3(.10), vec3(.68)), (.18 + .10 * r2) * aerialConf);
       }
     }
 
@@ -1072,9 +1079,9 @@ ${allowDiscard ? `
         : pick4(r1, C_TILE_BASE, C_TILE_BLUE, mix(C_TILE_BASE, C_TILE_HI, .48), mix(C_TILE_BASE, C_BARK_ROOF, .35));
       tileCol *= .95 + .10 * r2;
       if (aerialConf > .001) {
-        // Real satellite roof colors: terracotta, blue/slate, sage-green, silver-white, and charcoal kawara
-        float roofWeight = isModernHouse ? .68 : .46;
-        vec3 aerialRoof = clamp(aerialCol * (isModernHouse ? .96 : .82), vec3(.04), vec3(.66));
+        // Real satellite roof colors: terracotta, blue/slate, sage-green, charcoal kawara (keep Kyoto dark depth!)
+        float roofWeight = isModernHouse ? .46 : .34;
+        vec3 aerialRoof = clamp(aerialCol * (isModernHouse ? .68 : .56), vec3(.032), vec3(.42));
         tileCol = mix(tileCol, aerialRoof, roofWeight * aerialConf);
       }
       float courseFade = 1. - smoothstep(.10, .26, fw);
@@ -1119,8 +1126,8 @@ ${allowDiscard ? `
           : pick4(r1, C_TILE_BASE, C_TILE_BLUE, mix(C_TILE_BASE, C_TILE_HI, .48), mix(C_TILE_BASE, C_BARK_ROOF, .35));
         tileCol *= .95 + .10 * r2;
         if (aerialConf > .001) {
-          float roofWeight = isModernHouse ? .68 : .50;
-          tileCol = mix(tileCol, clamp(aerialCol * .92, vec3(.04), vec3(.66)), roofWeight * aerialConf);
+          float roofWeight = isModernHouse ? .46 : .36;
+          tileCol = mix(tileCol, clamp(aerialCol * .64, vec3(.032), vec3(.42)), roofWeight * aerialConf);
         }
         float rowFade = 1. - smoothstep(.08, .22, fwv.y);
         float ribFade = 1. - smoothstep(.08, .22, fwv.x);
@@ -1134,40 +1141,40 @@ ${allowDiscard ? `
           roofBase = terraceColor(seed, H, 4. * vAux.w * vAux.x);
         }
         if (aerialConf > .001) {
-          float weight = urban ? (.74 + .08 * r3) : .64;
-          roofBase = mix(roofBase, clamp(aerialCol, vec3(.06), vec3(.72)), weight * aerialConf);
+          float weight = urban ? (.48 + .08 * r3) : .44;
+          roofBase = mix(roofBase, clamp(aerialCol * .78, vec3(.045), vec3(.48)), weight * aerialConf);
         }
-        float tileGrid = mod(vcell.x + vcell.y, 2.) > .5 ? 1.028 : 0.972;
+        float tileGrid = mod(vcell.x + vcell.y, 2.) > .5 ? 1.036 : 0.964;
         albedo = roofBase * mix(1., tileGrid, 1. - smoothstep(.08, .24, fw));
-        ao *= .84;
+        ao *= .80;
         if (urban && H >= 9. && stepIdx > .5 && vAux.w >= 3. && vAux.x >= 2.5 && fract(seed * 17.3) >= .28) {
           // Match the penthouse placement in the vertex shader, including the Tier 0 shell.
           vec2 size = 2. * vAux.wx;
           vec2 pad = clamp(floor(size * .56) * .5, vec2(1.5), vec2(5., 4.5));
           vec2 center = (fract(seed * vec2(23.1, 59.3)) - .5) * max(vec2(0.), size - pad - 2.2);
           vec2 delta = abs(vWall - center) - pad * .5;
-          float shadow = 1. - smoothstep(-.10, .42 + max(fwWall.x, fwWall.y), max(delta.x, delta.y));
-          ao *= 1. - .22 * shadow * (1. - smoothstep(.8, 3.0, max(fwWall.x, fwWall.y)));
+          float shadow = 1. - smoothstep(-.10, .46 + max(fwWall.x, fwWall.y), max(delta.x, delta.y));
+          ao *= 1. - .34 * shadow * (1. - smoothstep(.8, 3.0, max(fwWall.x, fwWall.y)));
         }
         if (stepIdx > .5) {
           // Crisp anti-aliased 0.50 m concrete parapet coping border + inner recessed terrace shadow
           float hasPar = step(4.8, H) * step(1.75, min(vAux.w, vAux.x));
-          float insetX = min(.50, vAux.w * .36);
-          float insetZ = min(.50, vAux.x * .36);
+          float insetX = min(.55, vAux.w * .36);
+          float insetZ = min(.55, vAux.x * .36);
           float edgeX = vAux.w - abs(vWall.x);
           float edgeZ = vAux.x - abs(vWall.y);
           float rimX = 1. - smoothstep(insetX - fwWall.x, insetX + fwWall.x, edgeX);
           float rimZ = 1. - smoothstep(insetZ - fwWall.y, insetZ + fwWall.y, edgeZ);
-          float resolved = urban ? 1. - smoothstep(.55, 2.8, max(fwWall.x, fwWall.y)) : 1.;
+          float resolved = urban ? 1. - smoothstep(.65, 3.2, max(fwWall.x, fwWall.y)) : 1.;
           float rim = clamp(max(rimX, rimZ), 0., 1.) * hasPar * resolved;
           float innerSh = clamp(
-            (1. - smoothstep(insetX + .35 - fwWall.x, insetX + .55 + fwWall.x, edgeX))
-            + (1. - smoothstep(insetZ + .35 - fwWall.y, insetZ + .55 + fwWall.y, edgeZ)),
+            (1. - smoothstep(insetX + .38 - fwWall.x, insetX + .65 + fwWall.x, edgeX))
+            + (1. - smoothstep(insetZ + .38 - fwWall.y, insetZ + .65 + fwWall.y, edgeZ)),
             0., 1.
           ) * hasPar * resolved;
-          vec3 parCol = (isModernHouse ? mix(baseWall, C_SIDING_GREIGE, .20) : mix(baseWall, C_CONC_LIGHT, .35)) * 1.06;
+          vec3 parCol = (isModernHouse ? mix(baseWall, C_SIDING_GREIGE, .20) : mix(baseWall, C_CONC_LIGHT, .42)) * 1.14;
           albedo = mix(albedo, parCol, rim);
-          ao = mix(ao * (1. - .16 * innerSh), 1., rim);
+          ao = mix(ao * (1. - .30 * innerSh), 1., rim);
         }
       }
     } else if (role > 5.5 && role < 6.5) {
@@ -1208,13 +1215,24 @@ ${allowDiscard ? `
       float hNorm = clamp(vy / max(H, 4.), 0., 1.);
 
       if (isShed) {
-        // Clean low-key corrugated metal / utility wood shed — no commercial office windows
-        albedo = baseWall * mix(.90, 1.03, hNorm);
+        // Clean corrugated metal / warehouse / utility shed with realistic clerestory strip windows on taller sheds
+        albedo = baseWall * mix(.88, 1.04, hNorm);
         float ribFw = fwWall.x / .25;
         float ribFade = 1. - smoothstep(.12, .28, ribFw);
-        albedo *= 1. + sin(vWall.x * 25.1327) * .042 * ribFade;
-        float curb = 1. - smoothstep(.22 - fwWall.y, .28 + fwWall.y, vy);
-        albedo = mix(albedo, C_FOUNDATION, curb * .85);
+        albedo *= 1. + sin(vWall.x * 25.1327) * .05 * ribFade;
+        float curb = 1. - smoothstep(.24 - fwWall.y, .32 + fwWall.y, vy);
+        albedo = mix(albedo, C_FOUNDATION, curb * .88);
+        if (H >= 5.5) {
+          float clY0 = H - 1.65;
+          float clY1 = H - .75;
+          float clFwY = max(fwWall.y, .02);
+          float clY = smoothstep(clY0 - clFwY, clY0 + clFwY, vy)
+                    * (1. - smoothstep(clY1 - clFwY, clY1 + clFwY, vy));
+          float clX = smoothstep(.14, .22, fract(vWall.x / 3.4)) * (1. - smoothstep(.78, .86, fract(vWall.x / 3.4)));
+          float clMask = clY * mix(clX, .65, smoothstep(.20, .50, fwWall.x / 3.4)) * cornerKeep;
+          albedo = mix(albedo, C_WIN_DAY * 1.1, clMask);
+          ao *= mix(1., .52, clMask);
+        }
       } else if (isMachiya) {
         // Historic Kyomachiya (京町家): smooth plaster/juraku upper story, fine 1F koshi ONLY on long facade(s), hisashi band
         vec3 upperWall = baseWall;
@@ -1358,16 +1376,22 @@ ${allowDiscard ? `
         }
       } else if (isModernHouse) {
         // Modern Japanese Detached House (現代の一軒家・戸建て)
-        // Soften heavy 50 cm vertical tile seams on siding/mortar walls
-        shadeUv = vec2(voxelUv.x * .18, voxelUv.y);
-        shadeFwv = vec2(fwv.x * .18, fwv.y);
-        shadeFw = max(fw, .38);
+        // Preserve tactile siding/mortar texture while keeping vertical seams refined
+        shadeUv = vec2(voxelUv.x * .38, voxelUv.y);
+        shadeFwv = vec2(fwv.x * .38, fwv.y);
+        shadeFw = max(fw, .26);
 
-        // Two-tone option (~24% of light-walled 2F+ houses): darker 1F charcoal/greige + light 2F ivory/warm
-        bool isTwoTone = r1 < .84 && r4 < .24 && eave > 4.4;
-        vec3 lowerWall = isTwoTone ? mix(C_SIDING_CHAR, C_SIDING_GREIGE, r3 * .52) : baseWall;
+        // Two-tone option (~30% of light-walled 2F+ houses): darker 1F charcoal/greige + light 2F ivory/warm
+        bool isTwoTone = r1 < .84 && r4 < .30 && eave > 4.4;
+        vec3 lowerWall = isTwoTone ? mix(C_SIDING_CHAR, C_SIDING_GREIGE, r3 * .48) : baseWall;
         float split2F = smoothstep(2.62 - fwWall.y, 2.70 + fwWall.y, vy);
-        vec3 wallCol = mix(lowerWall, baseWall, split2F) * mix(.95, 1.03, hNorm) * (1. + lapWave);
+        vec3 wallCol = mix(lowerWall, baseWall, split2F) * mix(.94, 1.03, hNorm) * (1. + lapWave);
+
+        // Crisp eave overhang cast shadow ONLY on pitched eaves (hipped walls or gabled long eaves, never flat roofs or flush gable ends)
+        float roofType = floor(faceBits * .5 + .01);
+        float hasEaveOverhang = step(1.5, roofType) + step(.5, roofType) * (1. - step(1.5, roofType)) * (isLongFace ? 1. : 0.);
+        float eaveShadow = smoothstep(eave - .52 - fwWall.y, eave - .04 + fwWall.y, vy) * step(vy, eave + .1) * hasEaveOverhang;
+        ao *= 1. - .34 * eaveShadow;
 
         // Subtle horizontal trim strip (幕板) at two-tone transition
         if (isTwoTone) {
@@ -1447,10 +1471,10 @@ ${allowDiscard ? `
                    * (1. - smoothstep((.5 + wHalf) - fwx, (.5 + wHalf) + fwx, fx));
           float wy = smoothstep(yLo - fwWall.y, yLo + fwWall.y, fyM)
                    * (1. - smoothstep(yHi - fwWall.y, yHi + fwWall.y, fyM));
-          float bayProb = isLongFace ? .48 : .26;
+          float bayProb = isLongFace ? .72 : .46;
           float bayHasWin = step(1. - bayProb, bayRand);
-          float winAvgX = isLongFace ? .52 : .40;
-          float winAvgY = isLongFace ? .41 : .36;
+          float winAvgX = isLongFace ? .54 : .42;
+          float winAvgY = isLongFace ? .42 : .38;
           float winMask = mix(wx, winAvgX, tinyX) * mix(wy, winAvgY, tinyY)
                         * mix(bayHasWin, bayProb, max(tinyX, tinyY))
                         * fitsUnderEave * cornerKeep * (1. - balMask);
@@ -1458,20 +1482,20 @@ ${allowDiscard ? `
           if (winMask > .001) {
             float winNormY = clamp((fyM - yLo) / max(yHi - yLo, .01), 0., 1.);
             float fwWinY = fwWall.y / max(yHi - yLo, .5);
-            float sashW = .026; // ~0.075 m light aluminum sash frame
-            float sashH = .065;
+            float sashW = .028; // ~0.08 m architectural bronze/charcoal aluminum sash frame
+            float sashH = .070;
             float borderX = (1. - smoothstep((.5 - wHalf + sashW) - fwx, (.5 - wHalf + sashW) + fwx, fx))
                           + smoothstep((.5 + wHalf - sashW) - fwx, (.5 + wHalf - sashW) + fwx, fx);
             float borderY = (1. - smoothstep(sashH - fwWinY, sashH + fwWinY, winNormY))
                           + smoothstep((1. - sashH) - fwWinY, (1. - sashH) + fwWinY, winNormY);
-            float mull = (1. - smoothstep(.016 - fwx, .016 + fwx, abs(fx - .5))) * (1. - tinyX);
+            float mull = (1. - smoothstep(.018 - fwx, .018 + fwx, abs(fx - .5))) * (1. - tinyX);
             float frameCov = clamp(max(max(borderX, borderY) * (1. - max(tinyX, tinyY)), mull), 0., 1.);
 
-            vec3 sashCol = r1 >= .84 && r2 <= .52
-              ? C_CONC_DARK * 1.18
-              : mix(C_CONC_LIGHT, C_SIDING_GREIGE, .40);
+            vec3 sashCol = r1 >= .72 && r2 <= .55
+              ? C_CONC_DARK * 1.05
+              : mix(C_CONC_DARK, C_SIDING_GREIGE, .42);
             float paneJitter = .88 + .24 * hash12(bayId + seed * 19.3);
-            vec3 dayGlass = C_WIN_DAY * paneJitter + mix(uHorizon, uMid, .45) * (.048 * skyHint);
+            vec3 dayGlass = C_WIN_DAY * paneJitter + mix(uHorizon, uMid, .45) * (.022 * skyHint);
 
             float awake = step(.16, fract(seed * 5.31));
             float rate = max(uLit, .22) * .46 * awake;
@@ -1480,7 +1504,7 @@ ${allowDiscard ? `
             float litRoom = step(hash12(floor(bayId / k0) * vec2(1.7, 3.1) + seed * 31.3), rate);
             vec3 glassCol = dayGlass;
             float glassCov = winMask * (1. - frameCov);
-            glassSpecMask = glassCov * .92;
+            glassSpecMask = glassCov * .78;
             if (uCity > .02 && litRoom > .5 && (glassCov > .32 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
               glassCol = mix(dayGlass, C_WIN_WARM, smoothstep(.05, .40, uCity));
               signedEmit = litRoom * glassCov * .95 * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
@@ -1488,7 +1512,7 @@ ${allowDiscard ? `
 
             vec3 winFinal = mix(glassCol, sashCol, frameCov);
             albedo = mix(albedo, winFinal, winMask);
-            ao *= mix(1., mix(winNormY > .74 ? .52 : .64, .88, frameCov), winMask);
+            ao *= mix(1., mix(winNormY > .74 ? .40 : .52, .80, frameCov), winMask);
           }
         }
       } else {
@@ -1519,10 +1543,13 @@ ${allowDiscard ? `
         bool isUnknownTall = use < .5 && H >= 12.;
         bool commercialFront = !isHouseUse && abs(use - 2.) > .5 && (isShopOrHotel || (isUnknownTall && fract(seed * 11.37) > .42));
 
-        // Anti-aliased horizontal concrete floor spandrel line
-        float slabLine = (1. - smoothstep(.07 - fwB.y, .13 + fwB.y, f.y)) * step(1.5, vy) * (1. - tinyY);
-        albedo = mix(albedo, mix(albedo, C_CONC_DARK, .24), slabLine);
-        ao *= 1. - .10 * slabLine;
+        // Anti-aliased horizontal concrete floor spandrel line + subtle structural pilaster rhythm every 2 bays
+        float slabLine = (1. - smoothstep(.08 - fwB.y, .15 + fwB.y, f.y)) * step(1.5, vy) * (1. - tinyY);
+        float pilaster = (1. - smoothstep(.045 - fwB.x, .085 + fwB.x, min(f.x, 1. - f.x)))
+                       * step(.5, mod(bayId.x, 2.)) * (1. - tinyX) * (1. - curtain);
+        albedo = mix(albedo, mix(albedo, C_CONC_DARK, .34), slabLine);
+        albedo = mix(albedo, mix(albedo, C_CONC_LIGHT, .22), pilaster * .55);
+        ao *= 1. - .16 * slabLine - .08 * pilaster;
 
         bool isGroundFloor = vy >= 0. && vy < floorH;
         if (commercialFront && isGroundFloor) {
@@ -1584,11 +1611,11 @@ ${allowDiscard ? `
             float ceilBand = smoothstep(.76, .95, roomY) * roomDetail;
             float floorShade = (1. - smoothstep(.05, .26, roomY)) * roomDetail;
 
-            vec3 dayGlass = mix(C_WIN_DAY, baseWall * .50, curtain) * paneJitter + mix(uHorizon, uMid, .45) * (.052 * skyHint);
+            vec3 dayGlass = mix(C_WIN_DAY, baseWall * .34, curtain) * paneJitter + mix(uHorizon, uMid, .45) * (.024 * skyHint);
             // Daytime room interior: pale drawn blinds & subtle recessed ceiling/floor contrast inside glass panes
-            vec3 blindTone = mix(vec3(.24, .25, .26), vec3(.34, .32, .29), fract(roomHash * 11.7));
-            dayGlass = mix(dayGlass, blindTone, inBlind * mix(.42, .30, curtain));
-            dayGlass *= 1. - .18 * floorShade + .08 * ceilBand;
+            vec3 blindTone = mix(vec3(.19, .20, .21), vec3(.29, .27, .24), fract(roomHash * 11.7));
+            dayGlass = mix(dayGlass, blindTone, inBlind * mix(.38, .26, curtain));
+            dayGlass *= 1. - .22 * floorShade + .08 * ceilBand;
 
             float awake = step(.16, fract(seed * 5.31));
             float urbanTall = smoothstep(14., 38., H);
@@ -1607,13 +1634,13 @@ ${allowDiscard ? `
             float roomBright = .84 + .28 * fract(roomHash * 9.37);
             float roomLum = mix(1.0, (.78 + .42 * ceilBand - .18 * floorShade) * (1. - .38 * inBlind), roomDetail);
             vec3 glassCol = dayGlass;
-            glassSpecMask = winMask * mix(.95, 1.38, urbanTall) * (1. + .52 * curtain) * (1. - .35 * inBlind);
+            glassSpecMask = winMask * mix(.72, 1.12, urbanTall) * (1. + .48 * curtain) * (1. - .35 * inBlind);
             if (uCity > .02 && litRoom > .5 && (winMask > .32 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
               glassCol = mix(dayGlass, glowCol * roomLum, smoothstep(.05, .40, uCity));
               signedEmit = litRoom * winMask * 1.06 * roomLum * roomBright * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
             }
             albedo = mix(albedo, glassCol, winMask);
-            ao *= mix(1., mix(mix(f.y > .68 ? .46 : .58, .55, tinyY), .86, curtain), winMask);
+            ao *= mix(1., mix(mix(f.y > .68 ? .36 : .48, .46, tinyY), .76, curtain), winMask);
           }
         }
       }
@@ -1644,7 +1671,7 @@ ${allowDiscard ? `
       float ndotv = clamp(dot(-viewW, n), 0., 1.);
       float omv = 1. - ndotv;
       float omv2 = omv * omv;
-      float fres = .10 + .68 * (omv2 * omv2 * omv) + .14 * curtain;
+      float fres = .035 + .40 * (omv2 * omv2 * omv) + .08 * curtain;
       vec3 reflDir = reflect(viewW, n);
       float reflElev = reflDir.y;
       reflDir.y = clamp(reflDir.y + .06, .01, 1.);
@@ -1657,15 +1684,16 @@ ${allowDiscard ? `
                     * smoothstep(.04, .30, rNorm.y);
         skyRefl = mix(skyRefl, mix(uCloudLight * .92 + uHorizon * .24, uHorizon * .42, uCity), cMask * mix(.18, .42, clamp(uCloudShadowCover, 0., 1.)));
       }
-      skyRefl = mix(skyRefl, uHorizon * .44 + vec3(.028, .034, .044), (1. - smoothstep(-.06, .05, reflElev)) * .52);
+      skyRefl = mix(skyRefl, uHorizon * .40 + vec3(.024, .030, .040), (1. - smoothstep(-.06, .05, reflElev)) * .56);
       float sunGlint = dayKeep > .01
-                     ? pow(clamp(dot(rNorm, uSunDir), 0., 1.), mix(60., 40., curtain)) * (.58 + .44 * curtain) * sh * dayKeep
+                     ? pow(clamp(dot(rNorm, uSunDir), 0., 1.), mix(68., 44., curtain)) * (.52 + .42 * curtain) * sh * dayKeep
                      : 0.;
       float moonGlint = uCity > .01
                       ? pow(clamp(dot(rNorm, uMoonDir), 0., 1.), 56.) * (.90 + .70 * curtain) * uCity
                       : 0.;
       float tr = hazeTransmittance(vWorld) * valleyMistTransmittance(vWorld);
-      col += (skyRefl * fres * mix(.22, .56, dayKeep) + uSunLight * sunGlint + uMoonLight * moonGlint) * glassSpecMask * tr;
+      float reflGain = mix(.12, .24, dayKeep) * mix(.52, 1.0, curtain);
+      col += (skyRefl * fres * reflGain + uSunLight * sunGlint + uMoonLight * moonGlint) * glassSpecMask * tr;
     }
     gl_FragColor = vec4(col, 1.);
   }
@@ -3580,21 +3608,27 @@ export function* buildVoxelCitySteps(
       return c;
     };
 
+    const dressedClones = new WeakSet<BoxBuilding | PolyBuilding>();
+    const isDressed = (item: BoxBuilding | PolyBuilding) => dressed(item) || dressedClones.has(item);
+
     const boxTotal = Math.max(1, data.boxes.length);
     for (let i = 0; i < data.boxes.length; i++) {
       if (i && (i & 255) === 0) {
         reportProgress(0.2 * (i / boxTotal));
         yield;
       }
-      const b = data.boxes[i];
-      if (!keep(b)) continue;
+      const rawB = data.boxes[i];
+      if (!keep(rawB)) continue;
+      const cleanH = sanitizeBuildingHeight(rawB.h, rawB.w, rawB.d, rawB.kind);
+      const b = cleanH === rawB.h ? rawB : { ...rawB, h: cleanH };
+      if (b !== rawB && dressed(rawB)) dressedClones.add(b);
       const y = hf.height(b.x, b.z) + b.ground;
       const seed = hash1(i * 7 + 3);
-      const c = chunkOf(b.x, b.z, b);
+      const c = chunkOf(b.x, b.z, rawB);
       if (voxelRoofFor(b).type > 0) c.pitched.push({ b, y, seed });
       else c.flat.push({ b, y, seed });
 
-      if (emitBeacons && b.h >= 65 && b.w * b.d >= 180 && (b.kind & 3) !== CLASS.wooden && !dressed(b)) {
+      if (emitBeacons && b.h >= 65 && b.w * b.d >= 180 && (b.kind & 3) !== CLASS.wooden && !isDressed(b)) {
         const top = y + b.h + 1.9;
         const flash = b.h >= 115 ? 1 : 0;
         const ang = quantizeBuildingAngle(b.angle);
@@ -3619,13 +3653,16 @@ export function* buildVoxelCitySteps(
         reportProgress(0.2 + 0.05 * (i / polyTotal));
         yield;
       }
-      const p = data.polys[i];
+      const rawP = data.polys[i];
+      const cleanPH = sanitizePolyBuildingHeight(rawP.h, rawP.ring, rawP.kind);
+      const p = cleanPH === rawP.h ? rawP : { ...rawP, h: cleanPH };
+      if (p !== rawP && dressed(rawP)) dressedClones.add(p);
       const cx = p.ring[0];
       const cz = p.ring[1];
       const y = hf.height(cx, cz) + p.ground;
       const seed = hash1(i * 13 + 5);
-      chunkOf(cx, cz, p).polys.push({ p, y, seed });
-      if (emitBeacons && p.h >= 65 && (p.kind & 3) !== CLASS.wooden && !dressed(p)) {
+      chunkOf(cx, cz, rawP).polys.push({ p, y, seed });
+      if (emitBeacons && p.h >= 65 && (p.kind & 3) !== CLASS.wooden && !isDressed(p)) {
         let mx = 0, mz = 0, area2 = 0;
         const m = p.ring.length / 2;
         for (let k = 0; k < m; k++) {
@@ -3684,14 +3721,14 @@ export function* buildVoxelCitySteps(
             reportProgress(0.25 + 0.1 * (tiled / tileTotalSafe));
             yield;
           }
-          if (!inCampus(e.b.x, e.b.z) && !dressed(e.b)) tileOf(e.b.x, e.b.z, c.parent).flat.push(e);
+          if (!inCampus(e.b.x, e.b.z) && !isDressed(e.b)) tileOf(e.b.x, e.b.z, c.parent).flat.push(e);
         }
         for (const e of c.polys) {
           if (++tiled % 256 === 0) {
             reportProgress(0.25 + 0.1 * (tiled / tileTotalSafe));
             yield;
           }
-          if (!inCampus(e.p.ring[0], e.p.ring[1]) && !dressed(e.p)) tileOf(e.p.ring[0], e.p.ring[1], c.parent).polys.push(e);
+          if (!inCampus(e.p.ring[0], e.p.ring[1]) && !isDressed(e.p)) tileOf(e.p.ring[0], e.p.ring[1], c.parent).polys.push(e);
         }
       }
     }
@@ -3733,7 +3770,7 @@ export function* buildVoxelCitySteps(
     };
 
     const keepForPanorama = Boolean(panoramaEye);
-    const isProtected = (b: BoxBuilding) => dressed(b) || inCampus(b.x, b.z);
+    const isProtected = (b: BoxBuilding) => isDressed(b) || inCampus(b.x, b.z);
     function* blockGeometrySteps(
       shape: THREE.InstancedBufferGeometry,
       full: THREE.InstancedBufferGeometry,
@@ -4184,12 +4221,16 @@ export async function buildVoxelResidentCity(
     }
   };
 
-  for (const [i, b] of data.boxes.entries()) {
+  for (const [i, rawB] of data.boxes.entries()) {
+    const cleanH = sanitizeBuildingHeight(rawB.h, rawB.w, rawB.d, rawB.kind);
+    const b = cleanH === rawB.h ? rawB : { ...rawB, h: cleanH };
     const tile = tileAt(b.x, b.z);
     (voxelRoofFor(b).type ? tile.pitched : tile.flat).push({ b, y: hf.height(b.x, b.z) + b.ground, seed: hash1(i * 7 + 3) });
     if ((i & 127) === 127) await checkSlice();
   }
-  for (const [i, p] of data.polys.entries()) {
+  for (const [i, rawP] of data.polys.entries()) {
+    const cleanH = sanitizePolyBuildingHeight(rawP.h, rawP.ring, rawP.kind);
+    const p = cleanH === rawP.h ? rawP : { ...rawP, h: cleanH };
     const x = p.ring[0], z = p.ring[1];
     tileAt(x, z).polys.push({ p, y: hf.height(x, z) + p.ground, seed: hash1(i * 13 + 5) });
     if ((i & 127) === 127) await checkSlice();
