@@ -26,6 +26,14 @@ import {
 } from './airports-data';
 import { releaseGeometryOnUpload } from './geometry-memory';
 import { finishSteps, yieldFrameWork } from './task-yield';
+import {
+  NATIONWIDE_TRAFFIC_COUNT,
+  NATIONWIDE_TRAFFIC_SLOTS,
+  createNationwideTrafficPose,
+  evalNationwideTrafficPose,
+  resolveSlotRunwayIndex,
+  type NationwideRunwayTrack,
+} from './nationwide-air-traffic';
 export {
   AIRPORT_OFFSHORE_BRIDGES,
   AIRPORT_RUNWAYS,
@@ -1481,8 +1489,9 @@ const NATIONWIDE_AIRPORT_UNMOUNT_M = 66_000;
 const NATIONWIDE_AIRPORT_REDRAPE_EPS_M = 2.5;
 const APPROACH_REDRAPE_EPS_M = 6;
 const NATIONWIDE_AIRPORT_REDRAPE_MIN_INTERVAL_S = 0.5;
-const AMBIENT_JET_COUNT = 3;
-const AMBIENT_LIGHTS_PER_JET = 4;
+const AMBIENT_JET_COUNT = NATIONWIDE_TRAFFIC_COUNT;
+const AMBIENT_LIGHTS_PER_JET = 5;
+const AI_AIRLINER_GLB_URL = '/models/ai-airliner-a350.glb';
 
 interface AirportElevationProbe {
   x: number;
@@ -1490,20 +1499,7 @@ interface AirportElevationProbe {
   minGround: number;
 }
 
-interface AirportRunwayTrafficTrack {
-  midX: number;
-  midZ: number;
-  sx: number;
-  sy: number;
-  uxM: number;
-  uzM: number;
-  rxM: number;
-  rzM: number;
-  halfLenM: number;
-  deckOffset: number;
-  minGround: number;
-  patternSide: 1 | -1;
-}
+type AirportRunwayTrafficTrack = NationwideRunwayTrack;
 
 interface NationwideAirportDescriptor {
   id: AirportId;
@@ -2387,8 +2383,12 @@ function buildAmbientAirlinerGeometry(): THREE.BufferGeometry {
   pushQuad3(fL1, fL2, fR2, fR1, [1, 1, 1], 1);
 
   const geo = new THREE.BufferGeometry();
+  const vertCount = pos.length / 3;
+  // Lift procedural fallback vertices by +3.45 m so nacelle/belly bottom clears runway deck at +0.65 m (matching GLB)
+  for (let i = 1; i < pos.length; i += 3) pos[i] += 3.45;
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(vertCount * 2), 2));
   geo.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
   geo.setAttribute('aLivery', new THREE.Float32BufferAttribute(livery, 1));
   geo.computeBoundingSphere();
@@ -2396,46 +2396,173 @@ function buildAmbientAirlinerGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-function createAmbientJetBodyMaterial(env: Env): THREE.ShaderMaterial {
+/**
+ * Bake glTF scene node transforms (`mesh.matrixWorld`, un-normalizing `KHR_mesh_quantization` Int16
+ * attributes into Float32) and any `KHR_texture_transform` UV matrix into a clean instanced-ready
+ * BufferGeometry matching `createAmbientJetBodyMaterial`'s exact attribute layout.
+ */
+export function bakeAiAirlinerGlbGeometry(gltfScene: THREE.Object3D): {
+  geometry: THREE.BufferGeometry;
+  map: THREE.Texture | null;
+} | null {
+  gltfScene.updateMatrixWorld(true);
+  let srcMesh: THREE.Mesh | null = null;
+  gltfScene.traverse((obj) => {
+    if (!srcMesh && obj instanceof THREE.Mesh) srcMesh = obj;
+  });
+  if (!srcMesh) return null;
+
+  const mesh = srcMesh as THREE.Mesh;
+  const srcGeo = mesh.geometry;
+  const posAttr = srcGeo.getAttribute('position');
+  if (!posAttr) return null;
+  const nrmAttr = srcGeo.getAttribute('normal');
+  const uvAttr = srcGeo.getAttribute('uv');
+  const colAttr = srcGeo.getAttribute('color');
+  const vCount = posAttr.count;
+
+  const srcMat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+  const map = (srcMat as THREE.MeshStandardMaterial | undefined)?.map ?? null;
+  if (map) {
+    map.flipY = false;
+    map.updateMatrix();
+  }
+
+  const worldMat = mesh.matrixWorld;
+  const normMat = new THREE.Matrix3().getNormalMatrix(worldMat);
+  const v3 = new THREE.Vector3();
+  const v2 = new THREE.Vector2();
+
+  const outPos = new Float32Array(vCount * 3);
+  const outNrm = new Float32Array(vCount * 3);
+  const outUv = new Float32Array(vCount * 2);
+  const aColor = new Float32Array(vCount * 3);
+  const aLivery = new Float32Array(vCount);
+
+  for (let i = 0; i < vCount; i++) {
+    v3.fromBufferAttribute(posAttr, i).applyMatrix4(worldMat);
+    outPos[i * 3] = v3.x;
+    outPos[i * 3 + 1] = v3.y;
+    outPos[i * 3 + 2] = v3.z;
+
+    if (nrmAttr) {
+      v3.fromBufferAttribute(nrmAttr, i).applyMatrix3(normMat).normalize();
+      outNrm[i * 3] = v3.x;
+      outNrm[i * 3 + 1] = v3.y;
+      outNrm[i * 3 + 2] = v3.z;
+    } else {
+      outNrm[i * 3 + 1] = 1;
+    }
+
+    if (uvAttr) {
+      v2.set(uvAttr.getX(i), uvAttr.getY(i));
+      if (map) v2.applyMatrix3(map.matrix);
+      outUv[i * 2] = v2.x;
+      outUv[i * 2 + 1] = v2.y;
+    }
+
+    if (colAttr) {
+      aColor[i * 3] = colAttr.getX(i);
+      aColor[i * 3 + 1] = colAttr.getY(i);
+      aColor[i * 3 + 2] = colAttr.getZ(i);
+      aLivery[i] = colAttr.itemSize >= 4 ? colAttr.getW(i) : 0;
+    } else {
+      aColor[i * 3] = 0.88;
+      aColor[i * 3 + 1] = 0.90;
+      aColor[i * 3 + 2] = 0.92;
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(outNrm, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(outUv, 2));
+  geo.setAttribute('aColor', new THREE.BufferAttribute(aColor, 3));
+  geo.setAttribute('aLivery', new THREE.BufferAttribute(aLivery, 1));
+
+  const srcIdx = srcGeo.getIndex();
+  if (srcIdx) {
+    const idxArray =
+      vCount > 65535 ? new Uint32Array(srcIdx.count) : new Uint16Array(srcIdx.count);
+    for (let i = 0; i < srcIdx.count; i++) idxArray[i] = srcIdx.getX(i);
+    geo.setIndex(new THREE.BufferAttribute(idxArray, 1));
+  }
+  if (!nrmAttr) geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return { geometry: geo, map };
+}
+
+function createAmbientJetBodyMaterial(env: Env, placeholderTex: THREE.Texture): THREE.ShaderMaterial {
   const mat = new THREE.ShaderMaterial({
-    uniforms: env,
+    uniforms: {
+      ...env,
+      uTex: { value: placeholderTex },
+      uUseTex: { value: 0.0 },
+    },
+    transparent: true,
+    depthWrite: true,
     vertexShader: /* glsl */ `
       attribute vec3 aColor;
       attribute float aLivery;
+      attribute float aInstOpacity;
       varying vec3 vWorld;
       varying vec3 vNormal;
+      varying vec2 vUv;
       varying vec3 vColor;
+      varying vec3 vInstColor;
       varying float vLivery;
+      varying float vOpacity;
       void main() {
         #ifdef USE_INSTANCING_COLOR
           vec3 instCol = instanceColor;
         #else
           vec3 instCol = vec3(0.06, 0.24, 0.62);
         #endif
-        vec3 baseCol = mix(aColor, instCol, aLivery);
+        vUv = uv;
+        vColor = aColor;
+        vInstColor = instCol;
+        vLivery = aLivery;
+        vOpacity = aInstOpacity;
+        if (aInstOpacity < 0.02) {
+          vWorld = vec3(0.0);
+          vNormal = vec3(0.0, 1.0, 0.0);
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          return;
+        }
         vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
         vWorld = wp.xyz;
         vNormal = normalize(mat3(modelMatrix * instanceMatrix) * normal);
-        vColor = baseCol;
-        vLivery = aLivery;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
+      uniform sampler2D uTex;
+      uniform float uUseTex;
       varying vec3 vWorld;
       varying vec3 vNormal;
+      varying vec2 vUv;
       varying vec3 vColor;
+      varying vec3 vInstColor;
       varying float vLivery;
+      varying float vOpacity;
       void main() {
         vec3 n = normalize(vNormal);
-        vec3 lit = shade(vColor, n, vWorld, 1.0);
-        vec3 emit = vColor * vLivery * 0.34 * uCity;
-        gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.0);
+        vec4 texel = texture2D(uTex, vUv);
+        // GLTFLoader uploads baseColorTexture with SRGBColorSpace (WebGL2 hardware sRGB->linear decode)
+        vec3 texLin = mix(vColor, texel.rgb, uUseTex);
+        vec3 baseCol = mix(texLin, vInstColor, vLivery);
+        vec3 lit = shade(baseCol, n, vWorld, 1.0);
+        // Cabin passenger windows (alpha < 0.55 on GLB texture) glow warm amber at dusk/night
+        float winMask = uUseTex * (1.0 - smoothstep(0.35, 0.70, texel.a));
+        vec3 winEmit = vec3(1.0, 0.80, 0.44) * winMask * smoothstep(0.05, 0.55, uCity) * 1.15;
+        vec3 tailEmit = vInstColor * vLivery * 0.28 * uCity;
+        gl_FragColor = vec4(applyHaze(lit, winEmit + tailEmit, vWorld), vOpacity);
       }
     `,
   });
-  mat.customProgramCacheKey = () => 'airport-ambient-jet-v1';
+  mat.customProgramCacheKey = () => 'airport-ambient-jet-v2';
   return mat;
 }
 
@@ -2449,6 +2576,7 @@ function createAmbientJetLightsMaterial(env: Env): THREE.ShaderMaterial {
       attribute vec3 aColor;
       attribute float aSize;
       attribute float aPhase;
+      attribute float aAlpha;
       uniform float uTime;
       uniform float uCity;
       varying vec3 vColor;
@@ -2459,7 +2587,10 @@ function createAmbientJetLightsMaterial(env: Env): THREE.ShaderMaterial {
         float dist = max(14.0, -mv.z);
         float nightGain = max(0.38, smoothstep(0.02, 0.35, uCity));
         float pulse = 1.0;
-        if (aPhase >= 1.5) {
+        if (aPhase >= 2.5) {
+          // Daylight-visible nose landing light (modulated via aAlpha = landingLights * opacity)
+          nightGain = 1.0;
+        } else if (aPhase >= 1.5) {
           // Double-flash crisp white strobe light
           float w = fract(uTime * 0.95 + aPhase * 0.37);
           pulse = (w < 0.08 || (w > 0.16 && w < 0.24)) ? 1.85 : 0.08;
@@ -2467,9 +2598,9 @@ function createAmbientJetLightsMaterial(env: Env): THREE.ShaderMaterial {
           // Anti-collision red beacon pulse
           pulse = sin(uTime * 3.8 + aPhase * 4.0) > 0.58 ? 1.55 : 0.10;
         }
-        vColor = aColor * (0.75 + 0.65 * nightGain);
-        vAlpha = nightGain * pulse * (1.0 - smoothstep(14000.0, 32000.0, dist));
-        gl_PointSize = clamp(aSize * 440.0 / dist + 1.0, 1.5, 13.0);
+        vColor = aColor * (0.78 + 0.65 * nightGain);
+        vAlpha = aAlpha * nightGain * pulse * (1.0 - smoothstep(14000.0, 32000.0, dist));
+        gl_PointSize = clamp(aSize * 440.0 / dist + 1.0, 1.5, 14.0);
         gl_Position = vAlpha > 0.02 ? projectionMatrix * mv : vec4(2.0, 2.0, 2.0, 1.0);
       }
     `,
@@ -2485,57 +2616,8 @@ function createAmbientJetLightsMaterial(env: Env): THREE.ShaderMaterial {
       }
     `,
   });
-  mat.customProgramCacheKey = () => 'airport-ambient-jet-lights-v1';
+  mat.customProgramCacheKey = () => 'airport-ambient-jet-lights-v2';
   return mat;
-}
-
-/**
- * Closed C1-smooth traffic pattern waypoints in runway-local true metres: [alongM, acrossM, altAboveDeckM].
- * Executes continuous takeoff climb -> crosswind -> downwind -> base -> 3° final approach -> touch-and-go / go-around.
- */
-const TRAFFIC_CIRCUIT_PTS: readonly [number, number, number][] = [
-  [260, 0, 5],         // Touch-and-go / liftoff roll
-  [1850, 0, 95],       // Initial climb over departure end
-  [4400, 120, 340],    // Upwind climb-out
-  [5400, 1300, 510],   // Crosswind turn
-  [3600, 2550, 610],   // Entering downwind
-  [0, 2650, 620],      // Mid-downwind abeam airport
-  [-3800, 2550, 540],  // Late downwind
-  [-6100, 1400, 390],  // Base turn
-  [-5100, 0, 275],     // Intercepting 3° final
-  [-2400, 0, 132],     // Mid-final approach
-  [-650, 0, 42],       // Short final over threshold lights
-];
-
-function evalClosedCatmullRom(
-  pts: readonly [number, number, number][],
-  uRaw: number,
-  sideSign: 1 | -1,
-  out: [number, number, number],
-) {
-  const n = pts.length;
-  const u = ((uRaw % 1) + 1) % 1;
-  const scaled = u * n;
-  const i1 = Math.floor(scaled) % n;
-  const t = scaled - Math.floor(scaled);
-  const i0 = (i1 - 1 + n) % n;
-  const i2 = (i1 + 1) % n;
-  const i3 = (i1 + 2) % n;
-  const p0 = pts[i0], p1 = pts[i1], p2 = pts[i2], p3 = pts[i3];
-  const t2 = t * t;
-  const t3 = t2 * t;
-
-  const cr = (v0: number, v1: number, v2: number, v3: number) =>
-    0.5 * (
-      2 * v1 +
-      (-v0 + v2) * t +
-      (2 * v0 - 5 * v1 + 4 * v2 - v3) * t2 +
-      (-v0 + 3 * v1 - 3 * v2 + v3) * t3
-    );
-
-  out[0] = cr(p0[0], p1[0], p2[0], p3[0]);
-  out[1] = cr(p0[1], p1[1], p2[1], p3[1]) * sideSign;
-  out[2] = Math.max(4.2, cr(p0[2], p1[2], p2[2], p3[2]));
 }
 
 /**
@@ -2895,7 +2977,7 @@ export function buildAirportColliderPrimitives(
  * - Multi-endpoint DEM redrape sampling (center + runway thresholds/midpoints) with 1 rebuild/frame rate cap,
  *   plus AIP ledger elevation anchoring when DEM is not loaded yet.
  * - Pilot Haneda (`HND`) control tower & terminal rooftop colliders registered/unregistered cleanly.
- * - Lightweight self-contained local ambient airliner traffic (3 sleek jets + wingtip/strobe lights, 2 draw calls).
+ * - Lightweight self-contained local ambient airliner traffic (4 live takeoff/landing jets + lights, 2 draw calls).
  * - `runwayGroup` mounts inside `nationwideMetricGroup`; `towerGroup` & `trafficGroup` mount inside `trueMetricGroup`.
  */
 export function createNationwideAirports(
@@ -2925,16 +3007,24 @@ export function createNationwideAirports(
   };
 
   // Self-contained lightweight ambient airliner fleet (2 draw calls total: 1 InstancedMesh + 1 Points)
-  const ambientJetGeo = buildAmbientAirlinerGeometry();
-  const ambientJetBodyMat = createAmbientJetBodyMaterial(env);
-  const ambientJetMesh = new THREE.InstancedMesh(ambientJetGeo, ambientJetBodyMat, AMBIENT_JET_COUNT);
+  // Lazily upgrades geometry/texture to CC BY 4.0 A350 GLB (~56 KB meshopt+WebP) only when near a nationwide airport!
+  const ambientPlaceholderTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  ambientPlaceholderTex.needsUpdate = true;
+  let ambientGlbTex: THREE.Texture | null = null;
+  let ambientGlbAbort: AbortController | null = null;
+  let ambientGlbStarted = false;
+  let ambientGlbLoaded = false;
+
+  const jetOpacities = new Float32Array(AMBIENT_JET_COUNT).fill(1);
+  const jetOpacityAttr = new THREE.InstancedBufferAttribute(jetOpacities, 1).setUsage(THREE.DynamicDrawUsage);
+  let activeJetGeo: THREE.BufferGeometry = buildAmbientAirlinerGeometry();
+  activeJetGeo.setAttribute('aInstOpacity', jetOpacityAttr);
+
+  const ambientJetBodyMat = createAmbientJetBodyMaterial(env, ambientPlaceholderTex);
+  const ambientJetMesh = new THREE.InstancedMesh(activeJetGeo, ambientJetBodyMat, AMBIENT_JET_COUNT);
   ambientJetMesh.name = 'nationwide-ambient-airliners';
   ambientJetMesh.frustumCulled = false;
-  const liveryColors = [
-    new THREE.Color(0.05, 0.22, 0.62), // ANA deep blue
-    new THREE.Color(0.76, 0.08, 0.12), // JAL crimson
-    new THREE.Color(0.06, 0.48, 0.56), // Regional azure-teal
-  ];
+  const liveryColors = NATIONWIDE_TRAFFIC_SLOTS.map((slot) => new THREE.Color(...slot.livery));
   for (let i = 0; i < AMBIENT_JET_COUNT; i++) {
     ambientJetMesh.setColorAt(i, liveryColors[i % liveryColors.length]);
   }
@@ -2946,6 +3036,7 @@ export function createNationwideAirports(
   const jetLightCol = new Float32Array(totalAmbientLights * 3);
   const jetLightSize = new Float32Array(totalAmbientLights);
   const jetLightPhase = new Float32Array(totalAmbientLights);
+  const jetLightAlpha = new Float32Array(totalAmbientLights).fill(1);
   for (let i = 0; i < AMBIENT_JET_COUNT; i++) {
     const base = i * AMBIENT_LIGHTS_PER_JET;
     // Port red wingtip
@@ -2956,7 +3047,7 @@ export function createNationwideAirports(
     jetLightCol.set([0.12, 1.0, 0.34], (base + 1) * 3);
     jetLightSize[base + 1] = 3.8;
     jetLightPhase[base + 1] = 0.0;
-    // Tail/wingtip white double-flash strobe
+    // Tail white double-flash strobe
     jetLightCol.set([0.96, 0.98, 1.0], (base + 2) * 3);
     jetLightSize[base + 2] = 5.0;
     jetLightPhase[base + 2] = 1.6 + i * 0.45;
@@ -2964,13 +3055,19 @@ export function createNationwideAirports(
     jetLightCol.set([1.0, 0.14, 0.10], (base + 3) * 3);
     jetLightSize[base + 3] = 4.2;
     jetLightPhase[base + 3] = 0.7 + i * 0.23;
+    // Daylight-visible nose landing light (modulated live by approach/takeoff phase)
+    jetLightCol.set([1.0, 0.96, 0.86], (base + 4) * 3);
+    jetLightSize[base + 4] = 6.2;
+    jetLightPhase[base + 4] = 3.0;
   }
   const jetLightPosAttr = new THREE.BufferAttribute(jetLightPos, 3).setUsage(THREE.DynamicDrawUsage);
+  const jetLightAlphaAttr = new THREE.BufferAttribute(jetLightAlpha, 1).setUsage(THREE.DynamicDrawUsage);
   const jetLightGeo = new THREE.BufferGeometry();
   jetLightGeo.setAttribute('position', jetLightPosAttr);
   jetLightGeo.setAttribute('aColor', new THREE.BufferAttribute(jetLightCol, 3));
   jetLightGeo.setAttribute('aSize', new THREE.BufferAttribute(jetLightSize, 1));
   jetLightGeo.setAttribute('aPhase', new THREE.BufferAttribute(jetLightPhase, 1));
+  jetLightGeo.setAttribute('aAlpha', jetLightAlphaAttr);
   const ambientJetLightsMat = createAmbientJetLightsMaterial(env);
   const ambientJetLights = new THREE.Points(jetLightGeo, ambientJetLightsMat);
   ambientJetLights.name = 'nationwide-ambient-airliners-lights';
@@ -2979,16 +3076,117 @@ export function createNationwideAirports(
 
   const jetDummy = new THREE.Object3D();
   jetDummy.rotation.order = 'YXZ';
-  const jetLightLocal: readonly [number, number, number][] = [
-    [-21.8, 1.9, 6.0], // Port red wingtip
-    [21.8, 1.9, 6.0],  // Starboard green wingtip
-    [0, 10.6, 22.0],   // Tail white strobe
-    [0, 2.7, -1.0],    // Dorsal red beacon
+  const jetLightLocalFallback: readonly [number, number, number][] = [
+    [-21.8, 5.35, 6.0], // Port red wingtip (+3.45 m gear clearance)
+    [21.8, 5.35, 6.0],  // Starboard green wingtip
+    [0, 14.05, 22.0],   // Tail white strobe
+    [0, 6.15, -1.0],    // Dorsal red beacon
+    [0, 4.35, -22.2],   // Nose landing light
+  ];
+  const jetLightLocalGlb: readonly [number, number, number][] = [
+    [-28.8, 5.1, 1.5],  // Port red wingtip (A350 58 m span)
+    [28.8, 5.1, 1.5],   // Starboard green wingtip
+    [0, 15.2, 26.5],    // Tailfin white double-flash strobe
+    [0, 6.3, -2.0],     // Dorsal red anti-collision beacon
+    [0, 2.1, -26.8],    // Forward nose landing light
   ];
   const jetLightVec = new THREE.Vector3();
-  const sampleNow: [number, number, number] = [0, 0, 0];
-  const sampleAhead: [number, number, number] = [0, 0, 0];
-  const sampleBehind: [number, number, number] = [0, 0, 0];
+  const trafficPose = createNationwideTrafficPose();
+  let ambientGlbRetries = 0;
+
+  const ensureAmbientGlbLoaded = () => {
+    if (ambientGlbStarted || ambientGlbLoaded || disposed || ambientGlbRetries >= 2 || typeof window === 'undefined' || typeof fetch !== 'function') return;
+    ambientGlbStarted = true;
+    const ctrl = new AbortController();
+    ambientGlbAbort = ctrl;
+    void (async () => {
+      try {
+        const res = await fetch(AI_AIRLINER_GLB_URL, { signal: ctrl.signal });
+        if (!res.ok) {
+          ambientGlbRetries += 1;
+          ambientGlbStarted = false;
+          return;
+        }
+        const buf = await res.arrayBuffer();
+        if (disposed || ctrl.signal.aborted) return;
+        const [{ GLTFLoader }, { MeshoptDecoder }] = await Promise.all([
+          import('three/addons/loaders/GLTFLoader.js'),
+          import('three/addons/libs/meshopt_decoder.module.js'),
+        ]);
+        if (disposed || ctrl.signal.aborted) return;
+        const loader = new GLTFLoader();
+        loader.setMeshoptDecoder(MeshoptDecoder);
+        const gltf = await loader.parseAsync(buf, '');
+        if (disposed || ctrl.signal.aborted) {
+          gltf.scene.traverse((obj) => {
+            if (obj instanceof THREE.Mesh) {
+              obj.geometry.dispose();
+              const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+              for (const m of mats) {
+                const map = (m as THREE.MeshStandardMaterial).map;
+                if (map) {
+                  if (typeof ImageBitmap !== 'undefined' && map.image instanceof ImageBitmap) map.image.close();
+                  map.dispose();
+                }
+                m.dispose();
+              }
+            }
+          });
+          return;
+        }
+        const baked = bakeAiAirlinerGlbGeometry(gltf.scene);
+        // Cleanly release source GLB geometries & wrapper PBR materials (preserving transferred texture)
+        gltf.scene.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            obj.geometry.dispose();
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (const m of mats) {
+              const std = m as THREE.MeshStandardMaterial;
+              if (std.map && std.map !== baked?.map) {
+                if (typeof ImageBitmap !== 'undefined' && std.map.image instanceof ImageBitmap) std.map.image.close();
+                std.map.dispose();
+              }
+              if (std.map === baked?.map) std.map = null;
+              m.dispose();
+            }
+          }
+        });
+        if (!baked) return;
+        const { geometry: geo, map } = baked;
+        geo.setAttribute('aInstOpacity', jetOpacityAttr);
+        releaseGeometryOnUpload(geo);
+
+        if (map) {
+          map.needsUpdate = true;
+          map.onUpdate = () => {
+            if (typeof ImageBitmap !== 'undefined' && map.image instanceof ImageBitmap) {
+              const bmp = map.image;
+              map.image = { width: bmp.width, height: bmp.height };
+              bmp.close();
+              map.onUpdate = null;
+            }
+          };
+          ambientGlbTex = map;
+          ambientJetBodyMat.uniforms.uTex.value = map;
+          ambientJetBodyMat.uniforms.uUseTex.value = 1.0;
+        }
+        // Swap geometry on the existing single InstancedMesh (preserves exact 2 draw calls!)
+        const prevGeo = activeJetGeo;
+        prevGeo.deleteAttribute('aInstOpacity');
+        activeJetGeo = geo;
+        ambientJetMesh.geometry = geo;
+        prevGeo.dispose();
+        ambientGlbLoaded = true;
+      } catch {
+        if (!disposed && !ctrl.signal.aborted) {
+          ambientGlbRetries += 1;
+          ambientGlbStarted = false;
+        }
+      } finally {
+        if (ambientGlbAbort === ctrl) ambientGlbAbort = null;
+      }
+    })();
+  };
 
   const descriptors: NationwideAirportDescriptor[] = AIRPORTS_CATALOG.filter(
     (meta) => !isKansaiAirport(meta.id),
@@ -3039,6 +3237,8 @@ export function createNationwideAirports(
         terminal,
         rwy.id === meta.defaultApproachRunwayId,
       );
+      // Exclude short crossing GA runway (e.g. Sendai sdj-12, 1,200 m without parallel taxiway) from commercial jet traffic
+      if (rwy.id === 'sdj-12' || lenM < 1600) continue;
       trafficTracks.push({
         midX,
         midZ,
@@ -3387,81 +3587,59 @@ export function createNationwideAirports(
       return;
     }
     trafficGroup.visible = true;
+    ensureAmbientGlbLoaded();
     const tracks = activeDesc.trafficTracks;
-    const loopSec = 104;
-    const du = 0.0025;
+    const lightLocal = ambientGlbLoaded ? jetLightLocalGlb : jetLightLocalFallback;
 
     for (let i = 0; i < AMBIENT_JET_COUNT; i++) {
-      const tr = tracks[i % tracks.length];
-      const u = ((tSec / loopSec + i / AMBIENT_JET_COUNT) % 1 + 1) % 1;
-      const sideSign = i % 2 === 0 ? tr.patternSide : (tr.patternSide === 1 ? -1 : 1);
-      evalClosedCatmullRom(TRAFFIC_CIRCUIT_PTS, u, sideSign, sampleNow);
-      evalClosedCatmullRom(TRAFFIC_CIRCUIT_PTS, u + du, sideSign, sampleAhead);
-      evalClosedCatmullRom(TRAFFIC_CIRCUIT_PTS, u - du, sideSign, sampleBehind);
-
-      const deckY =
-        resolveAirportGroundY(activeDesc, tr.midX, tr.midZ, tr.minGround, groundAt, sampleGround) +
-        tr.deckOffset;
-      const alongFromMid = sampleNow[0] - tr.halfLenM;
-      let wx = tr.midX + (tr.uxM * alongFromMid + tr.rxM * sampleNow[1]) / tr.sx;
-      let wz = tr.midZ + (tr.uzM * alongFromMid + tr.rzM * sampleNow[1]) / tr.sy;
-      let wy = deckY + sampleNow[2];
-
-      // Tangent velocity in true metres along circuit
-      const dAlong = sampleAhead[0] - sampleBehind[0];
-      const dAcross = sampleAhead[1] - sampleBehind[1];
-      const dAlt = sampleAhead[2] - sampleBehind[2];
-      const vxM = tr.uxM * dAlong + tr.rxM * dAcross;
-      const vzM = tr.uzM * dAlong + tr.rzM * dAcross;
-      const horizLen = Math.hypot(vxM, vzM) || 1;
-
-      // Curvature estimate for smooth coordinated bank in turns
-      const cAlong = sampleAhead[0] - 2 * sampleNow[0] + sampleBehind[0];
-      const cAcross = sampleAhead[1] - 2 * sampleNow[1] + sampleBehind[1];
-      const crossTurn = (dAlong * cAcross - dAcross * cAlong) / (horizLen * horizLen + 1e-3);
-      let bankRad = Math.max(-0.46, Math.min(0.46, crossTurn * 8.5));
-      let pitchRad = Math.max(-0.18, Math.min(0.24, Math.atan2(dAlt, horizLen)));
-
-      // Smooth automatic player-avoidance go-around whenever player is close
-      if (playerPos) {
-        const pdxM = (wx - playerPos.x) * origin.sx;
-        const pdzM = (wz - playerPos.z) * origin.sy;
-        const pHoriz = Math.hypot(pdxM, pdzM);
-        const pVert = Math.abs(wy - playerPos.y);
-        if (pHoriz < 750 && pVert < 240) {
-          const avoid = (1 - pHoriz / 750) * (1 - pVert / 240);
-          const smoothAvoid = avoid * avoid * (3 - 2 * avoid);
-          wy += smoothAvoid * 185;
-          const pushX = pHoriz > 1 ? pdxM / pHoriz : tr.rxM;
-          const pushZ = pHoriz > 1 ? pdzM / pHoriz : tr.rzM;
-          wx += (pushX * smoothAvoid * 240) / tr.sx;
-          wz += (pushZ * smoothAvoid * 240) / tr.sy;
-          pitchRad = Math.max(pitchRad, smoothAvoid * 0.16);
+      const slot = NATIONWIDE_TRAFFIC_SLOTS[i];
+      const rwyIdx = resolveSlotRunwayIndex(i, tracks.length);
+      if (rwyIdx < 0) {
+        jetOpacities[i] = 0;
+        for (let k = 0; k < AMBIENT_LIGHTS_PER_JET; k++) {
+          jetLightAlpha[i * AMBIENT_LIGHTS_PER_JET + k] = 0;
         }
+        continue;
       }
+      const tr = tracks[rwyIdx];
+      evalNationwideTrafficPose(
+        tr,
+        slot,
+        tSec,
+        (sxPt, szPt) =>
+          resolveAirportGroundY(activeDesc, sxPt, szPt, tr.minGround, groundAt, sampleGround) + tr.deckOffset,
+        origin.sx,
+        origin.sy,
+        playerPos,
+        trafficPose,
+      );
 
-      const rx = (wx - origin.ox) * origin.sx;
-      const rz = (wz - origin.oz) * origin.sy;
-      const yawRad = Math.atan2(vxM, -vzM);
-
-      jetDummy.position.set(rx, wy, rz);
-      jetDummy.rotation.set(pitchRad, -yawRad, -bankRad);
-      jetDummy.scale.setScalar(1);
+      const rx = (trafficPose.wx - origin.ox) * origin.sx;
+      const rz = (trafficPose.wz - origin.oz) * origin.sy;
+      jetDummy.position.set(rx, trafficPose.wy, rz);
+      jetDummy.rotation.set(trafficPose.pitchRad, -trafficPose.yawRad, -trafficPose.bankRad);
+      jetDummy.scale.setScalar(trafficPose.scale);
       jetDummy.updateMatrix();
       ambientJetMesh.setMatrixAt(i, jetDummy.matrix);
+      jetOpacities[i] = trafficPose.opacity;
 
       for (let k = 0; k < AMBIENT_LIGHTS_PER_JET; k++) {
-        const lc = jetLightLocal[k];
+        const lc = lightLocal[k];
         jetLightVec.set(lc[0], lc[1], lc[2]).applyMatrix4(jetDummy.matrix);
-        const idx = (i * AMBIENT_LIGHTS_PER_JET + k) * 3;
-        jetLightPos[idx] = jetLightVec.x;
-        jetLightPos[idx + 1] = jetLightVec.y;
-        jetLightPos[idx + 2] = jetLightVec.z;
+        const lightIdx = i * AMBIENT_LIGHTS_PER_JET + k;
+        const posIdx = lightIdx * 3;
+        jetLightPos[posIdx] = jetLightVec.x;
+        jetLightPos[posIdx + 1] = jetLightVec.y;
+        jetLightPos[posIdx + 2] = jetLightVec.z;
+        jetLightAlpha[lightIdx] =
+          k === 4 ? trafficPose.opacity * trafficPose.landingLights : trafficPose.opacity;
       }
     }
 
     ambientJetMesh.instanceMatrix.needsUpdate = true;
+    jetOpacityAttr.needsUpdate = true;
     jetLightPosAttr.needsUpdate = true;
+    jetLightAlphaAttr.needsUpdate = true;
   };
 
   async function prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera, targetScene?: THREE.Scene): Promise<void> {
@@ -3523,11 +3701,15 @@ export function createNationwideAirports(
 
     // 5. Ambient airliner instanced body + lights materials
     const jGeo = sGeo.clone();
+    jGeo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
     jGeo.setAttribute('aLivery', new THREE.Float32BufferAttribute([0, 0, 0], 1));
+    jGeo.setAttribute('aInstOpacity', new THREE.InstancedBufferAttribute(new Float32Array([1]), 1));
     const jInst = new THREE.InstancedMesh(jGeo, ambientJetBodyMat, 1);
     jInst.setColorAt(0, liveryColors[0]);
     scratch.add(jInst);
-    scratch.add(new THREE.Points(lGeo, ambientJetLightsMat));
+    const lGeoJet = lGeo.clone();
+    lGeoJet.setAttribute('aAlpha', new THREE.Float32BufferAttribute([1], 1));
+    scratch.add(new THREE.Points(lGeoJet, ambientJetLightsMat));
 
     for (const proxy of scratch.children) proxy.frustumCulled = false;
     return scratch;
@@ -3687,9 +3869,19 @@ export function createNationwideAirports(
         }
       }
       trafficGroup.visible = false;
-      ambientJetGeo.dispose();
+      ambientGlbAbort?.abort();
+      ambientGlbAbort = null;
+      activeJetGeo.dispose();
       ambientJetMesh.dispose();
       jetLightGeo.dispose();
+      ambientPlaceholderTex.dispose();
+      if (ambientGlbTex) {
+        if (typeof ImageBitmap !== 'undefined' && ambientGlbTex.image instanceof ImageBitmap) {
+          ambientGlbTex.image.close();
+        }
+        ambientGlbTex.dispose();
+        ambientGlbTex = null;
+      }
       ambientJetBodyMat.dispose();
       ambientJetLightsMat.dispose();
       sharedMats.solid.dispose();
