@@ -71,8 +71,35 @@ export function findAirlinerCameraSpec(mode: string | undefined): AirlinerCamera
   return AIRLINER_CAMERA_SPECS[0];
 }
 
-export function getAirlinerCameraHint(mode: string | undefined, en: boolean): string {
+const TOUCH_AIRLINER_HINTS: Record<AirlinerCameraMode, { ja: string; en: string }> = {
+  chase: {
+    ja: '上半分ドラッグで視点移動 · 下半分で操縦 · ピンチでズーム（上ダブルタップで正面）',
+    en: 'Drag top to orbit · Drag bottom to steer · Pinch to zoom (double-tap top to reset)',
+  },
+  cockpit: {
+    ja: 'B787-8 コクピット · 上半分ドラッグで見回し · ピンチでズーム',
+    en: 'B787-8 Cockpit · Drag top to look around · Pinch to zoom',
+  },
+  wing: {
+    ja: 'Row 12K 機窓ビュー · 上半分ドラッグで見回し · ピンチでズーム',
+    en: 'Seat 12K wing view · Drag top to look around · Pinch to zoom',
+  },
+  flyby: {
+    ja: 'フライバイ通過視点 · ピンチで望遠ズーム · 撮影ボタンで写真保存',
+    en: 'Flyby pass view · Pinch to zoom · Tap camera to capture',
+  },
+  spotter: {
+    ja: 'スポッター視点 · ピンチで望遠ズーム · 撮影ボタンから 135–200mm で撮れます',
+    en: 'Spotter view · Pinch to zoom · Open camera for 135–200mm telephoto',
+  },
+};
+
+export function getAirlinerCameraHint(mode: string | undefined, en: boolean, touch = false): string {
   const spec = findAirlinerCameraSpec(mode);
+  if (touch) {
+    const t = TOUCH_AIRLINER_HINTS[spec.id];
+    return en ? t.en : t.ja;
+  }
   return en ? spec.hintEn : spec.hintJa;
 }
 
