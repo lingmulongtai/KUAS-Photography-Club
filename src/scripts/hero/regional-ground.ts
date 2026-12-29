@@ -254,8 +254,18 @@ const fragmentShader = `
   vec3 fadeHorizon(vec3 color,vec3 world){
     vec3 delta=world-cameraPosition;
     float radialDist=length(delta);
+    vec3 vDir=delta/max(radialDist,1e-4);
+    float directSun=clamp(dot(uSunLight,vec3(.333))*1.4,0.,1.);
+    float midAerial=smoothstep(6500.,26000.,radialDist)*(1.-uCity)*directSun;
+    if(midAerial>.005){
+      float sunDot=max(dot(vDir,uSunDir),0.);
+      float s2=sunDot*sunDot;
+      float sunMie=s2*s2*s2*smoothstep(-.04,.28,uSunDir.y);
+      vec3 mieCol=uHorizon+uSunLight*.34;
+      color=mix(color,mieCol,clamp(midAerial*sunMie*.18,0.,.18));
+    }
     float fade=smoothstep(uGroundFar*.84,uGroundFar,radialDist);
-    return fade>0.?mix(color,skyBackground(delta/max(radialDist,1e-4)),fade):color;
+    return fade>0.?mix(color,skyBackground(vDir),fade):color;
   }
   vec2 seaWaveGrad(vec2 p,vec2 drift,float med,float broad){
     const mat2 R1=mat2(.80,-.60,.60,.80);
@@ -479,6 +489,13 @@ const fragmentShader = `
     }
     float snowCover=0.;
     float snowSheenCover=0.;
+    // Wave O: zero-tap curvature ridge-crest (+lift) vs valley-gully (-shade) relief on Kansai mountain vistas
+    // Note: discreteLaplacianCurvature is NEGATIVE on convex ridges and POSITIVE in concave valleys -> negate!
+    float ridgeReliefMask=(onKobeIsland||onKix1||onKix2)?0.:smoothstep(1600.,6000.,distCam)*(1.-smoothstep(.88,.98,n.y));
+    if(ridgeReliefMask>.01){
+      float curvClamp=clamp(-vCurvature*2.4,-1.,1.);
+      albedo*=1.+curvClamp*.095*ridgeReliefMask;
+    }
     if(uSnow>.001){
       vec3 geoPos=vec3(vGeo.x,vWorld.y,vGeo.y);
       snowCover=snowCoverAt(n,geoPos,vCurvature);
