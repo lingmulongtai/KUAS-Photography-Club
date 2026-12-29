@@ -208,7 +208,7 @@ test('eagle and airliner models are strictly lazy-loaded, precompiled via prepar
   assert.doesNotMatch(sceneSrc, /import\s+\{[^}]*\}\s+from\s+['"]\.\/airliner-flight['"]/);
   assert.match(sceneSrc, /import\(['"]\.\/bird-model['"]\)/);
   assert.match(sceneSrc, /import\(['"]\.\/airliner-model['"]\)/);
-  assert.match(sceneSrc, /await prepareWithPriority\(rig\.group,\s*'high'\);\s*if \(airlinerRig === rig && !rig\.group\.parent\) scene\.add\(rig\.group\)/);
+  assert.match(sceneSrc, /await prepareWithPriority\(rig\.group,\s*'high'\);[\s\S]{0,400}?if \(airlinerRig === rig && !rig\.group\.parent\) scene\.add\(rig\.group\)/);
   assert.match(sceneSrc, /regional\.preloadArea\(/);
   assert.match(sceneSrc, /city\.preloadArea\(/);
   assert.match(sceneSrc, /if \(!airlinerLoadingItami\)/);

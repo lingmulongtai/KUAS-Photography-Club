@@ -5194,25 +5194,46 @@ export function createHero(
         airlinerReplayRecorder ??= replayModule.createAirlinerReplayRecorder();
         const rig = modelModule.buildPlayerAirlinerRig(env);
         airlinerRig = rig;
+        await rig.loadPhotorealGlb?.();
+        if (pageHidden || airlinerRig !== rig) {
+          rig.dispose();
+          throw new Error('airliner load cancelled');
+        }
         const groundShadow = modelModule.createAirlinerGroundShadow(env);
         airlinerGroundShadow = groundShadow;
         const hiddenChildren: THREE.Object3D[] = [];
-        rig.group.traverse((obj) => {
-          if (obj !== rig.group && !obj.visible) {
-            hiddenChildren.push(obj);
-            obj.visible = true;
-          }
-        });
         const prevRootVisible = rig.group.visible;
-        rig.group.visible = true;
-        groundShadow.mesh.visible = true;
-        await prepareWithPriority(rig.group, 'high');
+        try {
+          rig.group.traverse((obj) => {
+            if (obj !== rig.group && !obj.visible) {
+              hiddenChildren.push(obj);
+              obj.visible = true;
+            }
+          });
+          rig.group.visible = true;
+          await prepareWithPriority(rig.group, 'high');
+        } finally {
+          for (const obj of hiddenChildren) obj.visible = false;
+          rig.group.visible = prevRootVisible;
+        }
+        if (pageHidden || airlinerRig !== rig) {
+          groundShadow.dispose();
+          if (airlinerGroundShadow === groundShadow) airlinerGroundShadow = null;
+          throw new Error('airliner load cancelled');
+        }
         if (airlinerRig === rig && !rig.group.parent) scene.add(rig.group);
-        await prepareWithPriority(groundShadow.mesh, 'high');
+        try {
+          groundShadow.mesh.visible = true;
+          await prepareWithPriority(groundShadow.mesh, 'high');
+        } finally {
+          groundShadow.mesh.visible = false;
+        }
+        if (pageHidden || airlinerRig !== rig) {
+          groundShadow.dispose();
+          if (airlinerGroundShadow === groundShadow) airlinerGroundShadow = null;
+          throw new Error('airliner load cancelled');
+        }
         if (airlinerGroundShadow === groundShadow && !groundShadow.mesh.parent) scene.add(groundShadow.mesh);
-        for (const obj of hiddenChildren) obj.visible = false;
-        rig.group.visible = prevRootVisible;
-        groundShadow.mesh.visible = false;
         airlinerRigReady = true;
         return { mod: flightModule, rig };
       })
