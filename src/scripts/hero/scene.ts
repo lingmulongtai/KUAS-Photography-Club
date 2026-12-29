@@ -227,6 +227,7 @@ import {alpineSnowlineM,audioSeasonProfile,climateOf,seasonWeights,type Season} 
 import { planNationwideFlyTo, sampleSafeElevation, type GroundElevationSample } from './navigation-plan';
 import { bytesToMB, estimateObjectGpuBytes, readJsHeapUsedMB, type HeroTelemetryHook, type SubsystemMemorySnapshot } from './gpu-budget';
 import {buildSnow} from './season-effects';
+import {buildSeasonalDrift, computeSeasonalDriftState, type SeasonalDriftInput} from './seasonal-drift';
 import {philosopherCherries} from './philosopher-cherries';
 import {kamoCherries} from './cherry-groves';
 import {replacesInari,inariClearing} from './fushimi-inari';
@@ -735,6 +736,20 @@ export function createHero(
   let pixelRatio = 1;
   const pointLayers: { uScale: { value: number }; uDpr: { value: number } }[] = [];
   const snow=buildSnow(env,opts.quality);scene.add(snow.points);
+  const seasonalDrift = buildSeasonalDrift(env, adaptiveQuality.tier);
+  scene.add(seasonalDrift.mesh);
+  let seasonalDriftWarmed = false;
+  const seasonalDriftInput: SeasonalDriftInput = {
+    spring: 0,
+    autumn: 0,
+    snow: 0,
+    rainIntensity: 0,
+    stormIntensity: 0,
+    camAgl: 120,
+    tier: adaptiveQuality.tier,
+    reducedMotion: Boolean(opts.reducedMotion),
+    suppressed: false,
+  };
   // Defer building precipitation InstancedMeshes and compiling their shaders until rain/snow is actually requested.
   const precipitationHost = new THREE.Group();
   precipitationHost.name = 'precipitation-host';
@@ -760,7 +775,7 @@ export function createHero(
   let latestRegionalAerialBroad: { photo: THREE.Texture; box: Box } | null = null;
   let resizeCoreRoads: (() => void) | null = null;
   let resizeRegionRoads: (() => void) | null = null;
-  const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points, precipitationHost], 2);
+  const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points, seasonalDrift.mesh, precipitationHost], 2);
   waterReflection.setRenderScene((cam) => (
     renderOrigin.inKansai
       ? staticCuller.withFrustumCulling(cam, () => renderer.render(scene, cam))
@@ -1704,6 +1719,17 @@ export function createHero(
     // Gate Frame-1 snow warmup strictly on whether snowfall particles are actually visible (not clear December skies).
     const isOpeningSnowVisible = openingSeason === 'winter'
       || (openingWeights.snow >= 0.35 && clouds.weather.cover >= 0.58);
+    const isOpeningDriftVisible = computeSeasonalDriftState({
+      spring: openingWeights.spring,
+      autumn: openingWeights.autumn,
+      snow: isOpeningSnowVisible ? 1 : openingWeights.snow,
+      rainIntensity: 0,
+      stormIntensity: 0,
+      camAgl: 120,
+      tier: adaptiveQuality.tier,
+      reducedMotion: Boolean(opts.reducedMotion),
+    }).active;
+    seasonalDriftWarmed = isOpeningDriftVisible;
     celestial.group.visible = isOpeningDark;
     snow.points.visible = isOpeningSnowVisible;
     // Smooth continuous shader warmup progress across Frame-1 passes and scene objects (weight 9 of 100).
@@ -1729,6 +1755,7 @@ export function createHero(
     const openingSkyObjects: THREE.Object3D[] = [sky.mesh, clouds.mesh, cloudBlur.compositeMesh];
     if (isOpeningDark) openingSkyObjects.push(celestial.group);
     if (isOpeningSnowVisible) openingSkyObjects.push(snow.points);
+    if (isOpeningDriftVisible) openingSkyObjects.push(seasonalDrift.mesh);
     const openingPassMeshes: THREE.Object3D[] = [clouds.columnMesh, clouds.columnMaxMesh];
     if (!isOpeningDark && getEffectBudget().sunRays) openingPassMeshes.push(sunRays.rayMesh);
     if (getEffectBudget().starburst) {
@@ -1762,7 +1789,9 @@ export function createHero(
       const deferredSky: THREE.Object3D[] = [meteors.group];
       if (!isOpeningDark) deferredSky.push(celestial.group);
       if (!isOpeningSnowVisible) deferredSky.push(snow.points);
+      if (!isOpeningDriftVisible) deferredSky.push(seasonalDrift.mesh);
       await Promise.all(deferredSky.map((o) => prepareWithPriority(o, 'idle')));
+      seasonalDriftWarmed = true;
       const deferredPasses: THREE.Object3D[] = [];
       if (isOpeningDark || !getEffectBudget().sunRays) deferredPasses.push(sunRays.rayMesh);
       if (!getEffectBudget().starburst) {
@@ -6497,6 +6526,7 @@ export function createHero(
       precipitation = null;
       precipitationReady = false;
     }
+    seasonalDrift.dispose();
     if (typeof window !== 'undefined') {
       const win = window as unknown as { __HERO_TELEMETRY__?: HeroTelemetryHook };
       if (win.__HERO_TELEMETRY__) {
@@ -11333,6 +11363,24 @@ export function createHero(
       const camGroundYNow = groundAt?.(camWorldPos.x, camWorldPos.z) ?? 40;
       syncValleyMistUniforms(camGroundYNow, dt, originRebased);
       snow.setGroundY(camGroundYNow);
+      seasonalDriftInput.spring = env.uSpring.value;
+      seasonalDriftInput.autumn = env.uAutumn.value;
+      seasonalDriftInput.snow = Math.max(env.uSnow.value, currentAtmo.snowIntensity, snow.points.visible ? 1 : 0);
+      seasonalDriftInput.rainIntensity = currentAtmo.rainIntensity;
+      seasonalDriftInput.stormIntensity = currentAtmo.stormIntensity;
+      seasonalDriftInput.camAgl = Math.max(0, camera.position.y - camGroundYNow);
+      seasonalDriftInput.tier = adaptiveQuality.tier;
+      seasonalDriftInput.reducedMotion = Boolean(opts.reducedMotion);
+      seasonalDriftInput.suppressed =
+        !seasonalDriftWarmed ||
+        (birdFlying && flightVehicle === 'airliner' && airlinerState?.cameraMode === 'cockpit');
+      seasonalDrift.update(
+        seasonalDriftInput,
+        camGroundYNow,
+        camera.near,
+        renderOrigin.ox * renderOrigin.sx,
+        renderOrigin.oz * renderOrigin.sy,
+      );
       if (renderOrigin.inKansai) {
         env.uSnowLatScale.value = 1.0;
         env.uSnowAltFloor.value = 90.0;
