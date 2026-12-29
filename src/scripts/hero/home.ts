@@ -40,7 +40,23 @@ import type { LiveKyotoWeather } from '../../lib/jma-weather';
 import type { RideSeat, RideSnapshot } from './ride-mode';
 import type { SpaceMouseCap, SpaceMouseStatus } from './spacemouse-input';
 import type { SpaceMouseSettings } from './spacemouse-camera';
-import { toLocal } from './geo';
+import {
+  DEFAULT_GAMEPAD_SETTINGS,
+  type GamepadAxes,
+  type GamepadSettings,
+  type GamepadStatus,
+} from './gamepad-input';
+import type { StratosphericStatus } from './stratospheric-travel';
+import {
+  PHOTO_QUESTS,
+  evaluatePhotoQuests,
+  loadPhotoQuestProgress,
+  resetPhotoQuestProgress,
+  savePhotoQuestProgress,
+  type PhotoQuestDef,
+  type PhotoQuestProgress,
+} from './photo-quests';
+import { fromLocal, toLocal } from './geo';
 import type { MinimapData } from './place-name';
 import {
   createArrivalTracker,
@@ -719,6 +735,50 @@ export async function startHome(driver?: SceneDriver) {
         ])
       : [],
   );
+  const ctrlTabsEl = smPanel?.querySelector<HTMLElement>('[data-ctrl-tabs]');
+  const ctrlTabs = smPanel ? Array.from(smPanel.querySelectorAll<HTMLButtonElement>('[data-ctrl-tab]')) : [];
+  const ctrlPanes = smPanel ? Array.from(smPanel.querySelectorAll<HTMLElement>('[data-ctrl-pane]')) : [];
+  const gpDeviceEl = smPanel?.querySelector<HTMLElement>('[data-gp-device]');
+  const gpSensLabel = smPanel?.querySelector<HTMLElement>('[data-gp-sens-label]');
+  const gpSensInput = smPanel?.querySelector<HTMLInputElement>('[data-gp-sens]');
+  const gpSensVal = smPanel?.querySelector<HTMLElement>('[data-gp-sens-val]');
+  const gpDeadzoneLabel = smPanel?.querySelector<HTMLElement>('[data-gp-deadzone-label]');
+  const gpDeadzoneInput = smPanel?.querySelector<HTMLInputElement>('[data-gp-deadzone]');
+  const gpDeadzoneVal = smPanel?.querySelector<HTMLElement>('[data-gp-deadzone-val]');
+  const gpInvertYInput = smPanel?.querySelector<HTMLInputElement>('[data-gp-invert-y]');
+  const gpInvertYLabel = smPanel?.querySelector<HTMLElement>('[data-gp-invert-y-label]');
+  const gpResetBtn = smPanel?.querySelector<HTMLButtonElement>('[data-gp-reset]');
+  const gpGuideEl = smPanel?.querySelector<HTMLElement>('[data-gp-guide]');
+  const gpBars = new Map<keyof GamepadAxes, HTMLElement>(
+    smPanel
+      ? Array.from(smPanel.querySelectorAll<HTMLElement>('[data-gp-bar]')).map((el) => [
+          el.dataset.gpBar as keyof GamepadAxes,
+          el,
+        ])
+      : [],
+  );
+  let activeCtrlTab: 'gamepad' | 'spacemouse' = 'gamepad';
+  let latestSmStatus: SpaceMouseStatus | null = null;
+  let latestGpStatus: GamepadStatus | null = null;
+
+  const stratHud = hero.querySelector<HTMLElement>('[data-strat-hud]');
+  const stratBadgeEl = stratHud?.querySelector<HTMLElement>('[data-strat-badge]');
+  const stratMetaEl = stratHud?.querySelector<HTMLElement>('[data-strat-meta]');
+  const stratSkipBtn = stratHud?.querySelector<HTMLButtonElement>('[data-strat-skip]');
+  const stratProgressEl = stratHud?.querySelector<HTMLElement>('[data-strat-progress]');
+  let stratActive = false;
+
+  const questsToggle = hero.querySelector<HTMLButtonElement>('[data-quests-toggle]');
+  const questsToggleLabel = questsToggle?.querySelector<HTMLElement>('[data-quests-toggle-label]');
+  const questsCountEl = questsToggle?.querySelector<HTMLElement>('[data-quests-count]');
+  const questsDrawer = hero.querySelector<HTMLElement>('[data-quests-drawer]');
+  const questsTitleEl = questsDrawer?.querySelector<HTMLElement>('[data-quests-title]');
+  const questsCloseBtn = questsDrawer?.querySelector<HTMLButtonElement>('[data-quests-close]');
+  const questsBarFill = questsDrawer?.querySelector<HTMLElement>('[data-quests-bar-fill]');
+  const questsListEl = questsDrawer?.querySelector<HTMLElement>('[data-quests-list]');
+  const questsSummaryEl = questsDrawer?.querySelector<HTMLElement>('[data-quests-summary]');
+  const questsResetBtn = questsDrawer?.querySelector<HTMLButtonElement>('[data-quests-reset]');
+  let questProgress: PhotoQuestProgress = loadPhotoQuestProgress();
 
   const SM_STORAGE_KEY = 'kuas-spacemouse-v1';
   let smDriverOptIn = false;
@@ -806,30 +866,166 @@ export async function startHome(driver?: SceneDriver) {
     smDiagEl.hidden = false;
   };
 
+  const syncControllerHeaderBadge = () => {
+    const smConn = Boolean(latestSmStatus?.connected);
+    const gpConn = Boolean(latestGpStatus?.connected);
+    const anyConn = smConn || gpConn;
+    const anyMoving = Boolean(latestSmStatus?.active || latestGpStatus?.active);
+    if (smToggle) {
+      smToggle.classList.toggle('is-connected', anyConn);
+      smToggle.classList.toggle('is-moving', anyMoving);
+    }
+    if (!smStatusBadge) return;
+    if (activeCtrlTab === 'gamepad') {
+      if (gpConn) {
+        smStatusBadge.textContent = en ? 'Connected (Gamepad)' : '接続中 (PAD)';
+        smStatusBadge.dataset.state = 'connected';
+      } else {
+        smStatusBadge.textContent = en ? 'Disconnected' : '未接続';
+        smStatusBadge.dataset.state = 'idle';
+      }
+      return;
+    }
+    if (latestSmStatus?.connected) {
+      smStatusBadge.textContent =
+        latestSmStatus.transport === '3dxware'
+          ? (en ? 'Connected (3DxWare)' : '接続中 (3DxWare)')
+          : latestSmStatus.transport === 'webhid'
+            ? (en ? 'Connected (WebHID)' : '接続中 (WebHID)')
+            : (en ? 'Connected (Gamepad)' : '接続中 (Gamepad)');
+      smStatusBadge.dataset.state = 'connected';
+    } else {
+      smStatusBadge.textContent = en ? 'Disconnected' : '未接続';
+      smStatusBadge.dataset.state = 'idle';
+    }
+  };
+
+  const setCtrlTab = (tab: 'gamepad' | 'spacemouse', focusTab = false) => {
+    activeCtrlTab = tab;
+    ctrlTabs.forEach((btn) => {
+      const selected = btn.dataset.ctrlTab === tab;
+      btn.setAttribute('aria-selected', String(selected));
+      btn.tabIndex = selected ? 0 : -1;
+      if (selected && focusTab) btn.focus({ preventScroll: true });
+    });
+    ctrlPanes.forEach((pane) => {
+      pane.hidden = pane.dataset.ctrlPane !== tab;
+    });
+    syncControllerHeaderBadge();
+  };
+
+  const syncGamepadUI = (status: GamepadStatus, settings: GamepadSettings) => {
+    const wasConnected = Boolean(latestGpStatus?.connected);
+    latestGpStatus = status;
+    if (status.connected && !wasConnected) {
+      setCtrlTab('gamepad');
+    }
+    if (gpDeviceEl) {
+      gpDeviceEl.textContent = status.connected && status.deviceName
+        ? status.deviceName
+        : (en
+            ? 'Connect an Xbox, PlayStation, or Switch Pro controller and press any button.'
+            : 'Xbox / PlayStation / Switch Proコントローラーを接続し、いずれかのボタンを押してください。');
+    }
+    if (gpSensInput) gpSensInput.value = settings.sensitivity.toFixed(2);
+    if (gpSensVal) gpSensVal.textContent = `${settings.sensitivity.toFixed(2)}×`;
+    if (gpDeadzoneInput) gpDeadzoneInput.value = settings.deadzone.toFixed(2);
+    if (gpDeadzoneVal) gpDeadzoneVal.textContent = `${Math.round(settings.deadzone * 100)}%`;
+    if (gpInvertYInput) gpInvertYInput.checked = settings.invertY;
+    syncControllerHeaderBadge();
+  };
+
+  let lastStratBadge = '';
+  let lastStratMeta = '';
+  let lastStratPct = -1;
+  const renderStratosphericHud = (status: StratosphericStatus | null) => {
+    if (!stratHud) return;
+    if (!status || !status.active) {
+      stratActive = false;
+      stratHud.hidden = true;
+      lastStratBadge = '';
+      lastStratMeta = '';
+      lastStratPct = -1;
+      if (areaLoadingActive) areaStatus.hidden = false;
+      return;
+    }
+    stratActive = true;
+    if (stratHud.hidden) stratHud.hidden = false;
+    if (!areaStatus.hidden) areaStatus.hidden = true;
+    const label = en ? status.labelEn : status.labelJa;
+    const altKm = (status.altitudeM / 1000).toFixed(1);
+    const remKm = Math.max(0, Math.round(status.remainingKm));
+    const badge =
+      status.phase === 'climb'
+        ? (en ? 'CLIMB' : '成層圏へ上昇')
+        : status.phase === 'descent'
+          ? (en ? 'DESCENT' : '降下進入')
+          : (en ? 'STRATOSPHERE' : '成層圏巡航');
+    if (stratBadgeEl && badge !== lastStratBadge) {
+      lastStratBadge = badge;
+      stratBadgeEl.textContent = badge;
+    }
+    const meta = en
+      ? `${label} · ALT ${altKm} km · ${remKm} km left`
+      : `${label}へ · 高度 ${altKm} km · 残り ${remKm} km`;
+    if (stratMetaEl && meta !== lastStratMeta) {
+      lastStratMeta = meta;
+      stratMetaEl.textContent = meta;
+    }
+    const pct = Math.round(Math.max(0, Math.min(1, status.progress)) * 100);
+    if (stratProgressEl && pct !== lastStratPct) {
+      lastStratPct = pct;
+      stratProgressEl.style.width = `${pct}%`;
+    }
+  };
+
   const renderSpaceMouseMeter = () => {
     smMeterRaf = 0;
     if (!smPanel || smPanel.hidden || !demo) return;
-    const status = demo.spaceMouse.getStatus();
-    const cap = status.cap;
-    smBars.forEach((bar, axis) => {
-      const v = Math.max(-1, Math.min(1, cap[axis] ?? 0));
-      const mag = Math.abs(v) * 50;
-      bar.style.left = v >= 0 ? '50%' : `${50 - mag}%`;
-      bar.style.width = `${mag}%`;
-    });
-    applyDiagEl(status);
+    if (activeCtrlTab === 'gamepad') {
+      const gpStatus = demo.gamepad.getStatus();
+      latestGpStatus = gpStatus;
+      gpBars.forEach((bar, axis) => {
+        const v = Math.max(-1, Math.min(1, gpStatus.axes[axis] ?? 0));
+        if (axis === 'lt' || axis === 'rt') {
+          bar.style.left = '0%';
+          bar.style.width = `${Math.max(0, v) * 100}%`;
+        } else {
+          const mag = Math.abs(v) * 50;
+          bar.style.left = v >= 0 ? '50%' : `${50 - mag}%`;
+          bar.style.width = `${mag}%`;
+        }
+      });
+      syncControllerHeaderBadge();
+    } else {
+      const status = demo.spaceMouse.getStatus();
+      latestSmStatus = status;
+      const cap = status.cap;
+      smBars.forEach((bar, axis) => {
+        const v = Math.max(-1, Math.min(1, cap[axis] ?? 0));
+        const mag = Math.abs(v) * 50;
+        bar.style.left = v >= 0 ? '50%' : `${50 - mag}%`;
+        bar.style.width = `${mag}%`;
+      });
+      applyDiagEl(status);
+      syncControllerHeaderBadge();
+    }
     smMeterRaf = requestAnimationFrame(renderSpaceMouseMeter);
   };
 
   const setSpaceMousePanelOpen = (open: boolean) => {
     if (!smPanel || !smToggle) return;
-    if (open && !hero.classList.contains('is-exploring')) open = false;
+    const canShow = hero.classList.contains('is-exploring') || hero.classList.contains('is-flying');
+    if (open && !canShow) open = false;
     smPanel.hidden = !open;
     smToggle.setAttribute('aria-expanded', String(open));
     if (open) {
       if (exploreGuideOpen) {
         exploreGuideOpen = false;
         updateExploreGuide();
+      }
+      if (demo) {
+        syncGamepadUI(demo.gamepad.getStatus(), demo.gamepad.getSettings());
       }
       if (!smMeterRaf) smMeterRaf = requestAnimationFrame(renderSpaceMouseMeter);
     } else if (smMeterRaf) {
@@ -840,16 +1036,39 @@ export async function startHome(driver?: SceneDriver) {
   };
 
   const syncSpaceMouseVisibility = () => {
-    const exploring = hero.classList.contains('is-exploring');
-    const supported = Boolean(demo?.spaceMouse.getStatus().supported);
-    if (smToggle) smToggle.hidden = !(exploring && supported && sceneReady && !hero.classList.contains('no-3d'));
-    if (!exploring) setSpaceMousePanelOpen(false);
+    const canShow = hero.classList.contains('is-exploring') || hero.classList.contains('is-flying');
+    const smSupported = Boolean(demo?.spaceMouse.getStatus().supported);
+    const gpSupported = Boolean(demo?.gamepad.getStatus().supported);
+    if (smToggle) smToggle.hidden = !(canShow && (smSupported || gpSupported) && sceneReady && !hero.classList.contains('no-3d'));
+    if (!canShow) setSpaceMousePanelOpen(false);
   };
 
   const syncSpaceMouseLabels = () => {
-    if (smToggleLabel) smToggleLabel.textContent = en ? '3D Mouse' : '3Dマウス';
-    if (smPanel) smPanel.setAttribute('aria-label', en ? '3Dconnexion SpaceMouse controls' : '3Dマウス操作設定');
-    if (smTitleEl) smTitleEl.textContent = en ? 'SpaceMouse' : '3Dマウス';
+    if (smToggleLabel) smToggleLabel.textContent = en ? 'Controllers' : 'コントローラー';
+    if (smPanel) smPanel.setAttribute('aria-label', en ? 'Controller and 3D Mouse settings' : 'コントローラー・3Dマウス設定');
+    if (smTitleEl) smTitleEl.textContent = en ? 'Controllers' : 'コントローラー';
+    if (ctrlTabsEl) ctrlTabsEl.setAttribute('aria-label', en ? 'Input device settings' : '入力デバイス切替');
+    ctrlTabs.forEach((btn) => {
+      btn.textContent = btn.dataset.ctrlTab === 'gamepad'
+        ? (en ? 'Gamepad' : 'コントローラー')
+        : (en ? '3D Mouse' : '3Dマウス');
+    });
+    if (gpSensLabel) gpSensLabel.textContent = en ? 'Sensitivity' : 'スティック感度';
+    if (gpDeadzoneLabel) gpDeadzoneLabel.textContent = en ? 'Deadzone' : 'デッドゾーン';
+    if (gpInvertYLabel) gpInvertYLabel.textContent = en ? 'Invert Y axis' : '上下反転 (Y軸)';
+    if (gpResetBtn) gpResetBtn.textContent = en ? 'Defaults' : '初期値に戻す';
+    if (gpGuideEl) {
+      gpGuideEl.textContent = en
+        ? 'L-stick: move/steer · R-stick: look/orbit · LT/RT: speed/alt · Y: camera · A/B: boost/brake · LB/RB: flaps/gear or lights.'
+        : '左スティック:移動/操縦 · 右スティック:視点 · LT/RT:加減速/昇降 · Y:視点切替 · A/B:加速/ブレーキ · LB/RB:フラップ/脚/ライト';
+    }
+    if (stratSkipBtn) stratSkipBtn.textContent = en ? 'Skip' : 'スキップ';
+    if (questsToggleLabel) questsToggleLabel.textContent = en ? 'Quests' : '撮影ミッション';
+    if (questsTitleEl) questsTitleEl.textContent = en ? 'KUAS Photo Quests' : 'KUAS 撮影ミッション';
+    if (questsDrawer) questsDrawer.setAttribute('aria-label', en ? 'KUAS Photo Quests' : 'KUAS 撮影ミッション');
+    if (questsCloseBtn) questsCloseBtn.setAttribute('aria-label', en ? 'Close quests' : '閉じる');
+    if (questsResetBtn) questsResetBtn.textContent = en ? 'Reset' : 'リセット';
+    renderPhotoQuests();
     if (smCloseBtn) smCloseBtn.setAttribute('aria-label', en ? 'Close settings' : '設定を閉じる');
     if (smConnectDriverBtn) {
       smConnectDriverBtn.textContent = smDriverConnecting
@@ -887,27 +1106,16 @@ export async function startHome(driver?: SceneDriver) {
         ? 'Use "Connect 3DxWare" while 3DxWare is running, or "Direct USB" without 3DxWare.'
         : '3DxWare起動中は「3DxWare 接続」がおすすめ。WebHID直接接続は3DxWare終了後に使用できます。';
     }
+    syncControllerHeaderBadge();
   };
 
   const syncSpaceMouseUI = (status: SpaceMouseStatus, settings: SpaceMouseSettings) => {
-    if (smToggle) {
-      smToggle.classList.toggle('is-connected', status.connected);
-      smToggle.classList.toggle('is-moving', status.active);
+    const wasSmConnected = Boolean(latestSmStatus?.connected);
+    latestSmStatus = status;
+    if (status.connected && !wasSmConnected && !latestGpStatus?.connected) {
+      setCtrlTab('spacemouse');
     }
-    if (smStatusBadge) {
-      if (status.connected) {
-        smStatusBadge.textContent =
-          status.transport === '3dxware'
-            ? (en ? 'Connected (3DxWare)' : '接続中 (3DxWare)')
-            : status.transport === 'webhid'
-              ? (en ? 'Connected (WebHID)' : '接続中 (WebHID)')
-              : (en ? 'Connected (Gamepad)' : '接続中 (Gamepad)');
-        smStatusBadge.dataset.state = 'connected';
-      } else {
-        smStatusBadge.textContent = en ? 'Disconnected' : '未接続';
-        smStatusBadge.dataset.state = 'idle';
-      }
-    }
+    syncControllerHeaderBadge();
     if (smDeviceEl) {
       if (status.deviceName) {
         smDeviceEl.textContent =
@@ -2940,6 +3148,8 @@ export async function startHome(driver?: SceneDriver) {
           qualityCustom?.sync();
         },
         onSpaceMouse: (status, settings) => syncSpaceMouseUI(status, settings),
+        onGamepad: (status, settings) => syncGamepadUI(status, settings),
+        onStratosphericTravel: (status) => renderStratosphericHud(status),
         onRailwaysReady: (routeIds) => {
           for (const id of routeIds) availableRailways.add(id);
           for (const opt of Array.from(rideRouteSelect.options)) {
@@ -2965,9 +3175,11 @@ export async function startHome(driver?: SceneDriver) {
           if (birdToggle) birdToggle.disabled = false;
           if (RIDE_UI_ENABLED && rideToggle) rideToggle.disabled = false;
           const smStatus = demo?.spaceMouse.getStatus();
-          if (smStatus?.supported && smToggle) {
+          const gpStatus = demo?.gamepad.getStatus();
+          if ((smStatus?.supported || gpStatus?.supported) && smToggle) {
             smToggle.disabled = false;
-            syncSpaceMouseUI(smStatus, demo?.spaceMouse.getSettings() ?? { ...DEFAULT_SPACEMOUSE_FALLBACK });
+            if (smStatus) syncSpaceMouseUI(smStatus, demo?.spaceMouse.getSettings() ?? { ...DEFAULT_SPACEMOUSE_FALLBACK });
+            if (gpStatus) syncGamepadUI(gpStatus, demo?.gamepad.getSettings() ?? { ...DEFAULT_GAMEPAD_SETTINGS });
           }
           rideRouteSelect.disabled = false;
           rideRouteCustom.sync();
@@ -2996,7 +3208,7 @@ export async function startHome(driver?: SceneDriver) {
           else window.setTimeout(warmTripLinkHelpers, 1500);
         },
         onError: fallback,
-        onAreaLoading: loading=>{areaLoadingActive=loading;areaStatus.hidden=!loading;if(loading){hideArrivalBanner(true);arrivalTracker.reset(true);}},
+        onAreaLoading: loading=>{areaLoadingActive=loading;areaStatus.hidden=!loading || stratActive;if(loading){hideArrivalBanner(true);arrivalTracker.reset(true);}},
         onExplore: enabled=>{
           if (enabled) closeTour(false);
           hero.classList.toggle('is-exploring',enabled);exploreToggle.setAttribute('aria-pressed',String(enabled));
@@ -3059,12 +3271,14 @@ export async function startHome(driver?: SceneDriver) {
             exploreGuideOpen = false;
             setSpaceMousePanelOpen(false);
             updateExploreGuide();
+            syncSpaceMouseVisibility();
             card.hidden = true;
             spotCard.hidden = true;
             if ((mobileExplore.matches || window.innerHeight <= 500) && window.scrollY > 4) hero.scrollIntoView({ block: 'start', behavior: 'instant' });
             const t = demo?.getTelemetry();
             if (t) renderTelemetry(t);
           } else {
+            syncSpaceMouseVisibility();
             card.hidden = demo?.exploring || demo?.mode !== 'campus' || minimalActive || cinemaActive;
             spotCard.hidden = demo?.exploring || !currentAtSpot || minimalActive || cinemaActive;
             if (!spotCard.hidden) requestAnimationFrame(() => refreshCustomScrollbars(spotThumbs));
@@ -3616,6 +3830,10 @@ export async function startHome(driver?: SceneDriver) {
   window.addEventListener('pagehide', () => {
     releaseWakeLock();
     travelAutoSaver.flush();
+    if (smMeterRaf) {
+      cancelAnimationFrame(smMeterRaf);
+      smMeterRaf = 0;
+    }
   });
 
   document.addEventListener('home:language', () => {
@@ -3636,7 +3854,10 @@ export async function startHome(driver?: SceneDriver) {
     syncBirdLabels();
     syncSpaceMouseLabels();
     syncResumeTripOffer();
-    if (demo) syncSpaceMouseUI(demo.spaceMouse.getStatus(), demo.spaceMouse.getSettings());
+    if (demo) {
+      syncSpaceMouseUI(demo.spaceMouse.getStatus(), demo.spaceMouse.getSettings());
+      syncGamepadUI(demo.gamepad.getStatus(), demo.gamepad.getSettings());
+    }
     if (sceneReady && demo) describeView(demo.mode, viewArrived);
     showTimeStatus(shown());
     syncLiveWeatherUi();
@@ -3854,6 +4075,9 @@ export async function startHome(driver?: SceneDriver) {
     if (smPanel && !smPanel.hidden && !smPanel.contains(target) && !smToggle?.contains(target)) {
       setSpaceMousePanelOpen(false);
     }
+    if (questsDrawer && !questsDrawer.hidden && !questsDrawer.contains(target) && !questsToggle?.contains(target)) {
+      setQuestsDrawerOpen(false);
+    }
     if (skyOpen && !mobileExplore.matches && !skyChip.contains(target) && !skyToggle.contains(target)) {
       setSkyOpen(false);
     }
@@ -3900,6 +4124,41 @@ export async function startHome(driver?: SceneDriver) {
   });
   smHorizonInput?.addEventListener('change', () => demo?.spaceMouse.setSettings({ horizonLock: smHorizonInput.checked }));
   smDominantInput?.addEventListener('change', () => demo?.spaceMouse.setSettings({ dominant: smDominantInput.checked }));
+  ctrlTabs.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tab = btn.dataset.ctrlTab === 'spacemouse' ? 'spacemouse' : 'gamepad';
+      setCtrlTab(tab);
+    });
+    btn.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setCtrlTab(activeCtrlTab === 'gamepad' ? 'spacemouse' : 'gamepad', true);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        setCtrlTab('gamepad', true);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        setCtrlTab('spacemouse', true);
+      }
+    });
+  });
+  gpSensInput?.addEventListener('input', () => {
+    const val = Number(gpSensInput.value);
+    if (Number.isFinite(val)) demo?.gamepad.setSettings({ sensitivity: val });
+  });
+  gpDeadzoneInput?.addEventListener('input', () => {
+    const val = Number(gpDeadzoneInput.value);
+    if (Number.isFinite(val)) demo?.gamepad.setSettings({ deadzone: val });
+  });
+  gpInvertYInput?.addEventListener('change', () => {
+    demo?.gamepad.setSettings({ invertY: gpInvertYInput.checked });
+  });
+  gpResetBtn?.addEventListener('click', () => {
+    demo?.gamepad.setSettings({ ...DEFAULT_GAMEPAD_SETTINGS });
+  });
+  stratSkipBtn?.addEventListener('click', () => {
+    demo?.cancelStratosphericTravel();
+  });
   cinemaToggle?.addEventListener('click', () => {
     if (cinemaActive) stopCinema(true);
     else void startCinema();
@@ -3915,9 +4174,20 @@ export async function startHome(driver?: SceneDriver) {
   document.addEventListener('keydown', (e) => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
     const t = e.target;
+    if (e.key === 'Escape' && stratActive) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      demo?.cancelStratosphericTravel();
+      return;
+    }
     if (e.key === 'Escape' && cameraActive) {
       e.preventDefault();
       e.stopImmediatePropagation();
+      if (questsDrawer && !questsDrawer.hidden) {
+        setQuestsDrawerOpen(false);
+        questsToggle?.focus({ preventScroll: true });
+        return;
+      }
       setCameraMode(false, true);
       return;
     }
@@ -3939,6 +4209,11 @@ export async function startHome(driver?: SceneDriver) {
       if (hero.querySelector('.cs-wrap.is-open')) return;
       e.preventDefault();
       e.stopImmediatePropagation();
+      if (smPanel && !smPanel.hidden) {
+        setSpaceMousePanelOpen(false);
+        smToggle?.focus({ preventScroll: true });
+        return;
+      }
       if (flightCamMenuOpen && !lastFlightSnap?.replay?.active) {
         setFlightCamMenuOpen(false, true);
         return;
@@ -4551,7 +4826,7 @@ export async function startHome(driver?: SceneDriver) {
       src.start(now);
     } catch { /* Shutter audio is best-effort. */ }
   };
-  const showCameraToast = (msg: string) => {
+  const showCameraToast = (msg: string, durationMs = 1800) => {
     if (!cameraToast) return;
     cameraToast.textContent = msg;
     cameraToast.hidden = false;
@@ -4559,8 +4834,96 @@ export async function startHome(driver?: SceneDriver) {
     cameraToastTimer = window.setTimeout(() => {
       cameraToast.hidden = true;
       cameraToastTimer = null;
-    }, 1800);
+    }, durationMs);
   };
+  const setQuestsDrawerOpen = (open: boolean) => {
+    if (!questsDrawer || !questsToggle) return;
+    questsDrawer.hidden = !open;
+    questsToggle.setAttribute('aria-expanded', String(open));
+  };
+
+  const jumpToPhotoQuest = (quest: PhotoQuestDef) => {
+    if (!demo) return;
+    setQuestsDrawerOpen(false);
+    enteredViaAtlas = false;
+    clearAtlasWorldJump();
+    if (typeof quest.jump.suggestedHour === 'number') {
+      const targetMin = wrapDay(quest.jump.suggestedHour * 60);
+      if (sky.playing) stopTimelapse();
+      if (timeAnimation) {
+        cancelAnimationFrame(timeAnimation);
+        timeAnimation = 0;
+      }
+      sky.scrub(targetMin, jstMinutes(new Date()), performance.now());
+      syncNowButtons(false);
+      updateSlider(targetMin);
+      showTimeStatus(targetMin);
+      invalidateStage?.();
+    }
+    if (!demo.flying && quest.jump.view && quest.jump.view in VIEWS) {
+      void demo.cutTo(quest.jump.view as HeroView);
+    } else {
+      const pt = toLocal(quest.jump.lat, quest.jump.lon);
+      void demo.flyToWorldPoint(pt.x, pt.z, {
+        altM: quest.jump.altM ?? (demo.flying ? 220 : 140),
+        label: en ? quest.titleEn : quest.titleJa,
+        preserveFlight: demo.flying,
+      });
+    }
+  };
+
+  function renderPhotoQuests() {
+    const doneCount = PHOTO_QUESTS.reduce((n, q) => n + (questProgress.completed[q.id] ? 1 : 0), 0);
+    const total = PHOTO_QUESTS.length;
+    if (questsCountEl) questsCountEl.textContent = `${doneCount}/${total}`;
+    if (questsBarFill) questsBarFill.style.width = `${Math.round((doneCount / Math.max(1, total)) * 100)}%`;
+    if (questsSummaryEl) {
+      questsSummaryEl.textContent = en ? `${doneCount} / ${total} stamped` : `${doneCount} / ${total} 達成`;
+    }
+    if (questsResetBtn) questsResetBtn.hidden = doneCount === 0;
+    if (!questsListEl) return;
+    questsListEl.innerHTML = '';
+    for (const q of PHOTO_QUESTS) {
+      const done = Boolean(questProgress.completed[q.id]);
+      const li = document.createElement('li');
+      li.className = `quest-item${done ? ' is-done' : ''}`;
+      li.dataset.questId = q.id;
+      const stamp = document.createElement('span');
+      stamp.className = 'quest-stamp';
+      stamp.setAttribute('aria-hidden', 'true');
+      stamp.textContent = done ? '✓' : '';
+      const body = document.createElement('div');
+      body.className = 'quest-body';
+      const title = document.createElement('span');
+      title.className = 'quest-title';
+      title.textContent = en ? q.titleEn : q.titleJa;
+      const hint = document.createElement('span');
+      hint.className = 'quest-hint';
+      hint.textContent = en ? q.hintEn : q.hintJa;
+      body.append(title, hint);
+      const goBtn = document.createElement('button');
+      goBtn.type = 'button';
+      goBtn.className = 'quest-go';
+      goBtn.textContent = en ? 'Go' : '移動';
+      goBtn.addEventListener('click', () => jumpToPhotoQuest(q));
+      li.append(stamp, body, goBtn);
+      questsListEl.append(li);
+    }
+  }
+  renderPhotoQuests();
+
+  questsToggle?.addEventListener('click', () => setQuestsDrawerOpen(questsDrawer?.hidden ?? false));
+  questsCloseBtn?.addEventListener('click', () => {
+    setQuestsDrawerOpen(false);
+    questsToggle?.focus({ preventScroll: true });
+  });
+  questsDrawer?.addEventListener('pointerdown', (e) => e.stopPropagation());
+  questsDrawer?.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
+  questsResetBtn?.addEventListener('click', () => {
+    questProgress = resetPhotoQuestProgress();
+    renderPhotoQuests();
+  });
+
   const setCameraMode = (enabled: boolean, restoreFocus = false) => {
     if (!demo || !sceneReady || cameraActive === enabled) return;
     cameraActive = enabled;
@@ -4577,14 +4940,20 @@ export async function startHome(driver?: SceneDriver) {
       if (isAtlasOpen()) setAtlasOpen(false);
       if (skyOpen) setSkyOpen(false);
       setSpaceMousePanelOpen(false);
+      renderPhotoQuests();
       demo.setCameraFocalLength(activeFocalMm);
       demo.setCameraAperture(activeAperture);
       demo.setCameraEvComp(activeEvComp);
       syncCameraReadout();
     } else {
+      setQuestsDrawerOpen(false);
       demo.setCameraFocalLength(null);
       demo.setCameraAperture(null);
       demo.setCameraEvComp(0);
+      if (!demo.exploring && !birdActive && !minimalActive && !cinemaActive) {
+        card.hidden = demo.mode !== 'campus';
+        spotCard.hidden = !currentAtSpot;
+      }
     }
     demo.invalidateLabels();
     invalidateStage?.();
@@ -4658,11 +5027,35 @@ export async function startHome(driver?: SceneDriver) {
       a.click();
       a.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-      showCameraToast(
-        en
-          ? `Saved ${activeFocalMm}mm ${formatApertureStop(activeAperture)}${exifFrameEnabled ? ' EXIF' : ''} PNG`
-          : `${activeFocalMm}mm ${formatApertureStop(activeAperture)}${exifFrameEnabled ? ' EXIF枠付' : ''} PNGを保存しました`,
+      const wp = demo.getWorldPosition();
+      const geo = fromLocal(wp.x, wp.z);
+      const questHour = wrapDay(shown()) / 60;
+      const questEval = evaluatePhotoQuests(
+        {
+          lat: geo.lat,
+          lon: geo.lon,
+          hour: questHour,
+          vehicle: demo.flying ? demo.vehicle : null,
+          viewId: !demo.exploring && !demo.flying && !demo.worldJumpLabel
+            ? (demo.mode === 'campus' ? 'campus' : demo.view)
+            : undefined,
+        },
+        questProgress,
       );
+      if (questEval.newlyCompleted.length > 0) {
+        questProgress = questEval.progress;
+        savePhotoQuestProgress(questProgress);
+        renderPhotoQuests();
+      }
+      const savedMsg = en
+        ? `Saved ${activeFocalMm}mm ${formatApertureStop(activeAperture)}${exifFrameEnabled ? ' EXIF' : ''} PNG`
+        : `${activeFocalMm}mm ${formatApertureStop(activeAperture)}${exifFrameEnabled ? ' EXIF枠付' : ''} PNGを保存しました`;
+      if (questEval.newlyCompleted.length > 0) {
+        const names = questEval.newlyCompleted.map((q) => (en ? q.titleEn : q.titleJa)).join(' / ');
+        showCameraToast(en ? `★ Quest stamped: ${names}` : `★ ミッション達成: ${names}`, 2800);
+      } else {
+        showCameraToast(savedMsg);
+      }
     } finally {
       shutterBusy = false;
     }

@@ -163,58 +163,88 @@ const kuasGalleryHref =
       </button>
       <button type="button" class="spacemouse-toggle" data-sm-toggle aria-expanded="false" aria-controls="spacemouse-panel" disabled hidden>
         <span class="spacemouse-dot" aria-hidden="true"></span>
-        <span data-sm-toggle-label>{en ? '3D Mouse' : '3Dマウス'}</span>
+        <span data-sm-toggle-label>{en ? 'Controllers' : 'コントローラー'}</span>
       </button>
-      <div id="spacemouse-panel" class="spacemouse-panel" data-sm-panel role="region" aria-label={en ? '3Dconnexion SpaceMouse controls' : '3Dマウス操作設定'} hidden>
+      <div id="spacemouse-panel" class="spacemouse-panel" data-sm-panel role="region" aria-label={en ? 'Controller and 3D Mouse settings' : 'コントローラー・3Dマウス設定'} hidden>
         <div class="sm-head">
           <div class="sm-title-wrap">
-            <strong data-sm-title>{en ? 'SpaceMouse' : '3Dマウス'}</strong>
+            <strong data-sm-title>{en ? 'Controllers' : 'コントローラー'}</strong>
             <span class="sm-badge" data-sm-status>{en ? 'Disconnected' : '未接続'}</span>
           </div>
           <button type="button" class="sm-close" data-sm-close aria-label={en ? 'Close settings' : '設定を閉じる'}>×</button>
         </div>
-        <p class="sm-device" data-sm-device hidden></p>
-        <p class="sm-diag" data-sm-diag hidden></p>
-        <p class="sm-error" data-sm-error hidden></p>
-        <div class="sm-actions" data-sm-actions data-count="3">
-          <button type="button" class="sm-connect" data-sm-connect-driver>{en ? 'Connect 3DxWare' : '3DxWare 接続'}</button>
-          <button type="button" class="sm-connect-alt" data-sm-connect-usb>{en ? 'Direct USB' : 'USB直接'}</button>
-          <button type="button" class="sm-connect" data-sm-disconnect hidden>{en ? 'Disconnect' : '切断'}</button>
-          <button type="button" class="sm-reset" data-sm-reset>{en ? 'Reset view' : '視点リセット'}</button>
+        <div class="ctrl-tabs" role="tablist" data-ctrl-tabs aria-label={en ? 'Input device settings' : '入力デバイス切替'}>
+          <button type="button" role="tab" id="ctrl-tab-gamepad" class="ctrl-tab" data-ctrl-tab="gamepad" aria-selected="true" aria-controls="ctrl-pane-gamepad" tabindex="0">{en ? 'Gamepad' : 'コントローラー'}</button>
+          <button type="button" role="tab" id="ctrl-tab-spacemouse" class="ctrl-tab" data-ctrl-tab="spacemouse" aria-selected="false" aria-controls="ctrl-pane-spacemouse" tabindex="-1">{en ? '3D Mouse' : '3Dマウス'}</button>
         </div>
-        <p class="sm-nohid" data-sm-nohid hidden>{en ? 'WebHID is unavailable in this browser; 3DxWare and Gamepad API are still supported.' : 'このブラウザではWebHID非対応ですが、3DxWare接続とGamepad APIを利用できます。'}</p>
-        <div class="sm-row" data-sm-raw-row>
-          <span class="sm-label" data-sm-nav-label>{en ? 'Navigation' : '操作モード'}</span>
-          <div class="sm-seg" role="group" data-sm-nav-group aria-label={en ? 'Navigation mode' : '操作モード'}>
-            <button type="button" data-sm-mode="earth" aria-pressed="true">{en ? 'Earth (Pivot)' : 'Earth (ピボット)'}</button>
-            <button type="button" data-sm-mode="drone" aria-pressed="false">{en ? 'Drone (Fly)' : 'Drone (飛行)'}</button>
+        <div class="ctrl-pane" id="ctrl-pane-gamepad" data-ctrl-pane="gamepad" role="tabpanel" aria-labelledby="ctrl-tab-gamepad">
+          <p class="sm-device" data-gp-device>{en ? 'Connect an Xbox, PlayStation, or Switch Pro controller and press any button.' : 'Xbox / PlayStation / Switch Proコントローラーを接続し、いずれかのボタンを押してください。'}</p>
+          <label class="sm-speed">
+            <span><span data-gp-sens-label>{en ? 'Sensitivity' : 'スティック感度'}</span> <strong class="num" data-gp-sens-val>1.00×</strong></span>
+            <input type="range" min="0.25" max="2.5" step="0.05" value="1" data-gp-sens />
+          </label>
+          <label class="sm-speed">
+            <span><span data-gp-deadzone-label>{en ? 'Deadzone' : 'デッドゾーン'}</span> <strong class="num" data-gp-deadzone-val>14%</strong></span>
+            <input type="range" min="0.06" max="0.35" step="0.01" value="0.14" data-gp-deadzone />
+          </label>
+          <div class="sm-checks">
+            <label><input type="checkbox" data-gp-invert-y /><span data-gp-invert-y-label>{en ? 'Invert Y axis' : '上下反転 (Y軸)'}</span></label>
+            <button type="button" class="gp-reset-link" data-gp-reset>{en ? 'Defaults' : '初期値に戻す'}</button>
           </div>
-        </div>
-        <div class="sm-row" data-sm-raw-row>
-          <span class="sm-label" data-sm-dir-label>{en ? 'Direction' : '操作方向'}</span>
-          <div class="sm-seg" role="group" data-sm-dir-group aria-label={en ? 'Control direction' : '操作方向'}>
-            <button type="button" data-sm-dir="camera" aria-pressed="true">{en ? 'Camera' : 'カメラ操作'}</button>
-            <button type="button" data-sm-dir="grab" aria-pressed="false">{en ? 'Grab map' : '地図を掴む'}</button>
+          <div class="sm-meter" aria-hidden="true">
+            <div class="sm-axis"><span>LX</span><i><b data-gp-bar="lx"></b></i></div>
+            <div class="sm-axis"><span>LY</span><i><b data-gp-bar="ly"></b></i></div>
+            <div class="sm-axis"><span>RX</span><i><b data-gp-bar="rx"></b></i></div>
+            <div class="sm-axis"><span>RY</span><i><b data-gp-bar="ry"></b></i></div>
+            <div class="sm-axis"><span>LT</span><i><b data-gp-bar="lt"></b></i></div>
+            <div class="sm-axis"><span>RT</span><i><b data-gp-bar="rt"></b></i></div>
           </div>
+          <p class="sm-guide" data-gp-guide>{en ? 'L-stick: move/steer · R-stick: look/orbit · LT/RT: speed/alt · Y: camera · A/B: boost/brake · LB/RB: flaps/gear or lights.' : '左スティック:移動/操縦 · 右スティック:視点 · LT/RT:加減速/昇降 · Y:視点切替 · A/B:加速/ブレーキ · LB/RB:フラップ/脚/ライト'}</p>
         </div>
-        <label class="sm-speed" data-sm-raw-row>
-          <span><span data-sm-speed-label>{en ? 'Speed' : '速度'}</span> <strong class="num" data-sm-speed-val>1.00×</strong></span>
-          <input type="range" min="0.25" max="3" step="0.05" value="1" data-sm-speed />
-        </label>
-        <div class="sm-checks">
-          <label><input type="checkbox" checked data-sm-horizon /><span data-sm-horizon-label>{en ? 'Horizon lock' : '水平ロック'}</span></label>
-          <label data-sm-raw-row><input type="checkbox" data-sm-dominant /><span data-sm-dominant-label>{en ? 'Dominant axis' : '単軸優先'}</span></label>
+        <div class="ctrl-pane" id="ctrl-pane-spacemouse" data-ctrl-pane="spacemouse" role="tabpanel" aria-labelledby="ctrl-tab-spacemouse" hidden>
+          <p class="sm-device" data-sm-device hidden></p>
+          <p class="sm-diag" data-sm-diag hidden></p>
+          <p class="sm-error" data-sm-error hidden></p>
+          <div class="sm-actions" data-sm-actions data-count="3">
+            <button type="button" class="sm-connect" data-sm-connect-driver>{en ? 'Connect 3DxWare' : '3DxWare 接続'}</button>
+            <button type="button" class="sm-connect-alt" data-sm-connect-usb>{en ? 'Direct USB' : 'USB直接'}</button>
+            <button type="button" class="sm-connect" data-sm-disconnect hidden>{en ? 'Disconnect' : '切断'}</button>
+            <button type="button" class="sm-reset" data-sm-reset>{en ? 'Reset view' : '視点リセット'}</button>
+          </div>
+          <p class="sm-nohid" data-sm-nohid hidden>{en ? 'WebHID is unavailable in this browser; 3DxWare and Gamepad API are still supported.' : 'このブラウザではWebHID非対応ですが、3DxWare接続とGamepad APIを利用できます。'}</p>
+          <div class="sm-row" data-sm-raw-row>
+            <span class="sm-label" data-sm-nav-label>{en ? 'Navigation' : '操作モード'}</span>
+            <div class="sm-seg" role="group" data-sm-nav-group aria-label={en ? 'Navigation mode' : '操作モード'}>
+              <button type="button" data-sm-mode="earth" aria-pressed="true">{en ? 'Earth (Pivot)' : 'Earth (ピボット)'}</button>
+              <button type="button" data-sm-mode="drone" aria-pressed="false">{en ? 'Drone (Fly)' : 'Drone (飛行)'}</button>
+            </div>
+          </div>
+          <div class="sm-row" data-sm-raw-row>
+            <span class="sm-label" data-sm-dir-label>{en ? 'Direction' : '操作方向'}</span>
+            <div class="sm-seg" role="group" data-sm-dir-group aria-label={en ? 'Control direction' : '操作方向'}>
+              <button type="button" data-sm-dir="camera" aria-pressed="true">{en ? 'Camera' : 'カメラ操作'}</button>
+              <button type="button" data-sm-dir="grab" aria-pressed="false">{en ? 'Grab map' : '地図を掴む'}</button>
+            </div>
+          </div>
+          <label class="sm-speed" data-sm-raw-row>
+            <span><span data-sm-speed-label>{en ? 'Speed' : '速度'}</span> <strong class="num" data-sm-speed-val>1.00×</strong></span>
+            <input type="range" min="0.25" max="3" step="0.05" value="1" data-sm-speed />
+          </label>
+          <div class="sm-checks">
+            <label><input type="checkbox" checked data-sm-horizon /><span data-sm-horizon-label>{en ? 'Horizon lock' : '水平ロック'}</span></label>
+            <label data-sm-raw-row><input type="checkbox" data-sm-dominant /><span data-sm-dominant-label>{en ? 'Dominant axis' : '単軸優先'}</span></label>
+          </div>
+          <div class="sm-meter" aria-hidden="true">
+            <div class="sm-axis"><span>X</span><i><b data-sm-bar="right"></b></i></div>
+            <div class="sm-axis"><span>Y</span><i><b data-sm-bar="forward"></b></i></div>
+            <div class="sm-axis"><span>Z</span><i><b data-sm-bar="up"></b></i></div>
+            <div class="sm-axis"><span>Tilt</span><i><b data-sm-bar="tiltUp"></b></i></div>
+            <div class="sm-axis"><span>Roll</span><i><b data-sm-bar="rollRight"></b></i></div>
+            <div class="sm-axis"><span>Spin</span><i><b data-sm-bar="twistRight"></b></i></div>
+          </div>
+          <p class="sm-guide" data-sm-guide>{en ? 'Slide: pan · Up/down: zoom · Tilt/twist: orbit · L btn: mode · R btn: reset.' : '前後左右:移動 · 上下押引:ズーム · 傾け/ひねり:回転 · 左ボタン:切替 · 右ボタン:リセット'}</p>
+          <p class="sm-tip" data-sm-tip>{en ? 'Use "Connect 3DxWare" while 3DxWare is running, or "Direct USB" without 3DxWare.' : '3DxWare起動中は「3DxWare 接続」がおすすめ。WebHID直接接続は3DxWare終了後に使用できます。'}</p>
         </div>
-        <div class="sm-meter" aria-hidden="true">
-          <div class="sm-axis"><span>X</span><i><b data-sm-bar="right"></b></i></div>
-          <div class="sm-axis"><span>Y</span><i><b data-sm-bar="forward"></b></i></div>
-          <div class="sm-axis"><span>Z</span><i><b data-sm-bar="up"></b></i></div>
-          <div class="sm-axis"><span>Tilt</span><i><b data-sm-bar="tiltUp"></b></i></div>
-          <div class="sm-axis"><span>Roll</span><i><b data-sm-bar="rollRight"></b></i></div>
-          <div class="sm-axis"><span>Spin</span><i><b data-sm-bar="twistRight"></b></i></div>
-        </div>
-        <p class="sm-guide" data-sm-guide>{en ? 'Slide: pan · Up/down: zoom · Tilt/twist: orbit · L btn: mode · R btn: reset.' : '前後左右:移動 · 上下押引:ズーム · 傾け/ひねり:回転 · 左ボタン:切替 · 右ボタン:リセット'}</p>
-        <p class="sm-tip" data-sm-tip>{en ? 'Use "Connect 3DxWare" while 3DxWare is running, or "Direct USB" without 3DxWare.' : '3DxWare起動中は「3DxWare 接続」がおすすめ。WebHID直接接続は3DxWare終了後に使用できます。'}</p>
       </div>
       <button type="button" class="explore-help" aria-expanded="false" aria-controls="map-tour" disabled>
         <img
@@ -328,6 +358,14 @@ const kuasGalleryHref =
 
   <!-- Photography Club Optical Viewfinder & Shutter HUD -->
   <div class="camera-flash" data-camera-flash aria-hidden="true"></div>
+  <aside class="strat-hud" data-strat-hud role="status" aria-live="polite" hidden>
+    <div class="strat-hud-row">
+      <span class="strat-hud-badge" data-strat-badge>{en ? 'STRATOSPHERE' : '成層圏トラベル'}</span>
+      <span class="strat-hud-meta num" data-strat-meta></span>
+      <button type="button" class="strat-hud-skip" data-strat-skip>{en ? 'Skip' : 'スキップ'}</button>
+    </div>
+    <div class="strat-hud-track" aria-hidden="true"><i data-strat-progress></i></div>
+  </aside>
   <div class="camera-viewfinder" data-camera-viewfinder hidden>
     <div class="camera-grid" aria-hidden="true">
       <span class="camera-corner camera-corner--tl"></span>
@@ -341,6 +379,25 @@ const kuasGalleryHref =
       <span class="camera-reticle"></span>
     </div>
     <div class="camera-readout num" data-camera-readout>35mm · f/8 · ±0.0 EV · STD</div>
+    <div class="camera-quests" data-photo-quests>
+      <button type="button" class="camera-quests-toggle" data-quests-toggle aria-expanded="false" aria-controls="camera-quests-drawer">
+        <span class="camera-quests-dot" aria-hidden="true"></span>
+        <span data-quests-toggle-label>{en ? 'Quests' : '撮影ミッション'}</span>
+        <strong class="num" data-quests-count>0/7</strong>
+      </button>
+      <aside id="camera-quests-drawer" class="camera-quests-drawer" data-quests-drawer aria-label={en ? 'KUAS Photo Quests' : 'KUAS 撮影ミッション'} hidden>
+        <div class="quests-head">
+          <strong data-quests-title>{en ? 'KUAS Photo Quests' : 'KUAS 撮影ミッション'}</strong>
+          <button type="button" class="quests-close" data-quests-close aria-label={en ? 'Close quests' : '閉じる'}>×</button>
+        </div>
+        <div class="quests-bar" aria-hidden="true"><i data-quests-bar-fill></i></div>
+        <ul class="quests-list" data-quests-list></ul>
+        <div class="quests-foot">
+          <span class="quests-summary num" data-quests-summary>{en ? '0 / 7 stamped' : '0 / 7 達成'}</span>
+          <button type="button" class="quests-reset" data-quests-reset hidden>{en ? 'Reset' : 'リセット'}</button>
+        </div>
+      </aside>
+    </div>
     <p class="camera-toast" data-camera-toast role="status" aria-live="polite" hidden></p>
     <aside class="camera-dock" aria-label={en ? 'Camera viewfinder controls' : 'カメラ撮影コントロール'}>
       <div class="camera-group" role="group" aria-label={en ? 'Focal length' : '焦点距離'}>
@@ -1787,16 +1844,21 @@ const kuasGalleryHref =
     box-shadow: 0 0 8px var(--brand);
   }
   .spacemouse-toggle.is-moving .spacemouse-dot { transform: scale(1.3); }
-  .hero:not(.is-exploring) .spacemouse-toggle, .hero:not(.is-exploring) .spacemouse-panel { display: none; }
+  .hero:not(.is-exploring):not(.is-flying) .spacemouse-toggle,
+  .hero:not(.is-exploring):not(.is-flying) .spacemouse-panel { display: none; }
+  .spot-nav:has(.spacemouse-panel:not([hidden])) { z-index: 24; }
   .spacemouse-panel {
     position: absolute;
     top: calc(100% + 8px);
-    left: 0;
-    z-index: 6;
-    width: min(300px, calc(100vw - var(--gutter) * 2));
+    left: auto;
+    right: 0;
+    z-index: 28;
+    width: min(312px, calc(100vw - var(--gutter) * 2));
+    max-height: calc(100svh - 196px);
+    overflow-y: auto;
     display: grid;
     gap: 10px;
-    padding: 16px;
+    padding: 14px 16px 16px;
     border-radius: var(--sketch-radius-panel);
     background: var(--sketch-fill);
     border: 1.8px solid var(--sketch-stroke);
@@ -1805,6 +1867,57 @@ const kuasGalleryHref =
     color: var(--sketch-ink);
     font-size: 11px;
     line-height: 1.45;
+  }
+  .ctrl-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 12px 9px 11px 10px / 9px 11px 10px 12px;
+    border: 1.4px solid color-mix(in srgb, var(--sketch-stroke) 32%, transparent);
+    background: color-mix(in srgb, var(--sketch-stroke) 6%, transparent);
+  }
+  .ctrl-tab {
+    appearance: none;
+    border: 1.4px solid transparent;
+    border-radius: 9px 7px 9px 8px / 8px 9px 7px 9px;
+    background: transparent;
+    color: var(--sketch-muted);
+    font: 700 11px/1.25 var(--body);
+    padding: 5px 8px;
+    cursor: pointer;
+    transition: background-color .16s, border-color .16s, color .16s;
+  }
+  .ctrl-tab[aria-selected='true'] {
+    background: var(--sketch-active-bg);
+    border-color: var(--sketch-accent);
+    color: var(--sketch-accent);
+  }
+  .ctrl-tab:hover:not([aria-selected='true']) {
+    color: var(--sketch-ink);
+    background: var(--sketch-fill-hover);
+  }
+  .ctrl-tab:focus-visible,
+  .gp-reset-link:focus-visible {
+    outline: 2.5px solid var(--sketch-accent);
+    outline-offset: 2px;
+  }
+  .ctrl-pane { display: grid; gap: 10px; }
+  .ctrl-pane[hidden] { display: none; }
+  .gp-reset-link {
+    margin-left: auto;
+    border: 1px dashed color-mix(in srgb, var(--sketch-stroke) 45%, transparent);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--sketch-muted);
+    font: 600 10px/1.2 var(--body);
+    padding: 3px 8px;
+    cursor: pointer;
+  }
+  .gp-reset-link:hover {
+    color: var(--sketch-accent);
+    border-color: var(--sketch-accent);
+    background: var(--sketch-active-bg);
   }
   .sm-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .sm-title-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -3523,7 +3636,7 @@ const kuasGalleryHref =
       font-size: 11.5px;
     }
     :global(.cs-spot .cs-trigger) { min-height: 32px; width: clamp(112px, 38vw, 168px); padding: 4px 10px; font-size: 11.5px; }
-    .spacemouse-toggle, .spacemouse-panel { display: none; }
+    .spacemouse-toggle:not(.is-connected) { display: none; }
     .hero.is-minimal {
       grid-template-rows: max(300px, 100svh) auto;
       grid-template-rows: max(300px, 100dvh) auto;
@@ -5296,8 +5409,6 @@ const kuasGalleryHref =
   .hero.is-flying .campus-card,
   .hero.is-flying .spot-card,
   .hero.is-flying .explore-guide,
-  .hero.is-flying .spacemouse-toggle,
-  .hero.is-flying .spacemouse-panel,
   .hero.is-flying .hint,
   .hero.is-flying .hint-note {
     display: none;
@@ -6812,11 +6923,279 @@ const kuasGalleryHref =
   }
   .camera-close:hover { background: rgba(255, 255, 255, 0.2); }
 
+  .strat-hud {
+    position: absolute;
+    bottom: max(48px, env(safe-area-inset-bottom, 0px) + 42px);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 37;
+    display: grid;
+    gap: 6px;
+    min-width: min(360px, calc(100vw - 28px));
+    max-width: calc(100vw - 24px);
+    padding: 8px 14px 9px;
+    border-radius: 16px;
+    background: rgba(12, 18, 28, 0.8);
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(148, 210, 255, 0.3);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.38);
+    color: #f1f5f9;
+    pointer-events: auto;
+  }
+  .hero.is-camera .strat-hud {
+    bottom: max(92px, env(safe-area-inset-bottom, 0px) + 84px);
+  }
+  .strat-hud[hidden] { display: none; }
+  .strat-hud-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    line-height: 1.25;
+  }
+  .strat-hud-badge {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.18);
+    border: 1px solid rgba(125, 211, 252, 0.45);
+    color: #bae6fd;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    white-space: nowrap;
+  }
+  .strat-hud-meta {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    color: rgba(248, 250, 252, 0.94);
+  }
+  .strat-hud-skip {
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    color: #e2e8f0;
+    font: 600 11px/1 var(--body);
+    padding: 4px 10px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .strat-hud-skip:hover {
+    background: rgba(255, 255, 255, 0.2);
+    color: #fff;
+  }
+  .strat-hud-skip:focus-visible,
+  .camera-quests-toggle:focus-visible,
+  .quests-close:focus-visible,
+  .quests-reset:focus-visible,
+  :global(.quest-go:focus-visible) {
+    outline: 2.5px solid #64bec6;
+    outline-offset: 2px;
+  }
+  .strat-hud-track {
+    position: relative;
+    height: 2.5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.16);
+    overflow: hidden;
+  }
+  .strat-hud-track > i {
+    display: block;
+    height: 100%;
+    width: 0%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #38bdf8, #a5f3fc);
+    transition: width 90ms linear;
+  }
+
+  .camera-quests {
+    position: absolute;
+    top: calc(env(safe-area-inset-top, 0px) + clamp(18px, 3.4vw, 38px));
+    right: clamp(18px, 3.4vw, 40px);
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 8px;
+    pointer-events: auto;
+  }
+  .camera-quests-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(14, 18, 24, 0.72);
+    backdrop-filter: blur(10px);
+    color: rgba(248, 250, 252, 0.94);
+    font: 600 11.5px/1.1 var(--body);
+    cursor: pointer;
+    transition: background 140ms ease, border-color 140ms ease;
+  }
+  .camera-quests-toggle:hover,
+  .camera-quests-toggle[aria-expanded='true'] {
+    background: rgba(18, 28, 40, 0.9);
+    border-color: rgba(100, 190, 198, 0.68);
+  }
+  .camera-quests-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #64bec6;
+    box-shadow: 0 0 8px rgba(100, 190, 198, 0.65);
+  }
+  .camera-quests-drawer {
+    width: min(312px, calc(100vw - 28px));
+    max-height: min(62vh, 430px);
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    gap: 8px;
+    padding: 12px 13px;
+    border-radius: 16px;
+    background: rgba(12, 16, 22, 0.88);
+    backdrop-filter: blur(14px);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+    color: rgba(248, 250, 252, 0.94);
+    font-size: 11.5px;
+  }
+  .camera-quests-drawer[hidden] { display: none; }
+  .quests-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .quests-head strong { font-size: 12px; letter-spacing: 0.03em; }
+  .quests-close {
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: rgba(226, 232, 240, 0.72);
+    font: 700 15px/1 var(--body);
+    padding: 3px 6px;
+    cursor: pointer;
+  }
+  .quests-close:hover { color: #fff; background: rgba(255, 255, 255, 0.12); }
+  .quests-bar {
+    height: 3px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    overflow: hidden;
+  }
+  .quests-bar > i {
+    display: block;
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, #64bec6, #fbbf24);
+    transition: width 220ms ease;
+  }
+  .quests-list {
+    list-style: none;
+    margin: 0;
+    padding: 0 2px 0 0;
+    display: grid;
+    gap: 6px;
+    overflow-y: auto;
+  }
+  :global(.quest-item) {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 8px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+  }
+  :global(.quest-item.is-done) {
+    background: rgba(100, 190, 198, 0.12);
+    border-color: rgba(100, 190, 198, 0.35);
+  }
+  :global(.quest-stamp) {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    font-size: 11px;
+    font-weight: 800;
+    border: 1.5px dashed rgba(255, 255, 255, 0.36);
+    color: transparent;
+  }
+  :global(.quest-item.is-done .quest-stamp) {
+    border-style: solid;
+    border-color: #fbbf24;
+    background: rgba(251, 191, 36, 0.2);
+    color: #fde68a;
+  }
+  :global(.quest-body) {
+    min-width: 0;
+    display: grid;
+    gap: 2px;
+  }
+  :global(.quest-title) {
+    font-weight: 700;
+    font-size: 11.5px;
+    line-height: 1.25;
+    color: #f8fafc;
+  }
+  :global(.quest-hint) {
+    font-size: 10px;
+    line-height: 1.3;
+    color: rgba(203, 213, 225, 0.78);
+  }
+  :global(.quest-go) {
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    color: #e2e8f0;
+    font: 600 10.5px/1 var(--body);
+    padding: 5px 9px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  :global(.quest-go:hover) {
+    background: rgba(100, 190, 198, 0.24);
+    border-color: rgba(100, 190, 198, 0.65);
+    color: #fff;
+  }
+  .quests-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 2px;
+    font-size: 10.5px;
+    color: rgba(203, 213, 225, 0.8);
+  }
+  .quests-reset {
+    border: 0;
+    background: transparent;
+    color: rgba(248, 113, 113, 0.88);
+    font: 600 10.5px/1 var(--body);
+    cursor: pointer;
+    padding: 2px 6px;
+    border-radius: 6px;
+  }
+  .quests-reset:hover { background: rgba(248, 113, 113, 0.14); }
+  .quests-reset[hidden] { display: none; }
+
   @media (max-width: 820px) {
     .camera-readout {
       font-size: 10px;
       letter-spacing: 0.03em;
       padding: 4px 10px;
+    }
+    .camera-quests {
+      top: calc(env(safe-area-inset-top, 0px) + 52px);
+      right: 12px;
+    }
+    .camera-toast {
+      top: calc(env(safe-area-inset-top, 0px) + 86px);
     }
     .camera-dock {
       flex-wrap: wrap;
