@@ -5048,12 +5048,83 @@ export function createHero(
     distKm: number | null;
     locDots: number | null;
     gsDots: number | null;
+    navDestCode: string | null;
+    navBearingDeg: number | null;
+    navRelBearingDeg: number | null;
+    navDistKm: number | null;
+    navEtaSec: number | null;
+    navTodKm: number | null;
+    navTodActive: boolean;
+    runwayHeadingDeg: number | null;
+    glideSlopeAngleDeg: number | null;
     windDirDeg: number;
     windKt: number;
     nightOverride: boolean | null;
-  } = { runwayLabel: 'FREE FLT', distKm: null, locDots: null, gsDots: null, windDirDeg: 295, windKt: 7, nightOverride: null };
+  } = {
+    runwayLabel: 'FREE FLT',
+    distKm: null,
+    locDots: null,
+    gsDots: null,
+    navDestCode: null,
+    navBearingDeg: null,
+    navRelBearingDeg: null,
+    navDistKm: null,
+    navEtaSec: null,
+    navTodKm: null,
+    navTodActive: false,
+    runwayHeadingDeg: null,
+    glideSlopeAngleDeg: null,
+    windDirDeg: 295,
+    windKt: 7,
+    nightOverride: null,
+  };
+  let cockpitPlanCache: AirlinerFlightPlan | null = null;
+  let cockpitPlanDest: string | null = null;
+  let cockpitPlanRwy: string | undefined;
+  let cockpitPlanPhase = '';
+  let cockpitPlanMs = -1e9;
+  let cockpitPlanX = Number.NaN;
+  let cockpitPlanY = Number.NaN;
+  let cockpitPlanZ = Number.NaN;
+  let cockpitPlanYaw = Number.NaN;
+
   const resolveAirlinerCockpitCtx = (state: AirlinerFlightState) => {
     if (state.cameraMode !== 'cockpit') return null;
+    let plan: AirlinerFlightPlan | null = null;
+    if (activeFlightPlanDestCode && airlinerMod) {
+      const nowMs = performance.now();
+      const cacheFresh =
+        cockpitPlanDest === activeFlightPlanDestCode &&
+        cockpitPlanRwy === activeFlightPlanDestRunwayId &&
+        cockpitPlanPhase === state.phase &&
+        nowMs - cockpitPlanMs < 120 &&
+        Math.abs(state.x - cockpitPlanX) < 0.002 &&
+        Math.abs(state.z - cockpitPlanZ) < 0.002 &&
+        Math.abs(state.y - cockpitPlanY) < 25 &&
+        Math.abs(state.yawDeg - cockpitPlanYaw) < 2;
+      if (cacheFresh) {
+        plan = cockpitPlanCache;
+      } else {
+        plan = airlinerMod.evaluateFlightPlan(state, activeFlightPlanDestCode, activeFlightPlanDestRunwayId);
+        cockpitPlanCache = plan;
+        cockpitPlanDest = activeFlightPlanDestCode;
+        cockpitPlanRwy = activeFlightPlanDestRunwayId;
+        cockpitPlanPhase = state.phase;
+        cockpitPlanMs = nowMs;
+        cockpitPlanX = state.x;
+        cockpitPlanY = state.y;
+        cockpitPlanZ = state.z;
+        cockpitPlanYaw = state.yawDeg;
+      }
+    } else {
+      cockpitPlanCache = null;
+      cockpitPlanDest = null;
+    }
+    const ilsActive =
+      state.phase === 'flying' &&
+      airlinerLastGuidance !== null &&
+      airlinerLastGuidance.inApproachCone &&
+      airlinerLastGuidance.alongM < airlinerLastGuidance.runway.aimingAlong - 20;
     airlinerCockpitCtx.runwayLabel =
       airlinerLastGuidance?.runway.label ??
       (activeFlightPlanDestCode
@@ -5065,8 +5136,17 @@ export function createHero(
       airlinerLastGuidance && Number.isFinite(airlinerLastGuidance.distToThresholdM)
         ? Math.max(0, airlinerLastGuidance.distToThresholdM / 1000)
         : null;
-    airlinerCockpitCtx.locDots = airlinerLastGuidance?.inApproachCone ? airlinerLastGuidance.localizerDots : null;
-    airlinerCockpitCtx.gsDots = airlinerLastGuidance?.inApproachCone ? airlinerLastGuidance.glideSlopeDots : null;
+    airlinerCockpitCtx.locDots = ilsActive && airlinerLastGuidance ? airlinerLastGuidance.localizerDots : null;
+    airlinerCockpitCtx.gsDots = ilsActive && airlinerLastGuidance ? airlinerLastGuidance.glideSlopeDots : null;
+    airlinerCockpitCtx.navDestCode = plan?.destCode ?? null;
+    airlinerCockpitCtx.navBearingDeg = plan?.bearingDeg ?? null;
+    airlinerCockpitCtx.navRelBearingDeg = plan?.relativeBearingDeg ?? null;
+    airlinerCockpitCtx.navDistKm = plan?.distanceKm ?? null;
+    airlinerCockpitCtx.navEtaSec = plan?.etaSec ?? null;
+    airlinerCockpitCtx.navTodKm = plan?.todDistanceKm ?? null;
+    airlinerCockpitCtx.navTodActive = Boolean(plan?.todActive);
+    airlinerCockpitCtx.runwayHeadingDeg = airlinerLastGuidance?.runway.headingDeg ?? null;
+    airlinerCockpitCtx.glideSlopeAngleDeg = ilsActive && airlinerLastGuidance ? airlinerLastGuidance.glideSlopeAngleDeg : null;
     airlinerCockpitCtx.windDirDeg = Number.isFinite(state.windDirDeg) ? (state.windDirDeg as number) : 295;
     airlinerCockpitCtx.windKt = Number.isFinite(state.windSpeedKt) ? (state.windSpeedKt as number) : 7;
     airlinerCockpitCtx.nightOverride = airlinerEfbNightOverride;
