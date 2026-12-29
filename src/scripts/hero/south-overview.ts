@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import {CLOUD_SHADOW_GLSL,ENV_GLSL,type Env} from './env';
-import type {Box} from './geo';
+import {CLOUD_SHADOW_GLSL,ENV_GLSL,type Env} from './env.ts';
+import type {Box} from './geo.ts';
 import {releaseAttributeOnUpload} from './geometry-memory.ts';
 
 export type OverviewBuilding = [number,number,number,number,number,number,number];
@@ -45,10 +45,21 @@ const OVERVIEW_VS = `varying vec3 vWorld;varying vec3 vNormal;varying vec3 vLoca
         vec4 wp=mi*vec4(p,1.);vWorld=wp.xyz;vLocal=p;
         vNormal=normalize(mat3(mi)*nLocal);gl_Position=projectionMatrix*viewMatrix*wp;}`;
 
-const OVERVIEW_SHADE_BODY = `vec3 n=normalize(vNormal);vec3 albedo=mix(vec3(.16,.16,.15),vec3(.22,.21,.19),step(.5,fract(sin(dot(floor(vWorld.xz/12.),vec2(12.9898,78.233)))*43758.5453)));
+const OVERVIEW_SHADE_BODY = `vec3 n=normalize(vNormal);float bHash=fract(sin(dot(floor(vWorld.xz/14.),vec2(12.9898,78.233)))*43758.5453);float bHash2=fract(bHash*19.37);
+        vec3 wallAlb=mix(vec3(.20,.19,.18),vec3(.32,.29,.25),bHash);
+        vec3 roofAlb=mix(vec3(.11,.12,.14),vec3(.20,.16,.14),bHash2)*mix(1.,.58,uCity);
+        vec3 albedo=n.y>.5?roofAlb:wallAlb;
         vec3 col=shade(albedo,n,vWorld,cloudShadow(vWorld));float wall=1.-step(.5,abs(n.y));
-        float window=step(.35,fract(vWorld.y/3.))*step(.4,fract((vWorld.x+vWorld.z)/5.))*wall;
-        vec3 emit=vec3(.23,.15,.075)*window*uCity*uLit*cityLightShimmer(vWorld);
+        float distCam=length(vWorld-cameraPosition);
+        float winNear=1.-smoothstep(1400.,4400.,distCam);
+        float winRow=step(.34,fract(vWorld.y/3.2));
+        float winCol=step(.36,fract((vWorld.x+vWorld.z)/4.8));
+        float roomSeed=fract(sin(dot(floor(vec2((vWorld.x+vWorld.z)/4.8,vWorld.y/3.2)),vec2(41.13,91.7)))*43758.5453);
+        float winPattern=winRow*winCol*step(.26,roomSeed);
+        float window=mix(.24+.22*bHash2,winPattern,winNear)*wall;
+        float winNight=smoothstep(.52,.86,uCity);
+        vec3 winColRgb=mix(vec3(.44,.27,.12),vec3(.42,.38,.30),smoothstep(.45,.88,bHash));
+        vec3 emit=winColRgb*window*winNight*uLit*cityLightShimmer(vWorld);
         gl_FragColor=vec4(applyHaze(col,emit,vWorld),1.);`;
 
 const FADE_DURATION = 0.45;
@@ -176,12 +187,35 @@ export function overviewBatch(env:Env,count:number) {
   };
 }
 
+/**
+ * Ground every overview building cleanly into the terrain with a subterranean foundation skirt
+ * matching `buildings.ts` (`FOOTING = 6 m`), so positive surveyed `offset` values (up to +7.5 m
+ * on terraces/embankments) and wide footprints on slopes NEVER float above coarse DEM triangles
+ * while preserving the exact roof elevation `g + offset + h`.
+ */
+function placeGroundedOverviewBox(
+  dummy: THREE.Object3D,
+  b: OverviewBuilding,
+  ground: (x: number, z: number) => number,
+) {
+  const [x, z, w, d, h, angle, offset] = b;
+  const g = ground(x, z);
+  const topY = g + offset + h;
+  const sink = Math.max(6, Math.min(10, Math.max(w, d) * 0.12));
+  const baseY = Math.min(g, g + offset) - sink;
+  const fullH = Math.max(h, topY - baseY);
+  dummy.position.set(x, baseY + fullH * 0.5, z);
+  dummy.rotation.set(0, -angle, 0);
+  dummy.scale.set(w, fullH, d);
+  dummy.updateMatrix();
+}
+
 export async function buildSouthOverview(env:Env,buildings:OverviewBuilding[],ground:(x:number,z:number)=>number) {
   const batch=overviewBatch(env,buildings.length),mesh=batch.mesh;
   const dummy=new THREE.Object3D();
   for(let i=0;i<buildings.length;i++){
-    const [x,z,w,d,h,angle,offset]=buildings[i];dummy.position.set(x,ground(x,z)+offset+h/2,z);
-    dummy.rotation.set(0,-angle,0);dummy.scale.set(w,h,d);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);
+    placeGroundedOverviewBox(dummy, buildings[i], ground);
+    mesh.setMatrixAt(i,dummy.matrix);
     if(i && i%500===0)await new Promise<void>(resolve=>setTimeout(resolve,0));
   }
   mesh.instanceMatrix.needsUpdate=true;
@@ -222,11 +256,9 @@ export async function buildTiledOverview(
     mesh.name = `overview-tile-${key}`;
     let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
     for (let i = 0; i < list.length; i++) {
-      const [x, z, w, d, h, angle, offset] = list[i];
-      dummy.position.set(x, ground(x, z) + offset + h / 2, z);
-      dummy.rotation.set(0, -angle, 0);
-      dummy.scale.set(w, h, d);
-      dummy.updateMatrix();
+      const b = list[i];
+      const [x, z, w, d] = b;
+      placeGroundedOverviewBox(dummy, b, ground);
       mesh.setMatrixAt(i, dummy.matrix);
       const r = Math.max(w, d) * 0.5;
       if (x - r < minX) minX = x - r;

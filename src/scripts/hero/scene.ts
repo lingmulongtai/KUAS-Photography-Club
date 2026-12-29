@@ -1329,6 +1329,26 @@ export function createHero(
       prefetchAbort = null;
     }
   };
+  let stratEarth: import('./stratospheric-earth').StratosphericEarthHandle | null = null;
+  let stratEarthPromise: Promise<import('./stratospheric-earth').StratosphericEarthHandle | null> | null = null;
+  const ensureStratEarth = () => {
+    if (stratEarth) return Promise.resolve(stratEarth);
+    return (stratEarthPromise ??= import('./stratospheric-earth')
+      .then(({ createStratosphericEarth }) => {
+        if (pageHidden) return null;
+        // Mount immediately without queueing behind multi-second nationwide shader warmup batches
+        // so the very first stratospheric jump renders the Japanese archipelago from takeoff.
+        const handle = createStratosphericEarth(env, () => { mustPaint = true; });
+        scene.add(handle.mesh);
+        stratEarth = handle;
+        return handle;
+      })
+      .catch((err) => {
+        stratEarthPromise = null;
+        console.warn('Stratospheric Earth backdrop unavailable', err);
+        return null;
+      }));
+  };
   let activeStratArc: {
     arc: StratosphericArc;
     elapsedSec: number;
@@ -1384,6 +1404,7 @@ export function createHero(
     const cur = activeStratArc;
     if (!cur) return;
     activeStratArc = null;
+    stratEarth?.setVisible(false);
     stratFovBoostDeg = 0;
     birdWindStreaks = 0;
     post.windStreaks.value = 0;
@@ -4180,7 +4201,19 @@ export function createHero(
     if (openingViewCenter.x < -6000) {
       schedulePostOpenUpgrade(async () => {
         await loadOverview('tamba');
-      }, -1, true);
+      }, -2, true);
+    }
+    if (
+      priorities.south === 'opening' ||
+      priorities.otokuni === 'opening' ||
+      priorities.otokuniTennozan === 'opening' ||
+      openingViewCenter.z > 4000
+    ) {
+      // Priority -2 (before forest impostors & multi-MB ensureCityRegion) so 80 KB South Kyoto /
+      // Nagaokakyo / Fushimi 3D buildings populate the plain within ~150 ms of Frame 1.
+      schedulePostOpenUpgrade(async () => {
+        await loadOverview('south');
+      }, -2, true);
     }
 
     // Split Priority 0 into individual bird-flight-pausable tasks so clicking Bird Flight right after
@@ -4858,24 +4891,28 @@ export function createHero(
       warmDeferredSurveys();
       void ensureRegionalGround?.();
     };
+    const overviewStarted = new Set<'south'|'osaka'|'north'|'tamba'>();
     async function loadOverview(area:'south'|'osaka'|'north'|'tamba') {
+      if (overviewStarted.has(area)) return;
+      overviewStarted.add(area);
       try {
         const bytes=await getOverviewFile(area);
         delete overviewFiles[area];
-        if(!bytes)return;
+        if(!bytes){overviewStarted.delete(area);return;}
         const data=JSON.parse(new TextDecoder().decode(bytes)) as {buildings:OverviewBuilding[];towers?:OverviewBuilding[];residentCount?:number};
         const {buildTiledOverview}=await getSouthOverview();
         if(area==='south'){
           const southSample=data.residentCount?data.buildings.slice(0,data.residentCount):[];
           const outerSample=data.residentCount?data.buildings.slice(data.residentCount):data.buildings;
-          if(priorities.south==='opening')await ensureResidentSouth();
+          // Install lightweight 80 KB South Kyoto / Nagaokakyo / Fushimi overview meshes immediately
+          // without blocking on multi-MB resident surveys; clearSouthSample() and refineSouthOuter()
+          // seamlessly replace them once detailed surveys finish streaming.
           if(!southResidentInstalled&&southSample.length){
             const sample=await buildTiledOverview(env,southSample,(x,z)=>hf.height(x,z));
             sample.mesh.name='south-resident-overview';
             if(southResidentInstalled)disposeGroup(sample.mesh);
             else southSampleRemove=installOverview(sample);
           }
-          if(priorities.otokuniTennozan==='opening')await ensureResidentWest('otokuni-tennozan');
           const mask=otokuniTennozanMask;
           const outerBuildings=mask?outerSample.filter(([x,z])=>!mask(x,z)):outerSample;
           const overview=await buildTiledOverview(env,outerBuildings,(x,z)=>hf.height(x,z));
@@ -4904,7 +4941,7 @@ export function createHero(
         if(area==='osaka' && regionalCityReady){
           while(osakaOverviewRemovers.length)osakaOverviewRemovers.pop()?.();
         }
-      } catch(error){console.warn(`City overview unavailable: ${area}`,error);}
+      } catch(error){overviewStarted.delete(area);console.warn(`City overview unavailable: ${area}`,error);}
     }
   })().catch((err) => { console.error('Kyoto data failed to load', err); loading.fail(err); });
 
@@ -6924,6 +6961,12 @@ export function createHero(
     driveRig?.dispose();
     driveRig = null;
     driveRigReady = false;
+    if (stratEarth) {
+      scene.remove(stratEarth.mesh);
+      stratEarth.dispose();
+      stratEarth = null;
+    }
+    stratEarthPromise = null;
     sharedShaderWarmup.dispose();
     heroAudio.dispose();
     flushPendingCaptures(null);
@@ -7899,7 +7942,7 @@ export function createHero(
     freeEase = null;
     autoOrbitActive = false;
     clearExploreMotion();
-    if (waitingForGround) { ++flightRequest; abortActiveNav(); waitingForGround = false; opts.onAreaLoading?.(false); }
+    if (activeStratArc || waitingForGround) { ++flightRequest; abortActiveNav(); waitingForGround = false; opts.onAreaLoading?.(false); }
     flight = null;
     freeRoll = 0;
     camera.up.set(0, 1, 0);
@@ -8699,6 +8742,7 @@ export function createHero(
       camera.up.set(0, 1, 0);
       updateRenderOrigin(renderOrigin, s.x, s.z);
       syncRenderOriginGroups();
+      stratEarth?.syncOrigin(renderOrigin);
       setNearPlane(Math.max(DEFAULT_NEAR, Math.min(80, s.altitudeM * 0.008)));
       stratFovBoostDeg = opts.reducedMotion || activeStratArc.holding ? 0 : s.fovBoostDeg;
       if (Math.abs(camera.fov - desiredCameraFov()) > 0.005) updateZoom();
@@ -10059,7 +10103,7 @@ export function createHero(
       }
       idleCamera.pause();
       if (rideCtrl?.active) stopRideInternal(false, false);
-      if (waitingForGround) { ++flightRequest; abortActiveNav(); waitingForGround = false; opts.onAreaLoading?.(false); }
+      if (activeStratArc || waitingForGround) { ++flightRequest; abortActiveNav(); waitingForGround = false; opts.onAreaLoading?.(false); }
       flight = null;
       const prevPos = camera.position.clone();
       const prevDir = lastTarget.clone().sub(camera.position);
@@ -10267,6 +10311,12 @@ export function createHero(
   };
 
   const settleWorldJumpView = (targetView: ViewDef) => {
+    if (activeStratArc || waitingForGround) {
+      ++flightRequest;
+      abortActiveNav();
+      waitingForGround = false;
+      opts.onAreaLoading?.(false);
+    }
     worldJumpView = targetView;
     freeRoll = 0;
     camera.up.set(0, 1, 0);
@@ -10425,7 +10475,7 @@ export function createHero(
     idleCamera.pause();
     if (enabled) {
       if (rideCtrl?.active) stopRideInternal(false, false);
-      if (waitingForGround) { ++flightRequest; abortActiveNav(); waitingForGround = false; opts.onAreaLoading?.(false); }
+      if (activeStratArc || waitingForGround) { ++flightRequest; abortActiveNav(); waitingForGround = false; opts.onAreaLoading?.(false); }
       flight = null; resetLook(); freePosition.copy(camera.position); freeCenter.copy(freePosition);
       if (Math.hypot(freePosition.x - lastTerrainCenterX, freePosition.z - lastTerrainCenterZ) > 350) {
         terrainRecenter?.(freePosition, true);
@@ -11572,6 +11622,12 @@ export function createHero(
             resolve,
           };
         });
+        void ensureStratEarth().then((earth) => {
+          if (!earth || !activeStratArc || activeStratArc.request !== request) return;
+          earth.beginCorridor(fromGeo.lat, fromGeo.lon, toGeo.lat, toGeo.lon);
+          earth.syncOrigin(renderOrigin);
+          mustPaint = true;
+        });
         mustPaint = true;
       }
 
@@ -12563,7 +12619,7 @@ export function createHero(
         }
       }
       if (kyotoLamps) {
-        kyotoLamps.visible = renderOrigin.inKansai && env.uCity.value > 0.01 && camera.position.lengthSq() < 65000 * 65000;
+        kyotoLamps.visible = renderOrigin.inKansai && env.uCity.value > 0.50 && camera.position.lengthSq() < 65000 * 65000;
       }
       if (bonfirePoints) {
         bonfirePoints.visible = renderOrigin.inKansai && env.uCity.value > 0.01;
@@ -12732,10 +12788,13 @@ export function createHero(
       trueMetricGroup.visible = nwWarmupComplete && (nwZoneActive || nwHasResident);
       const camAglNow = Math.max(0, camWorldPos.y - camGroundYNow);
       // Keep far/near <= 100,000:1 during low-angle Cat Walk (near = 0.28 m -> far = 28 km)
-      // so 24-bit depth never saturates >= 0.99999 across mid-distant skylines or mountains.
-      const targetFar = birdFlying && (flightVehicle === 'cat' || flightVehicle === 'car')
-        ? (flightVehicle === 'car' ? 32000 : 28000)
-        : Math.max(150000, effectiveHorizonFar(adaptiveQuality.tier, camAglNow) + 45000);
+      // so 24-bit depth never saturates >= 0.99999 across mid-distant skylines or mountains;
+      // during stratospheric arcs ensure far >= 265 km so the archipelago Earth plane never hard-clips.
+      const targetFar = activeStratArc
+        ? Math.max(265000, effectiveHorizonFar(adaptiveQuality.tier, camAglNow) + 45000)
+        : (birdFlying && (flightVehicle === 'cat' || flightVehicle === 'car')
+          ? (flightVehicle === 'car' ? 32000 : 28000)
+          : Math.max(150000, effectiveHorizonFar(adaptiveQuality.tier, camAglNow) + 45000));
       if (Math.abs(camera.far - targetFar) > 4000) {
         camera.far = targetFar;
         camera.updateProjectionMatrix();
