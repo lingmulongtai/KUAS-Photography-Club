@@ -45,9 +45,18 @@ import type { MinimapData } from './place-name';
 import {
   createArrivalTracker,
   loadArrivalBannerEnabled,
+  sampleAreaWithCoastalFallback,
   saveArrivalBannerEnabled,
   type AreaSample,
 } from './arrival-banner';
+import {
+  clearTravelSave,
+  createTravelAutoSaver,
+  formatSavedTripLabel,
+  loadTravelSave,
+  type SavedTravelState,
+  type TravelSaveMode,
+} from './travel-save';
 import type { AtlasRegionPresetId, MinimapController, MinimapFlightPlan, MinimapHitResult, MinimapMarkerCategory, MinimapPose, MinimapZoomMode } from './minimap';
 import { createMinimalFullscreenSync } from './minimal-fullscreen';
 import {
@@ -439,6 +448,7 @@ export async function startHome(driver?: SceneDriver) {
   let ensureHeroTour: () => Promise<HeroTourHandle | null> = async () => null;
   // Declared before the tour hookup: a tour resumed from session calls onOpenChange during connectHeroTour.
   let demo: ReturnType<SceneDriver['createHero']> | null = null;
+  let syncResumeTripOffer: () => void = () => {};
   const updateExploreGuide = () => {
     const exploring = hero.classList.contains('is-exploring');
     const visible = exploring && exploreGuideOpen;
@@ -468,6 +478,7 @@ export async function startHome(driver?: SceneDriver) {
       refreshCustomScrollbars(skyChip);
       requestAnimationFrame(() => refreshCustomScrollbars(skyChip));
     }
+    syncResumeTripOffer();
     demo?.invalidateLabels?.();
   };
   exploreHelp.addEventListener('click', () => {
@@ -998,7 +1009,58 @@ export async function startHome(driver?: SceneDriver) {
   const eagleCtrls = hero.querySelector<HTMLElement>('[data-eagle-ctrls]');
   const airlinerCtrls = hero.querySelector<HTMLElement>('[data-airliner-ctrls]');
   const eagleLandBtn = hero.querySelector<HTMLButtonElement>('[data-eagle-land-btn]');
+  const driveLightsBtn = hero.querySelector<HTMLButtonElement>('[data-drive-lights-btn]');
   const eagleBadge = hero.querySelector<HTMLElement>('[data-eagle-badge]');
+  const resumeTripChip = hero.querySelector<HTMLElement>('[data-resume-trip]');
+  const resumeTripBtn = hero.querySelector<HTMLButtonElement>('[data-resume-trip-btn]');
+  const resumeTripLabel = hero.querySelector<HTMLElement>('[data-resume-trip-label]');
+  const resumeTripClose = hero.querySelector<HTMLButtonElement>('[data-resume-trip-close]');
+  const travelAutoSaver = createTravelAutoSaver({ minIntervalMs: 3000 });
+  let savedTripOffer: SavedTravelState | null = !hasShareHash ? loadTravelSave() : null;
+  let resumeTripDismissed = false;
+  let resumingSavedTrip = false;
+  let suppressAutoSaveFromShare = hasShareHash;
+  syncResumeTripOffer = () => {
+    if (!resumeTripChip) return;
+    const canShow = Boolean(
+      sceneReady &&
+      savedTripOffer &&
+      !resumeTripDismissed &&
+      !hasShareHash &&
+      !skyOpen &&
+      !birdActive &&
+      !cinemaActive &&
+      !minimalActive &&
+      !rideActive &&
+      !cameraActive &&
+      card.hidden &&
+      spotCard.hidden &&
+      !hero.classList.contains('is-exploring') &&
+      !hero.classList.contains('no-3d') &&
+      !(heroTour?.isOpen()),
+    );
+    if (canShow && savedTripOffer && resumeTripLabel) {
+      resumeTripLabel.textContent = formatSavedTripLabel(savedTripOffer, en);
+    }
+    resumeTripChip.hidden = !canShow;
+  };
+  resumeTripBtn?.addEventListener('click', (e) => {
+    if (!demo || !savedTripOffer) return;
+    const trip = savedTripOffer;
+    resumeTripDismissed = true;
+    resumingSavedTrip = true;
+    syncResumeTripOffer();
+    void demo.resumeSavedTrip(trip).finally(() => {
+      resumingSavedTrip = false;
+    });
+    if (e.detail > 0) resumeTripBtn.blur();
+  });
+  resumeTripClose?.addEventListener('click', () => {
+    resumeTripDismissed = true;
+    savedTripOffer = null;
+    clearTravelSave();
+    syncResumeTripOffer();
+  });
   const airportApproachSelect = hero.querySelector<HTMLSelectElement>('[data-airport-approach-select]');
   const airportApproachCustom = airportApproachSelect
     ? enhanceSelect(airportApproachSelect, {
@@ -1295,6 +1357,19 @@ export async function startHome(driver?: SceneDriver) {
       if (airlinerCamBtn.title !== tip) airlinerCamBtn.title = tip;
       return;
     }
+    if (vehicle === 'car') {
+      const isHood = camMode === 'hood';
+      setText(
+        airlinerCamBtn,
+        en ? (isHood ? 'Hood' : 'Chase') : (isHood ? 'ボンネット' : '追尾'),
+      );
+      setAttr(airlinerCamBtn, 'aria-pressed', String(isHood));
+      const tip = en
+        ? 'Toggle Chase / Hood camera (C/V · right-drag 360°)'
+        : '追尾 / ボンネット切替 (C/V · 右ドラッグ360°)';
+      if (airlinerCamBtn.title !== tip) airlinerCamBtn.title = tip;
+      return;
+    }
     const isFirstPerson = camMode === 'cockpit' || camMode === 'first-person';
     setText(
       airlinerCamBtn,
@@ -1314,17 +1389,19 @@ export async function startHome(driver?: SceneDriver) {
     const active = Boolean(snap && snap.flying);
     const isAirliner = active && snap!.vehicle === 'airliner';
     const isCat = active && snap!.vehicle === 'cat';
+    const isCar = active && snap!.vehicle === 'car';
     const camMode: FlightCameraModeExt = ext?.cameraMode ?? 'chase';
     if (hero.classList.contains('is-airliner') !== isAirliner) {
       hero.classList.toggle('is-airliner', isAirliner);
     }
-    const nextVehicle: FlightVehicle = isAirliner ? 'airliner' : isCat ? 'cat' : 'eagle';
+    const nextVehicle: FlightVehicle = isAirliner ? 'airliner' : isCat ? 'cat' : isCar ? 'car' : 'eagle';
     if (birdHud && birdHud.dataset.vehicle !== nextVehicle) birdHud.dataset.vehicle = nextVehicle;
     vehicleBtns.forEach((btn) => {
       const v = btn.dataset.flightVehicle as FlightVehicle | undefined;
       setAttr(btn, 'aria-pressed', String(active ? v === snap!.vehicle : v === 'eagle'));
     });
     setHidden(eagleCtrls, isAirliner);
+    setHidden(driveLightsBtn, !isCar);
     setHidden(airlinerCtrls, !isAirliner);
     setHidden(flightApproachHud, !isAirliner);
     setHidden(flightCamMenuBtn, !isAirliner);
@@ -1382,6 +1459,34 @@ export async function startHome(driver?: SceneDriver) {
         if (birdBrakeBtn) setHidden(birdBrakeBtn, true);
         if (eagleBadge) {
           setText(eagleBadge, en ? 'CAT VIEW · 34cm' : '猫目線 · 地上34cm');
+          eagleBadge.classList.remove('is-thermal');
+          setHidden(eagleBadge, false);
+        }
+        return;
+      }
+      if (isCar) {
+        const cruiseOn = Boolean(snap.driveCruise);
+        const lightsOn = Boolean(snap.driveHeadlights);
+        const kmh = snap.driveKmh ?? Math.round(snap.speedMps * 3.6);
+        if (eagleLandBtn) {
+          setText(eagleLandBtn, en ? (cruiseOn ? 'Cruise ON' : 'Cruise') : (cruiseOn ? '巡航 ON' : 'オート巡航'));
+          setAttr(eagleLandBtn, 'aria-pressed', String(cruiseOn));
+          eagleLandBtn.title = en ? 'Toggle auto-cruise (Space)' : 'オート巡航切替 (Space)';
+        }
+        if (driveLightsBtn) {
+          setText(driveLightsBtn, en ? (lightsOn ? 'Lights ON' : 'Lights') : (lightsOn ? 'ライト ON' : 'ライト'));
+          setAttr(driveLightsBtn, 'aria-pressed', String(lightsOn));
+        }
+        setText(birdBoostBtn, en ? 'Accel' : '加速');
+        if (birdBrakeBtn) {
+          setHidden(birdBrakeBtn, false);
+          setText(birdBrakeBtn, en ? 'Brake' : 'ブレーキ');
+        }
+        if (eagleBadge) {
+          const parts = [`${kmh} km/h`];
+          if (cruiseOn) parts.push(en ? 'CRUISE' : 'オート巡航');
+          if (lightsOn) parts.push(en ? 'LIGHTS' : 'ライト点灯');
+          setText(eagleBadge, parts.join(' · '));
           eagleBadge.classList.remove('is-thermal');
           setHidden(eagleBadge, false);
         }
@@ -1866,7 +1971,18 @@ export async function startHome(driver?: SceneDriver) {
       if (v === 'eagle') btn.textContent = en ? 'Eagle' : 'ワシ';
       else if (v === 'airliner') btn.textContent = en ? 'Airliner' : '旅客機';
       else if (v === 'cat') btn.textContent = en ? 'Cat' : 'ネコ';
+      else if (v === 'car') btn.textContent = en ? 'Drive' : '車';
     });
+    if (driveLightsBtn) {
+      driveLightsBtn.title = en ? 'Toggle headlights (L)' : 'ヘッドライト切替 (L)';
+      if (lastFlightSnap?.vehicle === 'car') {
+        driveLightsBtn.textContent = en
+          ? (lastFlightSnap.driveHeadlights ? 'Lights ON' : 'Lights')
+          : (lastFlightSnap.driveHeadlights ? 'ライト ON' : 'ライト');
+      } else {
+        driveLightsBtn.textContent = en ? 'Lights' : 'ライト';
+      }
+    }
     if (airlinerWarpBtn) {
       airlinerWarpBtn.textContent = en ? 'Warp' : '高速巡航';
       airlinerWarpBtn.setAttribute('aria-pressed', String(Boolean(lastFlightSnap?.warpArmed ?? lastFlightSnap?.cruiseWarp)));
@@ -2553,6 +2669,7 @@ export async function startHome(driver?: SceneDriver) {
     card.hidden = mode !== 'campus' || exploring || cinemaActive || minimalActive || birdActive;
     spotCard.hidden = !atSpot || exploring || cinemaActive || minimalActive || birdActive || cameraActive;
     if (!card.hidden || !spotCard.hidden) hideSpotWorksCta();
+    syncResumeTripOffer();
     if (!spotCard.hidden) {
       refreshCustomScrollbars(spotThumbs);
       requestAnimationFrame(() => refreshCustomScrollbars(spotThumbs));
@@ -2687,6 +2804,7 @@ export async function startHome(driver?: SceneDriver) {
           },
           onOpenChange: () => {
             updateExploreGuide();
+            syncResumeTripOffer();
           },
           onInvalidateLabels: () => {
             demo?.invalidateLabels?.();
@@ -2869,7 +2987,7 @@ export async function startHome(driver?: SceneDriver) {
           try { localStorage.setItem(openingKey,panorama); } catch { /* Random selection still works. */ }
           if (!stopRefraction.length) stopRefraction = [mountGlassRefraction(viewBar), mountGlassRefraction(hero.querySelector<HTMLElement>('.time-thumb')!)];
           document.dispatchEvent(new Event('hero:ready'));
-          sceneReady=true; syncSpaceMouseVisibility(); updateExploreGuide(); offerFirstVisitTour();
+          sceneReady=true; syncSpaceMouseVisibility(); updateExploreGuide(); offerFirstVisitTour(); syncResumeTripOffer();
           const warmTripLinkHelpers = () => {
             void loadViewShare();
             void loadSpotWorks();
@@ -2882,6 +3000,7 @@ export async function startHome(driver?: SceneDriver) {
         onExplore: enabled=>{
           if (enabled) closeTour(false);
           hero.classList.toggle('is-exploring',enabled);exploreToggle.setAttribute('aria-pressed',String(enabled));
+          syncResumeTripOffer();
           labelExplore(enabled);
           dockExploreBtn?.setAttribute('aria-pressed', String(enabled));
           exploreGuideOpen = false;
@@ -2902,6 +3021,7 @@ export async function startHome(driver?: SceneDriver) {
           } else {
             pendingPostFlightWorksCheck = false;
             if (!card.hidden || !spotCard.hidden) hideSpotWorksCta();
+    syncResumeTripOffer();
             if (!minimalActive && !cinemaActive && !birdActive) clearTelemetry();
           }
           demo?.invalidateLabels?.();
@@ -2910,6 +3030,7 @@ export async function startHome(driver?: SceneDriver) {
           birdActive = flying;
           if (flying) closeTour(false);
           hero.classList.toggle('is-flying', flying);
+          syncResumeTripOffer();
           birdToggle?.setAttribute('aria-pressed', String(flying));
           if (birdHud) birdHud.hidden = !flying;
           if (birdBoostBtn) {
@@ -3038,6 +3159,7 @@ export async function startHome(driver?: SceneDriver) {
               flightTouchdownCard?.hidden ? null : rectOf(flightTouchdownCard),
               flightReplayBar?.hidden ? null : rectOf(flightReplayBar),
               eagleBadge?.hidden ? null : rectOf(eagleBadge),
+              resumeTripChip?.hidden ? null : rectOf(resumeTripChip),
               card.hidden ? null : rectOf(card),
               spotCard.hidden ? null : rectOf(spotCard),
               rectOf(siteHeader),
@@ -3105,7 +3227,33 @@ export async function startHome(driver?: SceneDriver) {
         areaLoading: areaLoadingActive,
         suppressed,
       });
-      if (arrived) showArrivalBanner(arrived);
+      if (arrived) {
+        showArrivalBanner(arrived);
+      }
+    }
+    if (
+      (birdActive || hero.classList.contains('is-exploring')) &&
+      !cinemaActive &&
+      !minimalActive &&
+      !rideActive &&
+      !areaLoadingActive &&
+      !resumingSavedTrip &&
+      !suppressAutoSaveFromShare
+    ) {
+      const saveMode: TravelSaveMode = birdActive ? (demo?.vehicle ?? 'eagle') : 'free';
+      const loc = toLocal(t.lat, t.lon);
+      const area = sampleAreaWithCoastalFallback(loc.x, loc.z, getMinimapRegionData());
+      const jumpLabel = demo?.worldJumpLabel ? (en ? demo.worldJumpLabel.en : demo.worldJumpLabel.ja) : '';
+      const resolvedPlace = area ? (en ? area.primaryEn : area.primaryJa) : jumpLabel;
+      travelAutoSaver.record({
+        lat: t.lat,
+        lon: t.lon,
+        altM: t.altitudeM,
+        headingDeg: t.headingDeg,
+        pitchDeg: t.pitchDeg,
+        mode: saveMode,
+        placeName: resolvedPlace,
+      });
     }
   };
   const clearTelemetry = () => {
@@ -3462,9 +3610,13 @@ export async function startHome(driver?: SceneDriver) {
     else if (document.hidden) {
       releaseWakeLock();
       hideArrivalBanner(true);
+      travelAutoSaver.flush();
     }
   });
-  window.addEventListener('pagehide', releaseWakeLock);
+  window.addEventListener('pagehide', () => {
+    releaseWakeLock();
+    travelAutoSaver.flush();
+  });
 
   document.addEventListener('home:language', () => {
     en = hero.dataset.lang === 'en';
@@ -3483,6 +3635,7 @@ export async function startHome(driver?: SceneDriver) {
     syncRideLabels();
     syncBirdLabels();
     syncSpaceMouseLabels();
+    syncResumeTripOffer();
     if (demo) syncSpaceMouseUI(demo.spaceMouse.getStatus(), demo.spaceMouse.getSettings());
     if (sceneReady && demo) describeView(demo.mode, viewArrived);
     showTimeStatus(shown());
@@ -3950,12 +4103,16 @@ export async function startHome(driver?: SceneDriver) {
     btn.addEventListener('click', (e) => {
       const v = btn.dataset.flightVehicle as FlightVehicle | undefined;
       if (!demo || !v) return;
+      suppressAutoSaveFromShare = false;
       void demo.setFlightVehicle(v);
       if (e.detail > 0) btn.blur();
     }),
   );
   if (eagleLandBtn) {
+    let holdingEagleBrake = false;
     const releaseEagleBrake = (e?: Event) => {
+      if (!holdingEagleBrake) return;
+      holdingEagleBrake = false;
       eagleLandBtn.classList.remove('is-held');
       demo?.setFlightBrake(false);
       if (e instanceof PointerEvent && eagleLandBtn.hasPointerCapture(e.pointerId)) {
@@ -3964,12 +4121,16 @@ export async function startHome(driver?: SceneDriver) {
     };
     eagleLandBtn.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
+      if (lastFlightSnap?.vehicle === 'car') {
+        return;
+      }
       if (lastFlightSnap?.vehicle === 'cat' || (lastFlightSnap?.vehicle === 'eagle' && lastFlightSnap.eaglePhase === 'landed')) {
         demo?.triggerFlightTakeoff();
         return;
       }
       e.preventDefault();
       try { eagleLandBtn.setPointerCapture(e.pointerId); } catch { /* synthetic event */ }
+      holdingEagleBrake = true;
       eagleLandBtn.classList.add('is-held');
       demo?.setFlightBrake(true);
     });
@@ -3977,12 +4138,18 @@ export async function startHome(driver?: SceneDriver) {
       eagleLandBtn.addEventListener(ev, releaseEagleBrake);
     }
     eagleLandBtn.addEventListener('click', (e) => {
-      if (e.detail === 0 && (lastFlightSnap?.vehicle === 'cat' || (lastFlightSnap?.vehicle === 'eagle' && lastFlightSnap.eaglePhase === 'landed'))) {
+      if (lastFlightSnap?.vehicle === 'car') {
+        demo?.toggleDriveCruise();
+      } else if (e.detail === 0 && (lastFlightSnap?.vehicle === 'cat' || (lastFlightSnap?.vehicle === 'eagle' && lastFlightSnap.eaglePhase === 'landed'))) {
         demo?.triggerFlightTakeoff();
       }
       if (e.detail > 0) eagleLandBtn.blur();
     });
   }
+  driveLightsBtn?.addEventListener('click', (e) => {
+    demo?.toggleDriveHeadlights();
+    if (e.detail > 0) driveLightsBtn.blur();
+  });
   const selectedApproachRunway = () => airportApproachSelect?.value || 'itm-32L';
   const retryRunwayId = () =>
     lastFlightSnap?.lastTouchdownRunwayId ?? lastFlightSnap?.approachRunwayId ?? selectedApproachRunway();

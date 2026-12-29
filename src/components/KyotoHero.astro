@@ -636,6 +636,15 @@ const kuasGalleryHref =
     </div>
   </aside>
 
+  <aside class="resume-trip-chip" data-resume-trip role="region" aria-label={en ? 'Resume previous journey' : '前回の旅を再開'} hidden>
+    <button type="button" class="resume-trip-btn" data-resume-trip-btn>
+      <span class="resume-trip-dot" aria-hidden="true"></span>
+      <span class="resume-trip-label" data-resume-trip-label>{en ? 'Resume journey' : '前回の続きから'}</span>
+      <span class="resume-trip-arrow" aria-hidden="true">→</span>
+    </button>
+    <button type="button" class="resume-trip-close" data-resume-trip-close aria-label={en ? 'Dismiss resume prompt' : '再開チップを閉じる'}>×</button>
+  </aside>
+
   <aside class="spot-works-cta" data-spot-works-cta role="region" aria-label={en ? 'Club photos from this spot' : 'この場所の写真部作品'} hidden>
     <a class="spot-works-link" data-spot-works-link href={local('/trips/')}>
       <span class="spot-works-spot" data-spot-works-spot></span>
@@ -652,6 +661,7 @@ const kuasGalleryHref =
       <button type="button" class="flight-seg-btn" data-flight-vehicle="eagle" aria-pressed="true">{en ? 'Eagle' : 'ワシ'}</button>
       <button type="button" class="flight-seg-btn" data-flight-vehicle="airliner" aria-pressed="false">{en ? 'Airliner' : '旅客機'}</button>
       <button type="button" class="flight-seg-btn" data-flight-vehicle="cat" aria-pressed="false">{en ? 'Cat' : 'ネコ'}</button>
+      <button type="button" class="flight-seg-btn" data-flight-vehicle="car" aria-pressed="false">{en ? 'Drive' : '車'}</button>
     </div>
     <div class="flight-eagle-ctrls" data-eagle-ctrls>
       <label class="bird-speed">
@@ -660,6 +670,7 @@ const kuasGalleryHref =
         <strong class="bird-speed-val num" data-bird-speed-val>×1.0</strong>
       </label>
       <button type="button" class="flight-hud-btn" data-eagle-land-btn title={en ? 'Hold B to slow and land; press Space to take off' : 'B長押しで減速・着地、Spaceで離陸'}>{en ? 'Slow/Land' : '減速・着地'}</button>
+      <button type="button" class="flight-hud-btn" data-drive-lights-btn aria-pressed="false" title={en ? 'Toggle headlights (L)' : 'ヘッドライト切替 (L)'} hidden>{en ? 'Lights' : 'ライト'}</button>
     </div>
     <div class="flight-airliner-ctrls" data-airliner-ctrls hidden>
       <div class="flight-airliner-row flight-airliner-row--nav">
@@ -5311,7 +5322,7 @@ const kuasGalleryHref =
   @media (pointer: coarse), (max-width: 900px) {
     .bird-boost-btn:not([hidden]),
     .bird-brake-btn:not([hidden]) { display: inline-flex; }
-    .hero.is-flying .bird-hud:not([data-vehicle='cat']) [data-eagle-land-btn] { display: none; }
+    .hero.is-flying .bird-hud:not([data-vehicle='cat']):not([data-vehicle='car']) [data-eagle-land-btn] { display: none; }
   }
   @media (max-width: 900px) and (min-width: 761px) {
     .bird-toggle {
@@ -6181,6 +6192,84 @@ const kuasGalleryHref =
       font-size: 10px;
     }
   }
+
+  /* Wave N: compact non-intrusive resume-last-trip chip (aligned right cleanly above .sky-toggle, zero overlap) */
+  .resume-trip-chip {
+    position: absolute;
+    z-index: 6;
+    right: var(--gutter);
+    bottom: calc(clamp(40px, 6vw, 72px) + 50px);
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    max-width: min(calc(100vw - 28px), 340px);
+    padding: 3px 5px 3px 11px;
+    border: 1.6px solid var(--sketch-stroke);
+    border-radius: var(--sketch-radius-pill);
+    background: var(--sketch-fill);
+    color: var(--sketch-ink);
+    box-shadow: var(--sketch-shadow);
+  }
+  @media (max-width: 900px) {
+    .resume-trip-chip {
+      bottom: auto;
+      top: calc(env(safe-area-inset-top, 0px) + 12px);
+    }
+  }
+  .resume-trip-chip[hidden],
+  .hero.is-sky-open .resume-trip-chip,
+  .hero.is-exploring .resume-trip-chip,
+  .hero.is-flying .resume-trip-chip,
+  .hero.is-cinema .resume-trip-chip,
+  .hero.is-minimal .resume-trip-chip,
+  .hero.is-riding .resume-trip-chip,
+  .hero.is-camera .resume-trip-chip,
+  .no-3d .resume-trip-chip { display: none; }
+  .resume-trip-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    min-height: 28px;
+    padding: 2px 4px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: 700 12px/1.25 var(--body);
+    cursor: pointer;
+  }
+  .resume-trip-btn:hover { color: var(--sketch-accent); }
+  .resume-trip-btn:focus-visible { outline: 2px solid var(--sketch-accent); outline-offset: 2px; border-radius: 6px; }
+  .resume-trip-dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--sketch-accent);
+  }
+  .resume-trip-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .resume-trip-arrow { flex: none; opacity: 0.72; }
+  .resume-trip-close {
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--sketch-muted);
+    font: 700 14px/1 var(--body);
+    cursor: pointer;
+  }
+  .resume-trip-close:hover { background: var(--sketch-fill-hover); color: var(--sketch-ink); }
+  .resume-trip-close:focus-visible { outline: 2px solid var(--sketch-accent); outline-offset: 1px; }
 
   /* Track G: non-intrusive post-landing / post-flight club works CTA */
   .spot-works-cta {
