@@ -153,7 +153,8 @@ export const HIGH_CLOUD_V2_GLSL = /* glsl */ `
     if (t <= 1. || t >= maxDist) return vec4(0.);
     vec3 pos = ro + rd * t;
     float dist = length(pos.xz - ro.xz);
-    if (dist > 70000.) return vec4(0.);
+    float maxHoriz = mix(70000., 155000., smoothstep(2500., 6500., ro.y));
+    if (dist > maxHoriz) return vec4(0.);
     vec2 p = pos.xz * K * .6 - uWind * 1.6 + uOffset * 1.7;
     float a;
     if (cirrus){
@@ -175,7 +176,7 @@ export const HIGH_CLOUD_V2_GLSL = /* glsl */ `
     }
     // Fade gently when passing right through the layer altitude, near horizontal graze, and toward the horizon
     float sheetFade = smoothstep(25., 260., abs(dy));
-    a *= sheetFade * smoothstep(.002, .012, abs(rd.y)) * (1. - smoothstep(30000., 70000., dist));
+    a *= sheetFade * smoothstep(.002, .012, abs(rd.y)) * (1. - smoothstep(maxHoriz * .45, maxHoriz, dist));
     if (a < .002) return vec4(0.);
     float mu = dot(rd, uSunDir);
     float aboveLayer = smoothstep(0., 350., ro.y - y);

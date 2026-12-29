@@ -97,11 +97,11 @@ export function shouldUseStratosphericArc(
   return Number.isFinite(distanceM) && distanceM >= STRATOSPHERIC_MIN_DIST_M;
 }
 
-/** Compute arc peak altitude (ASL metres) scaled to horizontal distance (jet / lower-stratosphere band so coastlines remain vivid). */
+/** Compute arc peak altitude (ASL metres) scaled to horizontal distance (jet cruising band so Japanese cities & coastlines stay vivid below). */
 export function computeStratosphericPeakAltM(distanceM: number, baseMaxY: number): number {
   const safeDist = Math.max(STRATOSPHERIC_MIN_DIST_M, Number.isFinite(distanceM) ? distanceM : STRATOSPHERIC_MIN_DIST_M);
   const safeBase = Number.isFinite(baseMaxY) ? Math.max(0, baseMaxY) : 0;
-  const climbAdd = clamp(safeDist * 0.032, 3_800, 12_500);
+  const climbAdd = clamp(safeDist * 0.021, 3_800, 8_200);
   return Math.max(safeBase + 2_200, climbAdd);
 }
 
@@ -204,28 +204,28 @@ export function sampleStratosphericArc(
   const climbSpan = Math.max(0, arc.peakAltM - baseLineY);
   const y = baseLineY + climbSpan * altWeight;
 
-  // Look target smoothly leads forward across the archipelago during cruise,
-  // then locks seamlessly onto the arrival look target during descent.
+  // Look target angles gently downward across the archipelago ahead during cruise so coastlines,
+  // bays, and glowing Japanese cities fill the lower half of the window, then eases onto arrival target.
   const leadT = smootherstep(clamp(t * 1.12, 0, 1));
-  const midLookX = lerp(arc.fromX, arc.toX, clamp(horizT + 0.22, 0, 1));
-  const midLookZ = lerp(arc.fromZ, arc.toZ, clamp(horizT + 0.22, 0, 1));
-  const midLookY = Math.max(0, baseLineY * 0.25);
+  const midLookX = lerp(arc.fromX, arc.toX, clamp(horizT + 0.12, 0, 1));
+  const midLookZ = lerp(arc.fromZ, arc.toZ, clamp(horizT + 0.12, 0, 1));
+  const midLookY = 0;
 
   const cruiseLookBlend = Math.sin(t * Math.PI);
   const directLookX = lerp(arc.fromLookX, arc.toLookX, leadT);
   const directLookY = lerp(arc.fromLookY, arc.toLookY, leadT);
   const directLookZ = lerp(arc.fromLookZ, arc.toLookZ, leadT);
 
-  const lookX = lerp(directLookX, midLookX, cruiseLookBlend * 0.65);
-  const lookY = lerp(directLookY, midLookY, cruiseLookBlend * 0.7);
-  const lookZ = lerp(directLookZ, midLookZ, cruiseLookBlend * 0.65);
+  const lookX = lerp(directLookX, midLookX, cruiseLookBlend * 0.72);
+  const lookY = lerp(directLookY, midLookY, cruiseLookBlend * 0.82);
+  const lookZ = lerp(directLookZ, midLookZ, cruiseLookBlend * 0.72);
 
-  // Speed-line intensity peaks in climb/cruise and tapers cleanly to 0 before landing.
+  // Subtle peripheral speed lines peak cleanly in climb/cruise without obscuring the archipelago & clouds.
   let speedLineIntensity = 0;
   if (t > 0.04 && t < 0.92) {
     const rise = smootherstep((t - 0.04) / 0.18);
     const fall = 1 - smootherstep((t - 0.72) / 0.20);
-    speedLineIntensity = clamp(rise * fall * 0.46, 0, 0.5);
+    speedLineIntensity = clamp(rise * fall * 0.38, 0, 0.5);
   }
 
   // Subtle dynamic FOV widening (0..+11 deg) during high-altitude cruise.

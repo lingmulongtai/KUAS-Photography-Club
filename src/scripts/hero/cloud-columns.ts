@@ -43,11 +43,12 @@ export const CLOUD_COLUMN_GLSL = /* glsl */ `
       if (n + .12 < emptyBelow) return emptyField;
       n += vnoise(p * 24. - 1.7) * .12;
     } else if (deck()){
-      // long rolls broken into cells
-      vec2 q = mat2(.87, -.5, .5, .87) * p;
-      n = vnoise(q * vec2(2.6, 7.)) * .45 + vnoise(p * 13. + 3.1) * .35;
-      if (n + .2 < emptyBelow) return emptyField;
-      n += vnoise(p * 31. - 1.7) * .2;
+      // Organic multi-angle stratocumulus patches & billowy decks (no rigid parallel stripe rolls from above)
+      vec2 q1 = mat2(.87, -.5, .5, .87) * p;
+      vec2 q2 = mat2(.62, .78, -.78, .62) * p;
+      n = vnoise(q1 * vec2(2.7, 3.5) + 1.1) * .38 + vnoise(q2 * vec2(5.1, 6.2) - 2.4) * .26 + vnoise(p * 13. + 3.1) * .22;
+      if (n + .14 < emptyBelow) return emptyField;
+      n += vnoise(p * 27. - 1.7) * .14;
     } else {
       // Keep towering clouds horizontally broad yet well-populated across the summer horizon.
       float f = isStyle(1.) ? 1.55 : isStyle(3.) ? .52 : isStyle(4.) ? .36 : .92;
@@ -129,6 +130,69 @@ export const CLOUD_COLUMN_LOOKUP = /* glsl */ `
   }
   // The maximum includes the bilinear footprint on all four sides of the block.
   // Use only unmixed pages. Towers displace their sample coordinates with height.
+  bool emptyColumnRun(vec2 local, vec2 dir, float height, float slope, float remaining, out float run){
+    vec2 fromEye = abs(local-uColumnEye);
+    float r = max(fromEye.x, fromEye.y);
+    run = min(remaining, 384.);
+    bool nearPage = r < 128. - ${BLOCK}./3.;
+    if ((!nearPage && r < 148. + ${BLOCK}.) || max(abs(local.x),abs(local.y)) >= ${SIZE / 2 - BLOCK - 1}.) return false;
+    float scale = nearPage ? 3. : 1.;
+    vec2 blockPos = (local * scale + ${SIZE / 2}.) / ${BLOCK}.;
+    vec2 cell = floor(blockPos), f = fract(blockPos);
+    vec2 edge = mix(f, 1.-f, step(vec2(0.), dir));
+    vec2 metres = edge * ${CELL_METRES * BLOCK}. / (scale * max(abs(dir), vec2(1e-9)));
+    run = min(remaining, min(dir.x == 0. ? remaining : metres.x, dir.y == 0. ? remaining : metres.y));
+    ivec2 tile = ivec2(cell) + ivec2(nearPage ? 0 : ${SIZE / BLOCK}, 0);
+    float ceiling = texelFetch(uColumnCeilings, tile, 0).r;
+    return ceiling == 0. || min(height, height + slope*run) > ceiling + 1./255.;
+  }
+`;
+
+/**
+ * V2 column lookup (kept separate from frozen `CLOUD_COLUMN_LOOKUP` so legacy `v2 = false` stays
+ * byte-identical): smoothly feathers past the 49 km baked column map into a matching procedural
+ * macro cloud field so stratospheric cruise views render continuous clouds out to 135 km.
+ */
+export const CLOUD_COLUMN_LOOKUP_V2 = /* glsl */ `
+  uniform float uStyle, uCover, uClear;
+  uniform sampler2D uCloudColumns;
+  uniform sampler2D uColumnCeilings;
+  uniform vec2 uColumnAnchor, uColumnEye;
+  uniform bool uColumnsReady;
+  const float outerColumnMetres = ${CELL_METRES}.;
+  bool isStyle(float s){ return abs(uStyle - s) < .5; }
+  vec3 lookupColumn(vec2 p){
+    if (uCover <= .005) return vec3(0.);
+    vec2 local = p * ${GRID} - uColumnAnchor;
+    float edgeDist = max(abs(local.x), abs(local.y));
+    vec3 baked = vec3(0.);
+    float bakedW = 0.;
+    if (uColumnsReady && edgeDist < ${SIZE / 2 - .5}) {
+      vec2 fromEye = abs(local - uColumnEye);
+      float farWeight = smoothstep(128., 148., max(fromEye.x, fromEye.y));
+      vec2 uvScale = vec2(1./${2 * SIZE}., 1./${SIZE}.);
+      vec3 nearColumn = vec3(0.);
+      if (farWeight < 1.) nearColumn = textureLod(uCloudColumns, (3.*local + ${SIZE / 2}.) * uvScale, 0.).rgb;
+      if (farWeight <= 0.) {
+        baked = nearColumn;
+      } else {
+        vec2 outer = local + vec2(${SIZE * 1.5}., ${SIZE / 2}.);
+        baked = mix(nearColumn, textureLod(uCloudColumns, outer * uvScale, 0.).rgb, farWeight);
+      }
+      bakedW = 1. - smoothstep(${SIZE / 2 - 58}., ${SIZE / 2 - 2}., edgeDist);
+      if (bakedW >= .999) return baked;
+    }
+    // Fast 4-tap macro cloud extension past the 49 km baked radius (active only at high cruise horizon).
+    vec2 pw = p + (vec2(vnoise(p * 1.6 + 2.3), vnoise(p * 1.6 - 4.1)) - .5) * .38;
+    float reg = vnoise(pw * .8 + 7.3);
+    float th = 1. - uCover * (.72 + .56 * reg) + uClear * .28;
+    float n = vnoise(pw * 3.8 + 5.5) * .64 + vnoise(pw * 9.2 - 2.2) * .36;
+    float c = clamp((n - th) / max(1. - th, .05), 0., 1.);
+    vec3 proc = c > 0.
+      ? vec3((.26 + .74 * sqrt(c)) * (.62 + .38 * reg), smoothstep(0., .46, c), isStyle(4.) ? smoothstep(0., .48, c) : 0.)
+      : vec3(0.);
+    return mix(proc, baked, bakedW);
+  }
   bool emptyColumnRun(vec2 local, vec2 dir, float height, float slope, float remaining, out float run){
     vec2 fromEye = abs(local-uColumnEye);
     float r = max(fromEye.x, fromEye.y);
