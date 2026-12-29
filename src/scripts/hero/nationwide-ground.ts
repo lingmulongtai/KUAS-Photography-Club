@@ -11,6 +11,7 @@ import {
   type AirportId,
 } from './airports-data.ts';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env.ts';
+import { SURFACE_WEATHER_GLSL, VALLEY_MIST_GLSL } from './valley-mist-glsl.ts';
 import { M_PER_DEG_LAT, M_PER_DEG_LON, ORIGIN, toLocal, type Box } from './geo.ts';
 import { releaseGeometryOnUpload } from './geometry-memory.ts';
 import {
@@ -414,6 +415,8 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
 
   ${ENV_GLSL}
   ${SHADOW_GLSL}
+  ${VALLEY_MIST_GLSL}
+  ${SURFACE_WEATHER_GLSL}
   ${STREET_LAMPS_GLSL}
   ${WATER_WAKE_GLSL}
 
@@ -837,6 +840,7 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
       albedo *= 1. - .26 * ribs;
     }
 
+    vec3 dryAlbedo = albedo;
     if (snowCover > 0.005) {
       albedo = snowMixAlbedo(albedo, vWorld, snowCover);
     }
@@ -936,6 +940,9 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
         lit = mix(lit, glow, rose * snowCover * smoothstep(.70,.94,fujiProx) * smoothstep(1500.,2200.,vElev) * .87);
       }
     }
+    if (uWetness > 0.004) {
+      lit = applySurfaceRainWeather(lit, dryAlbedo, n, vWorld, sh, snowCover);
+    }
 
     // Nationwide organic urban & metropolitan night lights:
     // - 8-airport airfield exclusion mask (HND, NRT, CTS, SDJ, NGO, HIJ, FUK, OKA)
@@ -1020,7 +1027,7 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
         surfaceEmit *= (1.0 - foamAmt);
       }
     }
-    gl_FragColor = vec4(fadeHorizon(applyHaze(surfaceLit, surfaceEmit, vWorld), vWorld), 1.0);
+    gl_FragColor = vec4(fadeHorizon(applyValleyMistEmit(applyHaze(surfaceLit, surfaceEmit, vWorld), surfaceEmit, vWorld), vWorld), 1.0);
   }
 `;
 }

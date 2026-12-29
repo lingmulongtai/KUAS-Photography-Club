@@ -4,6 +4,12 @@ import { capDprForPixels, type Demo } from '../gl/stage';
 export { MAX_RENDER_PIXELS, capDprForPixels } from '../gl/stage';
 import { computeSnowLatitudeParams, createEnv } from './env';
 import { createWetnessState, stepWetnessAndRainbow } from './wet-road-glsl';
+import {
+  computeValleyMistColor,
+  computeValleyMistParams,
+  type ValleyMistInput,
+  type ValleyMistParams,
+} from './valley-mist-glsl';
 import { KYOTO, directionFrom, jstMinutes, jstParts, localSiderealAngle, moonPosition, sunPosition } from './astro';
 import { createLook, kelvin, lookAt, phaseName, windowsLit } from './palette';
 import { fromLocal, toLocal, type Box } from './geo';
@@ -4730,7 +4736,10 @@ export function createHero(
     if (targetAtmo.rainIntensity > 0.001 || targetAtmo.snowIntensity > 0.001) {
       ensurePrecipitation();
     }
-    if (snap) cloudBlur.invalidate();
+    if (snap) {
+      cloudBlur.invalidate();
+      waterReflection.markDirty();
+    }
     cloudHistory.invalidate();
     mustPaint = true;
   };
@@ -4763,16 +4772,97 @@ export function createHero(
 
   const WARM_GROUND_BOUNCE = new THREE.Color(0.55, 0.45, 0.32);
   let lastDirectSun = 0;
+  let lastMistSunAltDeg = 30;
+  let lastMistMinutesJst = 720;
   let lastBaseExposure = 1.0;
   let cameraEvComp = 0;
+  let smoothedNationwideBaseY = NaN;
+  let lastMistInKansai = true;
+  const FUJI_BASIN_LOCAL = toLocal(35.515, 138.755);
+  const mistInput: ValleyMistInput = {
+    sunAltDeg: 30,
+    minutesJst: 720,
+    wetness: 0,
+    rainIntensity: 0,
+    fogDensity: 4.2e-5,
+    autumn: 0,
+    spring: 0,
+    snow: 0,
+    inKansai: true,
+    camWx: 0,
+    camWz: 0,
+    groundUnderCamY: 40,
+    explicitFog: false,
+    volumetricMistActive: false,
+  };
+  const mistOut: ValleyMistParams = {
+    density: 0,
+    baseY: 38,
+    scaleH: 44,
+    seaSuppress: 1,
+    warmGlow: 0,
+  };
+  const syncValleyMistUniforms = (groundY: number, dt = 0, snap = false) => {
+    mistInput.sunAltDeg = lastMistSunAltDeg;
+    mistInput.minutesJst = lastMistMinutesJst;
+    mistInput.wetness = env.uWetness.value;
+    mistInput.rainIntensity = env.uRainIntensity.value;
+    mistInput.fogDensity = env.uFogDensity.value;
+    mistInput.autumn = env.uAutumn.value;
+    mistInput.spring = env.uSpring.value;
+    mistInput.snow = env.uSnow.value;
+    mistInput.inKansai = renderOrigin.inKansai;
+    mistInput.camWx = camWorldPos.x;
+    mistInput.camWz = camWorldPos.z;
+    mistInput.groundUnderCamY = groundY;
+    mistInput.explicitFog = false;
+    mistInput.volumetricMistActive = Boolean(volAtmo.active && volAtmo.mode === 0);
+    computeValleyMistParams(mistInput, mistOut);
+
+    if (!renderOrigin.inKansai) {
+      // Anchor Fuji Five Lakes / Kawaguchiko sea-of-clouds overlook (~830 m) smoothly,
+      // and damp nationwide ridge-crossing baseY changes so the horizon mist stays steady during flight.
+      const dFuji = Math.hypot(camWorldPos.x - FUJI_BASIN_LOCAL.x, camWorldPos.z - FUJI_BASIN_LOCAL.z);
+      const fujiW = 1 - THREE.MathUtils.smoothstep(dFuji, 14000, 38000);
+      const targetBaseY = mistOut.baseY + (830 - mistOut.baseY) * fujiW;
+      if (snap || !Number.isFinite(smoothedNationwideBaseY) || lastMistInKansai) {
+        smoothedNationwideBaseY = targetBaseY;
+      } else if (dt > 0) {
+        const k = 1 - Math.exp(-Math.min(dt, 0.25) / 1.8);
+        smoothedNationwideBaseY += (targetBaseY - smoothedNationwideBaseY) * k;
+      }
+      mistOut.baseY = smoothedNationwideBaseY;
+    } else {
+      smoothedNationwideBaseY = NaN;
+    }
+    lastMistInKansai = renderOrigin.inKansai;
+
+    env.uValleyMist.value.set(mistOut.density, mistOut.baseY, mistOut.scaleH, mistOut.seaSuppress);
+    computeValleyMistColor(
+      env.uHorizon.value,
+      env.uGlow.value,
+      env.uSunLight.value,
+      env.uCity.value,
+      mistOut.warmGlow,
+      env.uValleyMistColor.value,
+    );
+    const oxScaled = renderOrigin.ox * renderOrigin.sx;
+    const ozScaled = renderOrigin.oz * renderOrigin.sy;
+    env.uValleyMistOrigin.value.set(
+      ((oxScaled % 2048) + 2048) % 2048,
+      ((ozScaled % 2048) + 2048) % 2048,
+    );
+  };
   function applyTime(date: Date, t: number, dt = 0) {
     const astroGeo = renderOrigin.inKansai ? KYOTO : fromLocal(camWorldPos.x, camWorldPos.z);
     const astroLat = astroGeo.lat;
     const astroLon = astroGeo.lon;
     const sun = sunPosition(date, astroLat, astroLon);
     const alt = sun.altitude / RAD;
+    lastMistSunAltDeg = alt;
     lookAt(alt, look);
     const minutes = jstMinutes(date);
+    lastMistMinutesJst = minutes;
     env.uTime.value = t;
     const month = jstParts(date).month;
     lastJstMonth = month;
@@ -11241,6 +11331,7 @@ export function createHero(
       const originRebased = updateRenderOrigin(renderOrigin, camWorldPos.x, camWorldPos.z);
       syncRenderOriginGroups();
       const camGroundYNow = groundAt?.(camWorldPos.x, camWorldPos.z) ?? 40;
+      syncValleyMistUniforms(camGroundYNow, dt, originRebased);
       snow.setGroundY(camGroundYNow);
       if (renderOrigin.inKansai) {
         env.uSnowLatScale.value = 1.0;

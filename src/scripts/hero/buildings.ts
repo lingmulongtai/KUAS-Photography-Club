@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {finishSteps,hasFrameBudget,prepareSteps,yieldFrameWork} from './task-yield';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
+import { SURFACE_WEATHER_GLSL, VALLEY_MIST_GLSL } from './valley-mist-glsl';
 import type { Heightfield } from './heightfield';
 import { CLASS, type BoxBuilding, type PolyBuilding } from './buildings-data';
 import { hash1 } from './util';
@@ -382,6 +383,8 @@ const POLY_VS = /* glsl */ `
 export const BUILDING_FS = /* glsl */ `
   ${ENV_GLSL}
   ${SHADOW_GLSL}
+  ${VALLEY_MIST_GLSL}
+  ${SURFACE_WEATHER_GLSL}
   ${BUILT_GLSL}
   varying vec3 vWorld;
   varying vec3 vNormal;
@@ -720,8 +723,12 @@ export const BUILDING_FS = /* glsl */ `
       emit += teal * .07 * campusFar * (roof ? .4 : 1.) * (.4 + uCity);
     }
 
-    vec3 col = shade(seasonalSurface(albedo,n,vWorld), n, vWorld, sh) + specRefl;
-    gl_FragColor = vec4(applyHaze(col, emit, vWorld), 1.);
+    float snowCov = uSnow > .001 && uSnowLatScale > .001 ? snowCoverAt(n, vWorld, 0.) : 0.;
+    vec3 surfAlbedo = snowCov > .01 ? snowMixAlbedo(albedo, vWorld, snowCov) : albedo;
+    vec3 col = shade(surfAlbedo, n, vWorld, sh) + specRefl;
+    if (snowCov > .01) col = applySnowShading(col, n, vWorld, sh, snowCov);
+    if (uWetness > .004) col = applySurfaceRainWeather(col, albedo, n, vWorld, sh, snowCov);
+    gl_FragColor = vec4(applyValleyMistEmit(applyHaze(col, emit, vWorld), emit, vWorld), 1.);
   }
 `;
 

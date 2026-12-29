@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from '../env.ts';
+import { SURFACE_WEATHER_GLSL, VALLEY_MIST_GLSL } from '../valley-mist-glsl.ts';
 import { WET_ROAD_GLSL } from '../wet-road-glsl.ts';
 import type { LinearRGB } from './voxel-types.ts';
 
@@ -232,6 +233,8 @@ export class VoxelLightRig {
  */
 export const VOXEL_SHADE_GLSL = /* glsl */ `
 ${WET_ROAD_GLSL}
+${VALLEY_MIST_GLSL}
+${SURFACE_WEATHER_GLSL}
 uniform vec4 uVLPos[${MAX_VOXEL_LIGHTS}];
 uniform vec4 uVLCol[${MAX_VOXEL_LIGHTS}];
 uniform int uVLN;
@@ -242,7 +245,7 @@ uniform float uVoxelSeamStrength;
 uniform float uVoxelSnowEnable;
 uniform float uVoxelStripeFade;
 
-vec3 shadeVoxelSurfaceEx(
+vec3 shadeVoxelSurfaceCore(
   vec3 baseAlbedo,
   vec3 worldPos,
   vec3 worldNormal,
@@ -253,7 +256,8 @@ vec3 shadeVoxelSurfaceEx(
   float sh,
   float fw,
   vec2 fwv,
-  float worldFp
+  float worldFp,
+  float preSnowCov
 ){
   vec3 n = normalize(worldNormal);
   vec3 nLoc = normalize(localNormal);
@@ -308,6 +312,7 @@ vec3 shadeVoxelSurfaceEx(
     * nonEmit;
 
   // Crisp voxel snow on upward-facing tops (n.y > 0.7) and upper rim of side faces.
+  vec3 dryAlbedo = albedo;
   float snowCov = 0.;
   if (uVoxelSnowEnable > .5 && uSnow > .001 && isWaterSurface < .5) {
     float rawSnow = snowCoverFrom(n, worldPos, 0., hash13(faceCell * 1.37 + 3.1));
@@ -371,10 +376,15 @@ vec3 shadeVoxelSurfaceEx(
     lit *= compressed / litPeak;
   }
 
-  // Rain-wet reflective 3D Kyoto voxel street decks, cobbles & crosswalk puddles
+  // Rain-wet reflective 3D Kyoto voxel street decks, cobbles & crosswalk puddles,
+  // plus unified rain darkening & wet sky Fresnel sheen on roofs, walls, landmarks & bridges.
   // Evaluated AFTER diffuse compression with exact metric worldFp so sun glints & puddle ripples match terrain.
-  if (uVoxelStripeFade > .5 && uWetness > .004 && n.y > .70 && nonEmit > .5) {
-    lit = applyWetRoadShading(lit, n, worldPos, worldPos.xz, sh, worldFp, 1.0, .25, localBounce * .85 * uCity);
+  if (uWetness > .004 && nonEmit > .5 && isWaterSurface < .5) {
+    if (uVoxelStripeFade > .5 && n.y > .70) {
+      lit = applyWetRoadShading(lit, n, worldPos, worldPos.xz, sh, worldFp, 1.0, .25, localBounce * .85 * uCity);
+    } else {
+      lit = applySurfaceRainWeather(lit, dryAlbedo, n, worldPos, sh, max(snowCov, preSnowCov));
+    }
   }
 
   // Emissive radiance: signedEmit > 0 scales with uCity (night lanterns/windows); < 0 stays always lit.
@@ -386,7 +396,39 @@ vec3 shadeVoxelSurfaceEx(
     emit = baseAlbedo * (-signedEmit);
   }
 
-  return applyHaze(lit, emit, worldPos);
+  return applyValleyMistEmit(applyHaze(lit, emit, worldPos), emit, worldPos);
+}
+
+vec3 shadeVoxelSurfaceEx(
+  vec3 baseAlbedo,
+  vec3 worldPos,
+  vec3 worldNormal,
+  vec3 localNormal,
+  vec2 voxelUv,
+  float ao,
+  float signedEmit,
+  float sh,
+  float fw,
+  vec2 fwv,
+  float worldFp
+){
+  return shadeVoxelSurfaceCore(baseAlbedo, worldPos, worldNormal, localNormal, voxelUv, ao, signedEmit, sh, fw, fwv, worldFp, 0.);
+}
+
+vec3 shadeVoxelSurfaceSnow(
+  vec3 baseAlbedo,
+  vec3 worldPos,
+  vec3 worldNormal,
+  vec3 localNormal,
+  vec2 voxelUv,
+  float ao,
+  float signedEmit,
+  float sh,
+  float fw,
+  vec2 fwv,
+  float preSnowCov
+){
+  return shadeVoxelSurfaceCore(baseAlbedo, worldPos, worldNormal, localNormal, voxelUv, ao, signedEmit, sh, fw, fwv, fw, preSnowCov);
 }
 
 vec3 shadeVoxelSurface(

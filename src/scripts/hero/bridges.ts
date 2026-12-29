@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {ENV_GLSL,SHADOW_GLSL,type Env} from './env.ts';
+import {SURFACE_WEATHER_GLSL,VALLEY_MIST_GLSL} from './valley-mist-glsl.ts';
 import type {Heightfield} from './heightfield';
 import type {LineFeature} from './lines-data';
 import type {KamoChannel} from './kamo-channel';
@@ -98,10 +99,16 @@ export function buildBridges(env:Env,hf:Heightfield,lines:LineFeature[],channel:
   const material=new THREE.ShaderMaterial({uniforms:env,
     vertexShader:`attribute vec3 aColor;varying vec3 vWorld;varying vec3 vNormal;varying vec3 vColor;
       void main(){vWorld=position;vNormal=normal;vColor=aColor;gl_Position=projectionMatrix*viewMatrix*vec4(position,1.);}`,
-    fragmentShader:`${ENV_GLSL}\n${SHADOW_GLSL}
+    fragmentShader:`${ENV_GLSL}\n${SHADOW_GLSL}\n${VALLEY_MIST_GLSL}\n${SURFACE_WEATHER_GLSL}
       varying vec3 vWorld;varying vec3 vNormal;varying vec3 vColor;
-      void main(){vec3 n=normalize(vNormal);vec3 col=shade(vColor,n,vWorld,sunShadow(vWorld,n));
-        gl_FragColor=vec4(applyHaze(col,vec3(.015,.01,.004)*uCity,vWorld),1.);}`});
+      void main(){vec3 n=normalize(vNormal);float sh=sunShadow(vWorld,n);
+        float snowCov=uSnow>.001&&uSnowLatScale>.001?snowCoverAt(n,vWorld,0.):0.;
+        vec3 surfAlb=snowCov>.01?snowMixAlbedo(vColor,vWorld,snowCov):vColor;
+        vec3 col=shade(surfAlb,n,vWorld,sh);
+        if(snowCov>.01)col=applySnowShading(col,n,vWorld,sh,snowCov);
+        if(uWetness>.004)col=applySurfaceRainWeather(col,vColor,n,vWorld,sh,snowCov);
+        vec3 bridgeEmit=vec3(.015,.01,.004)*uCity;
+        gl_FragColor=vec4(applyValleyMistEmit(applyHaze(col,bridgeEmit,vWorld),bridgeEmit,vWorld),1.);}`});
   const mesh=new THREE.Mesh(geometry,material);
   // Cars query this every frame. Sparse numeric rows avoid per-query string keys
   // without allocating a huge rectangle when distant bridges share an index.

@@ -14,6 +14,7 @@
 
 import * as THREE from 'three';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env.ts';
+import { SURFACE_WEATHER_GLSL, VALLEY_MIST_GLSL } from './valley-mist-glsl.ts';
 import { WET_ROAD_GLSL } from './wet-road-glsl.ts';
 import { NATIONWIDE_HIGHWAY_TRAFFIC_GLSL } from './nationwide-highway-traffic-glsl.ts';
 import { M_PER_DEG_LAT, M_PER_DEG_LON, ORIGIN, toLocal, type Box } from './geo.ts';
@@ -498,6 +499,8 @@ function createNationwideBuildingMaterial(
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
+      ${SURFACE_WEATHER_GLSL}
       uniform sampler2D uSignTex;
       varying vec3 vWorld;
       varying vec3 vNormal;
@@ -1333,6 +1336,10 @@ function createNationwideBuildingMaterial(
           lit *= compressed / litPeak;
         }
 
+        if (uWetness > .004) {
+          lit = applySurfaceRainWeather(lit, albedo, n, vWorld, sh, snowCov);
+        }
+
         // View-dependent Fresnel sky & sunlit cloud reflections + crisp solar/lunar glints on glass towers
         if (glassSpecMask > .001) {
           vec3 viewW = normalize(vWorld - cameraPosition);
@@ -1360,7 +1367,7 @@ function createNationwideBuildingMaterial(
           lit += (skyRefl * fres * mix(.28, .72, dayBoost) + uSunLight * sunGlint + uMoonLight * moonGlint) * glassSpecMask;
         }
 
-        gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.);
+        gl_FragColor = vec4(applyValleyMistEmit(applyHaze(lit, emit, vWorld), emit, vWorld), 1.);
       }
     `,
     side: THREE.FrontSide,
@@ -1405,6 +1412,8 @@ function createNationwideRibbonMaterial(
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
+      ${SURFACE_WEATHER_GLSL}
       ${STREET_LAMPS_GLSL}
       ${WET_ROAD_GLSL}
       ${NATIONWIDE_HIGHWAY_TRAFFIC_GLSL}
@@ -1624,14 +1633,18 @@ function createNationwideRibbonMaterial(
                            * uCity * cityLightShimmer(vWorld);
           emit = staticLamps + trafficLamps * uCity;
         }
-        if (uWetness > .004 && vKind < .5 && n.y > .5 && halfW > .2) {
-          float wetSw = halfW >= 6.5 ? 1.50 : (halfW >= 3.8 ? 1.00 : (halfW >= 2.0 ? .45 : 0.));
-          float edgeD = max(0., halfW - abs(across));
-          float wetCurb = clamp(1. - smoothstep(0., 1.8, abs(edgeD - wetSw)), 0., 1.);
-          // Use canonical unscaled periodic lampQ (mod 2048 m) so puddles & ripples never stretch or jump on origin rebases
-          col = applyWetRoadShading(col, n, vWorld, lampQ, sh, fp, 1.0, wetCurb, emit);
+        if (uWetness > .004) {
+          if (vKind < .5 && n.y > .5 && halfW > .2) {
+            float wetSw = halfW >= 6.5 ? 1.50 : (halfW >= 3.8 ? 1.00 : (halfW >= 2.0 ? .45 : 0.));
+            float edgeD = max(0., halfW - abs(across));
+            float wetCurb = clamp(1. - smoothstep(0., 1.8, abs(edgeD - wetSw)), 0., 1.);
+            // Use canonical unscaled periodic lampQ (mod 2048 m) so puddles & ripples never stretch or jump on origin rebases
+            col = applyWetRoadShading(col, n, vWorld, lampQ, sh, fp, 1.0, wetCurb, emit);
+          } else {
+            col = applySurfaceRainWeather(col, vColor, n, vWorld, sh, 0.);
+          }
         }
-        gl_FragColor = vec4(applyHaze(col, emit, vWorld), 1.);
+        gl_FragColor = vec4(applyValleyMistEmit(applyHaze(col, emit, vWorld), emit, vWorld), 1.);
       }
     `,
     side: THREE.FrontSide,
@@ -1663,6 +1676,7 @@ function createNationwideWaterMaterial(
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
       ${WATER_WAKE_GLSL}
       uniform vec2 uOriginMod;
       uniform sampler2D uPlanarTex;
@@ -1768,7 +1782,7 @@ function createNationwideWaterMaterial(
           col = mix(col, wakeLit, wake.x * 0.86);
         }
 
-        gl_FragColor = vec4(applyHaze(col, vec3(0.0), vWorld), 1.0);
+        gl_FragColor = vec4(applyValleyMist(applyHaze(col, vec3(0.0), vWorld), vWorld), 1.0);
       }
     `,
     side: THREE.FrontSide,

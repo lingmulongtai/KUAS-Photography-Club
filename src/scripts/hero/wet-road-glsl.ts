@@ -116,8 +116,11 @@ export function stepWetnessAndRainbow(
  * Early-outs immediately at `uWetness <= 0.004` (0 ALU overhead on dry days!).
  */
 export const WET_ROAD_GLSL = /* glsl */ `
+#ifndef KUAS_UNIFORM_WETNESS
+#define KUAS_UNIFORM_WETNESS
 uniform float uWetness;
 uniform float uRainIntensity;
+#endif
 
 /** Tileable periodic value noise wrapping seamlessly every period grid cells. */
 float wetPeriodicNoise(vec2 p, float period) {

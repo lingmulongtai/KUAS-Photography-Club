@@ -2211,14 +2211,15 @@ export function createVoxelForest(
         alb *= vertOcc;
 
         // Attenuated winter snow dusting on distant hillside/conifer stands (when hard voxel snow caps are off).
+        float treeSnowCov = 0.;
         if (uSnow > .001 && vPart < .5 && uVoxelSnowEnable < .5) {
           float mottle = vnoise(vWorld.xz * .018) * .62 + vnoise(vWorld.xz * .095 + 17.3) * .38;
           float rawS = snowCoverFrom(n, vWorld, 0., mottle);
           float speciesKeep = mix(.34, .68, vDeciduous);
           float farAtten = mix(.85, .52, uTreeFarness);
           float crownTop = smoothstep(.42, .95, vLocalY) * step(.70, n.y);
-          float sCov = rawS * speciesKeep * farAtten * crownTop;
-          if (sCov > .01) alb = snowMixAlbedo(alb, vWorld, sCov);
+          treeSnowCov = rawS * speciesKeep * farAtten * crownTop;
+          if (treeSnowCov > .01) alb = snowMixAlbedo(alb, vWorld, treeSnowCov);
         }
 
         // Soften harsh 90-deg compass faceK waffle on distant tree crowns while keeping crisp near facets.
@@ -2230,7 +2231,7 @@ export function createVoxelForest(
           alb *= mix(1., targetK / appliedK, uTreeFarness * .80);
         }
 
-        vec3 col = shadeVoxelSurface(
+        vec3 col = shadeVoxelSurfaceSnow(
           alb,
           vWorld,
           n,
@@ -2240,7 +2241,8 @@ export function createVoxelForest(
           0.,
           sh,
           fw,
-          fwv
+          fwv,
+          treeSnowCov
         );
 
         // Subtle sunlit leaf backlit translucency so backlit slopes look lush instead of opaque plastic.
@@ -2253,7 +2255,7 @@ export function createVoxelForest(
             : 'vec3(.92, 1.16, .42)'};
           float sssVis = (.25 + .75 * sh) * (.42 + .28 * uSummer) * (1. - uSnow * .80 * vDeciduous);
           vec3 backlit = uSunLight * alb * sssTint * back * crownThin * sssVis * .52;
-          col += backlit * hazeTransmittance(vWorld);
+          col += backlit * hazeTransmittance(vWorld) * valleyMistTransmittance(vWorld);
         }
 
         gl_FragColor = vec4(col, 1.);
