@@ -26,7 +26,7 @@ test('Wave D (Volumetric Clouds V2): backlit silver-lining, live dusk underside 
   assert.match(src, /float backlitRimPhase = pow\(clamp\(mu, 0\., 1\.\), 8\.0\)/);
   assert.match(src, /float duskBounceAmt =/);
   assert.match(src, /float rimEdge = exp\(-od \* 1\.12\)/);
-  assert.match(src, /float altHazeScale = mix\(1\.0, 1\.55, smoothstep\(1200\., 5500\., ro\.y\)\);/);
+  assert.match(src, /float altHazeScale = mix\(1\.0, 2\.35, highCruise\);/);
   assert.match(src, /compositeHighClouds\(/);
   // Dusk bounce MUST be additive (not trapped inside else-if behind uCity > .001)
   assert.doesNotMatch(src, /else\s+if\s*\(\s*duskBounceAmt/);
