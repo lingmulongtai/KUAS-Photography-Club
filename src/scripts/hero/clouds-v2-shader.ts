@@ -1,6 +1,6 @@
 import { ENV_GLSL } from './env';
 import { CLOUD_COLUMN_LOOKUP, WEATHER_SCALE } from './cloud-columns.ts';
-import { CLOUD_DEPTH_GLSL, HIGH_CLOUD_GLSL } from './high-clouds.ts';
+import { CLOUD_DEPTH_GLSL, HIGH_CLOUD_V2_GLSL } from './high-clouds.ts';
 
 /**
  * Build the v2 volumetric cloud fragment shader implementing published SIGGRAPH techniques:
@@ -43,7 +43,7 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
 
       /** weather-map units per metre: one unit is about 9 km */
       const float K = ${WEATHER_SCALE};
-      ${HIGH_CLOUD_GLSL}
+      ${HIGH_CLOUD_V2_GLSL}
 
       float remap(float v, float lo0, float hi0, float lo1, float hi1){
         return lo1 + (v - lo0) * (hi1 - lo1) / max(hi0 - lo0, 1e-5);
@@ -331,6 +331,10 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
           float aboveSea = smoothstep(uBase + .45 * layerDepth, uTop + 80., ro.y) * (1. - smoothstep(-.10, .06, rd.y));
           float silverPhase = pow(clamp(mu * .5 + .5, 0., 1.), 3.0);
           vec3 aboveTroughCol = uZenith * .72 + vec3(.03, .06, .12) * dayAiry;
+          // Hoisted backlit silver-lining rim phase & golden-hour/dusk warm underside earth-bounce (0 extra march steps)
+          float backlitRimPhase = pow(clamp(mu, 0., 1.), 8.0) * smoothstep(.00, .18, uSunDir.y) * (1. - storm * .78);
+          float duskBounceAmt = max(goldenAmt * .68, duskRoseAmt * .92) * (1. - storm * .70);
+          vec3 horizonBounceCol = mix(vec3(.96, .58, .34), vec3(.92, .42, .46), duskRoseAmt) * (uCloudLight * .36);
 
           float emptyStride = useCeilings ? 2.6 : 3.2;
           #if DETAIL > 1
@@ -458,6 +462,11 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
             float shoulder = mix(1.0, mix(.74, 1.06, crestFactor), frontRel * .58);
             vec3 scatterTint = mix(shadowSunsetTint, crestSunsetTint, crestFactor);
             vec3 sun = uCloudLight * scatterTint * (sunScatter * towerBoost * shoulder);
+            // Universal optical-depth-gated backlit silver-lining rim on thin cumulus fringes (pure ALU, 0 extra samples)
+            if (backlitRimPhase > .005) {
+              float rimEdge = exp(-od * 1.12) * (1. - exp(-d * 3.4));
+              sun += uCloudLight * crestSunsetTint * (rimEdge * backlitRimPhase * .42);
+            }
 
             // Ambient sky illumination: bright sunlit crowns and cool blue-grey / twilight lavender bellies;
             // storm weather sinks bases into dark brooding slate-indigo with subtle upper silver relief.
@@ -479,6 +488,10 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
             vec3 below = vec3(0.);
             if (hasNightLight) {
               below = cityGlow * (1. - h) * (1. - h) * 1.65 + moon * exp(-od * .55);
+            }
+            if (duskBounceAmt > .005) {
+              // Warm golden-coral horizon bounce softly illuminating thin cumulus undersides at sunset/twilight
+              below += horizonBounceCol * (1. - smoothstep(.05, .62, hn)) * exp(-od * .42) * duskBounceAmt;
             }
             vec3 flashGlow = uStormFlash > .001
               ? vec3(.72, .84, 1.18) * uStormFlash * (.42 + .95 * exp(-od * .30)) * mix(.55, 1.25, smoothstep(.08, .72, hn))
@@ -502,19 +515,21 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
 
         float lowA = 1. - T;
         if (wSum > 0.){
-          // Distant clouds blend smoothly into aerial perspective haze toward the horizon.
+          // Distant clouds blend smoothly into aerial perspective haze; high-altitude cruise sees farther cleanly.
           float dist = distSum / wSum;
-          float haze = smoothstep(7000., 36000., dist) * .85;
+          float altHazeScale = mix(1.0, 1.55, smoothstep(1200., 5500., ro.y));
+          float haze = smoothstep(7000. * altHazeScale, 36000. * altHazeScale, dist) * .85;
           vec3 hc = hazeColor(rd);
           L = mix(L, hc * lowA, haze);
           float fade = 1. - smoothstep(${(far * .62).toFixed(1)}, ${far.toFixed(1)}, dist);
           L *= fade;
           lowA *= fade;
         }
-        // Behind the low clouds: altocumulus, then feathered cirrus (occluded by closer peaks).
+        // High clouds (altocumulus & feathered cirrus) with physically exact front/back ordering for FL180+ cruise.
         vec4 high = uVolumeOnly ? vec4(0.) : highClouds(ro, rd, sceneDist);
-        vec3 C = L + high.rgb * (1. - lowA);
-        float A = clamp(lowA + high.a * (1. - lowA), 0., 1.);
+        vec4 comp = compositeHighClouds(vec4(L, lowA), high, ro.y, rd.y);
+        vec3 C = comp.rgb;
+        float A = clamp(comp.a, 0., 1.);
         vec3 rgb = A > .0005 ? C / A : vec3(0.);
         bool ok = rgb.r < 1e20 && rgb.g < 1e20 && rgb.b < 1e20 && rgb.r > -1e20 && rgb.g > -1e20 && rgb.b > -1e20;
         gl_FragColor = ok && !any(isnan(rgb)) && !isnan(A) ? vec4(clamp(rgb, 0., 2000.), A) : vec4(0.);
