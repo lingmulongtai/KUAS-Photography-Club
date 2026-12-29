@@ -29,23 +29,125 @@ export interface CockpitDisplaySnapshot {
   distKm: number | null;
   locDots: number | null;
   gsDots: number | null;
+  navDestCode: string | null;
+  navBearingDeg: number | null;
+  navRelBearingDeg: number | null;
+  navDistKm: number | null;
+  navEtaSec: number | null;
+  navTodKm: number | null;
+  navTodActive: boolean;
+  runwayHeadingDeg: number | null;
+  glideSlopeAngleDeg: number | null;
   windDirDeg: number;
   windKt: number;
   gLoad: number;
   nightMode: boolean;
 }
 
+export interface CockpitDisplayExtraInput {
+  runwayLabel?: string;
+  distKm?: number | null;
+  locDots?: number | null;
+  gsDots?: number | null;
+  navDestCode?: string | null;
+  navBearingDeg?: number | null;
+  navRelBearingDeg?: number | null;
+  navDistKm?: number | null;
+  navEtaSec?: number | null;
+  navTodKm?: number | null;
+  navTodActive?: boolean;
+  runwayHeadingDeg?: number | null;
+  glideSlopeAngleDeg?: number | null;
+  windDirDeg?: number;
+  windKt?: number;
+  nightMode?: boolean;
+}
+
+const wrapSigned180 = (deg: number): number => {
+  if (!Number.isFinite(deg)) return 0;
+  const d = ((((deg + 180) % 360) + 360) % 360) - 180;
+  return d === -180 ? 180 : d;
+};
+
+/** Select an authentic Boeing 787 ND range ring scale (km) to frame the active route/approach target cleanly. */
+export function selectNdRangeKm(distKm: number | null): number {
+  if (distKm === null || !Number.isFinite(distKm) || distKm <= 0) return 20;
+  if (distKm <= 10) return 10;
+  if (distKm <= 20) return 20;
+  if (distKm <= 40) return 40;
+  if (distKm <= 80) return 80;
+  if (distKm <= 160) return 160;
+  if (distKm <= 320) return 320;
+  return 640;
+}
+
+/** Project a target at `(relBearingDeg, distKm)` onto the ND compass arc (`ndR` px = `rangeKm`). */
+export function projectNdTarget(
+  cx: number,
+  cy: number,
+  ndR: number,
+  relBearingDeg: number,
+  distKm: number,
+  rangeKm: number,
+): { x: number; y: number; clamped: boolean; frac: number } {
+  const safeRange = Math.max(1, Number.isFinite(rangeKm) ? rangeKm : 20);
+  const safeDist = Math.max(0, Number.isFinite(distKm) ? distKm : 0);
+  const rawFrac = safeDist / safeRange;
+  const clamped = rawFrac > 0.96;
+  const frac = Math.min(0.96, rawFrac);
+  const rad = (wrapSigned180(relBearingDeg) * Math.PI) / 180;
+  return {
+    x: cx + Math.sin(rad) * ndR * frac,
+    y: cy - Math.cos(rad) * ndR * frac,
+    clamped,
+    frac,
+  };
+}
+
+/** Compute Boeing 787 magenta Flight Director pitch & roll command bars (degrees relative to current attitude). */
+export function computeFlightDirectorCmd(s: CockpitDisplaySnapshot): {
+  active: boolean;
+  pitchCmdDeg: number;
+  rollCmdDeg: number;
+} {
+  if (s.phase === 'stopped' || s.phase === 'rollout') {
+    return { active: false, pitchCmdDeg: 0, rollCmdDeg: 0 };
+  }
+  const hasIls = s.locDots !== null && s.gsDots !== null;
+  const hasNav = s.navRelBearingDeg !== null && Number.isFinite(s.navRelBearingDeg);
+  if (!hasIls && !hasNav && !s.assistEnabled) {
+    return { active: false, pitchCmdDeg: 0, rollCmdDeg: 0 };
+  }
+  let rollTargetDeg = 0;
+  if (s.locDots !== null) {
+    // Positive locDots = aircraft right of centerline -> bank left (-roll) to intercept
+    const hdgErr =
+      s.runwayHeadingDeg !== null ? wrapSigned180(s.runwayHeadingDeg - s.headingDeg) : 0;
+    rollTargetDeg = clamp(hdgErr * 0.75 - s.locDots * 9.5, -25, 25, 0);
+  } else if (hasNav) {
+    rollTargetDeg = clamp(wrapSigned180(s.navRelBearingDeg as number) * 0.65, -25, 25, 0);
+  }
+  let pitchTargetDeg = 2.0;
+  if (s.phase === 'takeoff') {
+    pitchTargetDeg = 12.0;
+  } else if (s.gsDots !== null) {
+    // Positive gsDots = aircraft above glideslope -> command pitch down relative to -3 deg approach attitude
+    pitchTargetDeg = clamp(0.8 - s.gsDots * 2.8, -8, 10, 0);
+  } else if (s.navTodActive) {
+    pitchTargetDeg = -2.2;
+  } else {
+    pitchTargetDeg = clamp(1.5 - s.verticalSpeedFpm * 0.0012, -5, 10, 1.5);
+  }
+  return {
+    active: true,
+    pitchCmdDeg: clamp(pitchTargetDeg - s.pitchDeg, -14, 14, 0),
+    rollCmdDeg: clamp(rollTargetDeg - s.bankDeg, -26, 26, 0),
+  };
+}
+
 export function extractCockpitDisplaySnapshot(
   state: AirlinerFlightState,
-  extra?: {
-    runwayLabel?: string;
-    distKm?: number | null;
-    locDots?: number | null;
-    gsDots?: number | null;
-    windDirDeg?: number;
-    windKt?: number;
-    nightMode?: boolean;
-  },
+  extra?: CockpitDisplayExtraInput,
 ): CockpitDisplaySnapshot {
   const speedKt = clamp(state.speed * 1.943844, 0, 620);
   const altM = Math.max(0, Number.isFinite(state.y) ? state.y : 0);
@@ -81,9 +183,39 @@ export function extractCockpitDisplaySnapshot(
     assistEnabled: Boolean(state.assistEnabled),
     phase: state.phase,
     runwayLabel: extra?.runwayLabel || 'ITM 32L',
-    distKm: typeof extra?.distKm === 'number' && Number.isFinite(extra.distKm) ? extra.distKm : null,
+    distKm: typeof extra?.distKm === 'number' && Number.isFinite(extra.distKm) ? Math.max(0, extra.distKm) : null,
     locDots: typeof extra?.locDots === 'number' && Number.isFinite(extra.locDots) ? clamp(extra.locDots, -2.5, 2.5, 0) : null,
     gsDots: typeof extra?.gsDots === 'number' && Number.isFinite(extra.gsDots) ? clamp(extra.gsDots, -2.5, 2.5, 0) : null,
+    navDestCode: typeof extra?.navDestCode === 'string' && extra.navDestCode.trim() ? extra.navDestCode.trim() : null,
+    navBearingDeg:
+      typeof extra?.navBearingDeg === 'number' && Number.isFinite(extra.navBearingDeg)
+        ? wrap360(extra.navBearingDeg)
+        : null,
+    navRelBearingDeg:
+      typeof extra?.navRelBearingDeg === 'number' && Number.isFinite(extra.navRelBearingDeg)
+        ? wrapSigned180(extra.navRelBearingDeg)
+        : null,
+    navDistKm:
+      typeof extra?.navDistKm === 'number' && Number.isFinite(extra.navDistKm)
+        ? Math.max(0, extra.navDistKm)
+        : null,
+    navEtaSec:
+      typeof extra?.navEtaSec === 'number' && Number.isFinite(extra.navEtaSec)
+        ? Math.max(0, extra.navEtaSec)
+        : null,
+    navTodKm:
+      typeof extra?.navTodKm === 'number' && Number.isFinite(extra.navTodKm)
+        ? Math.max(0, extra.navTodKm)
+        : null,
+    navTodActive: Boolean(extra?.navTodActive),
+    runwayHeadingDeg:
+      typeof extra?.runwayHeadingDeg === 'number' && Number.isFinite(extra.runwayHeadingDeg)
+        ? wrap360(extra.runwayHeadingDeg)
+        : null,
+    glideSlopeAngleDeg:
+      typeof extra?.glideSlopeAngleDeg === 'number' && Number.isFinite(extra.glideSlopeAngleDeg)
+        ? clamp(extra.glideSlopeAngleDeg, 0, 12, 3.0)
+        : null,
     windDirDeg: wrap360(Number.isFinite(extra?.windDirDeg) ? (extra?.windDirDeg as number) : 295),
     windKt: clamp(extra?.windKt ?? 6, 0, 60, 6),
     gLoad,
@@ -188,6 +320,33 @@ function drawWidePfd(
   }
   ctx.restore();
 
+  // Live Boeing 787 magenta Flight Director (FD) crossbars inside attitude sphere
+  const fd = computeFlightDirectorCmd(s);
+  if (fd.active) {
+    const fdX = cx + clamp(fd.rollCmdDeg * 1.9, -46, 46, 0);
+    const fdY = cy - clamp(fd.pitchCmdDeg * 3.4, -46, 46, 0);
+    ctx.strokeStyle = '#e879f9';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(cx - 32, fdY);
+    ctx.lineTo(cx + 32, fdY);
+    ctx.moveTo(fdX, cy - 32);
+    ctx.lineTo(fdX, cy + 32);
+    ctx.stroke();
+  }
+
+  // Radio Altimeter (RA) digital readout below 2,500 ft AGL
+  const aglFt = Math.round((s.altitudeAglM * 3.280839895) / 10) * 10;
+  if (aglFt <= 2500) {
+    ctx.fillStyle = 'rgba(6, 12, 18, 0.82)';
+    ctx.fillRect(cx - 26, cy + attH * 0.5 - 22, 52, 17);
+    ctx.fillStyle = aglFt <= 200 ? '#fbbf24' : '#f8fafc';
+    ctx.font = '700 12px Consolas, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(aglFt), cx, cy + attH * 0.5 - 13);
+  }
+
   // Fixed yellow-bordered aircraft symbol in attitude center
   ctx.strokeStyle = '#081018';
   ctx.lineWidth = 4.5;
@@ -210,6 +369,8 @@ function drawWidePfd(
   ctx.strokeStyle = '#2c4157';
   ctx.lineWidth = 1.2;
   ctx.strokeRect(x + 8, y + 6, w - 16, 24);
+  const locCaptured = s.locDots !== null && Math.abs(s.locDots) <= 0.55;
+  const gsCaptured = s.gsDots !== null && Math.abs(s.gsDots) <= 0.55;
   const fmaMode =
     s.phase === 'stopped'
       ? 'PARKED'
@@ -218,8 +379,12 @@ function drawWidePfd(
         : s.phase === 'takeoff'
           ? 'TO/GA'
           : s.locDots !== null
-            ? 'LOC · G/S'
-            : 'SPD · LNAV';
+            ? `${locCaptured ? 'LOC*' : 'LOC'} · ${gsCaptured ? 'G/S*' : 'G/S'}`
+            : s.navDestCode
+              ? s.navTodActive
+                ? 'VNAV PTH'
+                : 'LNAV · VNAV'
+              : 'SPD · HDG';
   ctx.font = '700 13px Consolas, monospace';
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
@@ -300,36 +465,60 @@ function drawWidePfd(
   ctx.font = '700 11px Consolas, monospace';
   ctx.fillText(`${fpm >= 0 ? '+' : ''}${fpm} FPM`, altX + 49, tapeY + tapeH - 11);
 
-  // ILS LOC / G/S Magenta Diamonds when in approach cone
+  // Calibrated 5-dot ILS LOC & G/S scales + live glowing magenta diamonds when in approach cone
   if (s.locDots !== null) {
     const locY = cy + attH * 0.5 + 11;
-    ctx.strokeStyle = '#5f7b96';
+    const step = 20;
+    ctx.fillStyle = 'rgba(12, 20, 30, 0.85)';
+    ctx.fillRect(cx - 56, locY - 7, 112, 14);
+    ctx.strokeStyle = '#94b8d6';
     ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.moveTo(cx - 56, locY);
-    ctx.lineTo(cx + 56, locY);
+    ctx.moveTo(cx, locY - 6);
+    ctx.lineTo(cx, locY + 6);
     ctx.stroke();
-    const lx = cx - s.locDots * 20;
+    for (const d of [-2, -1, 1, 2]) {
+      ctx.beginPath();
+      ctx.arc(cx + d * step, locY, 2.4, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    const clampedLoc = clamp(s.locDots, -2.4, 2.4, 0);
+    const lx = cx - clampedLoc * step;
     ctx.fillStyle = '#e879f9';
+    ctx.strokeStyle = '#f5d0fe';
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.moveTo(lx, locY - 5); ctx.lineTo(lx + 5, locY); ctx.lineTo(lx, locY + 5); ctx.lineTo(lx - 5, locY);
+    ctx.moveTo(lx, locY - 5.5); ctx.lineTo(lx + 5.5, locY); ctx.lineTo(lx, locY + 5.5); ctx.lineTo(lx - 5.5, locY);
     ctx.closePath();
-    ctx.fill();
+    if (Math.abs(s.locDots) <= 2.3) ctx.fill();
+    else ctx.stroke();
   }
   if (s.gsDots !== null) {
     const gsX = cx + attW * 0.5 + 11;
-    ctx.strokeStyle = '#5f7b96';
+    const step = 20;
+    ctx.fillStyle = 'rgba(12, 20, 30, 0.85)';
+    ctx.fillRect(gsX - 7, cy - 52, 14, 104);
+    ctx.strokeStyle = '#94b8d6';
     ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.moveTo(gsX, cy - 52);
-    ctx.lineTo(gsX, cy + 52);
+    ctx.moveTo(gsX - 6, cy);
+    ctx.lineTo(gsX + 6, cy);
     ctx.stroke();
-    const gy = cy + s.gsDots * 18;
+    for (const d of [-2, -1, 1, 2]) {
+      ctx.beginPath();
+      ctx.arc(gsX, cy + d * step, 2.4, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    const clampedGs = clamp(s.gsDots, -2.4, 2.4, 0);
+    const gy = cy + clampedGs * step;
     ctx.fillStyle = '#e879f9';
+    ctx.strokeStyle = '#f5d0fe';
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.moveTo(gsX, gy - 5); ctx.lineTo(gsX + 5, gy); ctx.lineTo(gsX, gy + 5); ctx.lineTo(gsX - 5, gy);
+    ctx.moveTo(gsX, gy - 5.5); ctx.lineTo(gsX + 5.5, gy); ctx.lineTo(gsX, gy + 5.5); ctx.lineTo(gsX - 5.5, gy);
     ctx.closePath();
-    ctx.fill();
+    if (Math.abs(s.gsDots) <= 2.3) ctx.fill();
+    else ctx.stroke();
   }
 
   ctx.restore();
@@ -368,7 +557,7 @@ function drawNdEicas(
   ctx.textBaseline = 'middle';
   ctx.fillText(`${String(Math.round(s.headingDeg) % 360).padStart(3, '0')}°`, ndCx, y + 21);
 
-  // Wind readout top-left of ND
+  // Wind readout + live relative wind arrow vector top-left of ND
   ctx.textAlign = 'left';
   ctx.fillStyle = '#67e8f9';
   ctx.font = '700 11px Consolas, monospace';
@@ -379,8 +568,29 @@ function drawNdEicas(
     x + 12,
     y + 34,
   );
+  if (s.windKt >= 1) {
+    // Wind blows FROM windDirDeg -> vector points toward windDirDeg + 180 relative to aircraft heading
+    const windRelRad = (wrapSigned180(s.windDirDeg + 180 - s.headingDeg) * Math.PI) / 180;
+    const wx = x + 26;
+    const wy = y + 52;
+    const wdx = Math.sin(windRelRad) * 9;
+    const wdy = -Math.cos(windRelRad) * 9;
+    ctx.strokeStyle = '#67e8f9';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(wx - wdx, wy - wdy);
+    ctx.lineTo(wx + wdx, wy + wdy);
+    ctx.stroke();
+    ctx.fillStyle = '#67e8f9';
+    ctx.beginPath();
+    ctx.arc(wx + wdx, wy + wdy, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
-  // Compass arc + degree ticks (every 10 deg across visible ±60 deg sector, synced to live heading)
+  // Compass arc + auto-scaled range rings (separate ILS approach distance from LNAV flight-plan distance)
+  const hasApproach = s.locDots !== null && s.distKm !== null;
+  const activeDistKm = hasApproach ? s.distKm : (s.navDistKm ?? s.distKm);
+  const rangeKm = selectNdRangeKm(activeDistKm);
   ctx.strokeStyle = '#4f6d8a';
   ctx.lineWidth = 1.6;
   ctx.beginPath();
@@ -388,8 +598,12 @@ function drawNdEicas(
   ctx.stroke();
   ctx.strokeStyle = 'rgba(79, 109, 138, 0.45)';
   ctx.beginPath();
-  ctx.arc(ndCx, ndCy, ndR * 0.55, Math.PI * 1.12, Math.PI * 1.88);
+  ctx.arc(ndCx, ndCy, ndR * 0.5, Math.PI * 1.12, Math.PI * 1.88);
   ctx.stroke();
+  ctx.fillStyle = '#67e8f9';
+  ctx.font = '700 9.5px Consolas, monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText(`${rangeKm * 0.5}`, ndCx + ndR * 0.46, ndCy - ndR * 0.22);
 
   const hdgSnap = Math.floor(s.headingDeg / 10) * 10;
   ctx.strokeStyle = '#7fa6c9';
@@ -415,15 +629,133 @@ function drawNdEicas(
     }
   }
 
-  // Lubber line + aircraft triangle + active runway label
-  ctx.strokeStyle = '#e879f9';
-  ctx.lineWidth = 1.8;
-  ctx.setLineDash([5, 4]);
+  // Live magenta heading bug on compass arc (prioritize runway course during ILS final approach)
+  const bugTargetDeg = hasApproach
+    ? (s.runwayHeadingDeg ?? s.navBearingDeg)
+    : (s.navBearingDeg ?? s.runwayHeadingDeg);
+  if (bugTargetDeg !== null) {
+    const bugRel = wrapSigned180(bugTargetDeg - s.headingDeg);
+    if (Math.abs(bugRel) <= 66) {
+      const bAng = -Math.PI * 0.5 + (bugRel * Math.PI) / 180;
+      const bx = ndCx + Math.cos(bAng) * (ndR + 1);
+      const by = ndCy + Math.sin(bAng) * (ndR + 1);
+      ctx.fillStyle = '#e879f9';
+      ctx.beginPath();
+      ctx.arc(bx, by, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Sub-clip ND map vectors & labels strictly to the left ND pane so rear bearings / T/D never cross into EICAS
+  ctx.save();
   ctx.beginPath();
-  ctx.moveTo(ndCx, ndCy - 14);
-  ctx.lineTo(ndCx, ndCy - ndR + 8);
-  ctx.stroke();
-  ctx.setLineDash([]);
+  ctx.rect(x + 2, y + 36, 258, h - 40);
+  ctx.clip();
+
+  // Live magenta NAV route line, active waypoint star, Top-of-Descent (T/D) ring, and ILS extended runway centerline
+  if (hasApproach) {
+    const rwyRelDeg = s.runwayHeadingDeg !== null ? wrapSigned180(s.runwayHeadingDeg - s.headingDeg) : 0;
+    const rwyRad = (rwyRelDeg * Math.PI) / 180;
+    // Lateral offset on ND scaled smoothly from localizer dots (+locDots = aircraft right -> runway sits left)
+    const latPx = clamp(-(s.locDots as number) * 9.5, -48, 48, 0);
+    const rwyDistPx = clamp(((s.distKm as number) / rangeKm) * ndR, 0, ndR * 0.88, 36);
+    const rx = ndCx + Math.sin(rwyRad) * rwyDistPx + Math.cos(rwyRad) * latPx;
+    const ry = ndCy - Math.cos(rwyRad) * rwyDistPx + Math.sin(rwyRad) * latPx;
+
+    // 12 km dashed magenta ILS final-approach extended centerline behind threshold
+    const extLen = Math.min(ndR * 0.72, (12 / rangeKm) * ndR);
+    ctx.strokeStyle = '#e879f9';
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.moveTo(rx - Math.sin(rwyRad) * extLen, ry + Math.cos(rwyRad) * extLen);
+    ctx.lineTo(rx, ry);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Solid magenta active leg from aircraft nose toward runway threshold
+    ctx.strokeStyle = '#e879f9';
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.moveTo(ndCx, ndCy - 12);
+    ctx.lineTo(rx, ry);
+    ctx.stroke();
+
+    // Oriented white runway pavement bar + label
+    ctx.save();
+    ctx.translate(rx, ry);
+    ctx.rotate(rwyRad);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(-3, -12, 6, 14);
+    ctx.strokeStyle = '#67e8f9';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(-3, -12, 6, 14);
+    ctx.restore();
+    ctx.fillStyle = '#e879f9';
+    ctx.font = '700 9.5px Consolas, monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(s.runwayLabel, clamp(rx + 8, x + 10, x + 195), clamp(ry - 4, y + 48, y + h - 14));
+  } else if (s.navRelBearingDeg !== null && s.navDistKm !== null) {
+    const wpRaw = projectNdTarget(ndCx, ndCy, ndR, s.navRelBearingDeg, s.navDistKm, rangeKm);
+    const wpX = clamp(wpRaw.x, x + 12, x + 248);
+    const wpY = clamp(wpRaw.y, y + 46, y + h - 14);
+    // Solid magenta LNAV active route leg from aircraft nose to active destination waypoint
+    ctx.strokeStyle = '#e879f9';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(ndCx, ndCy - 12);
+    ctx.lineTo(wpX, wpY);
+    ctx.stroke();
+
+    // Green Top-of-Descent (T/D) ring marker along the route leg when within ND range and clear of ownship symbol
+    if (s.navTodKm !== null && s.navDistKm > s.navTodKm && s.navTodKm > 1) {
+      const distToTod = s.navDistKm - s.navTodKm;
+      if (distToTod > rangeKm * 0.08 && distToTod < rangeKm * 0.92) {
+        const todRaw = projectNdTarget(ndCx, ndCy, ndR, s.navRelBearingDeg, distToTod, rangeKm);
+        const todX = clamp(todRaw.x, x + 12, x + 236);
+        const todY = clamp(todRaw.y, y + 46, y + h - 14);
+        ctx.strokeStyle = '#4df7a8';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(todX, todY, 4.2, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#4df7a8';
+        ctx.font = '700 9px Consolas, monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText('T/D', clamp(todX + 6, x + 10, x + 234), clamp(todY, y + 48, y + h - 12));
+      }
+    }
+
+    // 4-point Boeing magenta waypoint star
+    ctx.fillStyle = '#e879f9';
+    ctx.beginPath();
+    ctx.moveTo(wpX, wpY - 6);
+    ctx.lineTo(wpX + 2, wpY - 2);
+    ctx.lineTo(wpX + 6, wpY);
+    ctx.lineTo(wpX + 2, wpY + 2);
+    ctx.lineTo(wpX, wpY + 6);
+    ctx.lineTo(wpX - 2, wpY + 2);
+    ctx.lineTo(wpX - 6, wpY);
+    ctx.lineTo(wpX - 2, wpY - 2);
+    ctx.closePath();
+    ctx.fill();
+    if (s.navDestCode) {
+      ctx.font = '700 10px Consolas, monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(s.navDestCode, clamp(wpX + 8, x + 10, x + 224), clamp(wpY - 4, y + 48, y + h - 14));
+    }
+  } else {
+    // Free-flight lubber track line
+    ctx.strokeStyle = '#e879f9';
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.moveTo(ndCx, ndCy - 14);
+    ctx.lineTo(ndCx, ndCy - ndR + 8);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
 
   ctx.fillStyle = '#f8fafc';
   ctx.beginPath();
@@ -433,13 +765,14 @@ function drawNdEicas(
   ctx.closePath();
   ctx.fill();
 
+  const ndTopLabel = hasApproach ? s.runwayLabel : (s.navDestCode ?? s.runwayLabel);
   ctx.fillStyle = '#e879f9';
   ctx.font = '700 11px Consolas, monospace';
   ctx.textAlign = 'right';
-  ctx.fillText(s.runwayLabel, x + 252, y + 18);
-  if (s.distKm !== null) {
+  ctx.fillText(ndTopLabel, x + 252, y + 18);
+  if (activeDistKm !== null) {
     ctx.fillStyle = '#cbd5e1';
-    ctx.fillText(`${s.distKm.toFixed(1)} KM`, x + 252, y + 34);
+    ctx.fillText(`${activeDistKm.toFixed(1)} KM`, x + 252, y + 34);
   }
 
   // Divider between ND and EICAS
@@ -608,11 +941,12 @@ function drawMcpBar(
     ctx.fill();
   }
 
-  // Bottom illuminated mode pushbuttons (A/T | LNAV | VNAV | LOC | APP | ASSIST)
+  // Bottom illuminated mode pushbuttons synced to live FD / LNAV / ILS states
+  const fdLive = computeFlightDirectorCmd(s).active;
   const btns: Array<[string, boolean]> = [
     ['A/T', s.assistEnabled],
-    ['FD', true],
-    ['LNAV', s.phase === 'flying'],
+    ['FD', fdLive],
+    ['LNAV', s.phase === 'flying' && (s.navDestCode !== null || s.locDots !== null)],
     ['LOC', s.locDots !== null],
     ['APP', s.gsDots !== null],
     ['THR ' + Math.round(s.throttle * 100) + '%', s.throttle > 0.75],
@@ -671,15 +1005,29 @@ function drawKpcEfb(
   ctx.textAlign = 'right';
   ctx.fillText('JA802K · FLIGHT EFB', x + w - 18, y + 24);
 
-  // Active route / runway banner
+  // Active route / runway banner + distance or ETE (never mix nearby non-approach runway distance with far flight-plan ETA)
+  const hasApproach = s.locDots !== null && s.distKm !== null;
+  const usingNavPlan = !hasApproach && s.navDistKm !== null;
+  const efbDistKm = hasApproach ? s.distKm : (s.navDistKm ?? s.distKm);
+  const efbBanner = hasApproach
+    ? s.runwayLabel
+    : s.navDestCode
+      ? `DEST ${s.navDestCode}`
+      : s.runwayLabel;
   ctx.fillStyle = dark ? '#e2f4f7' : '#1b363d';
   ctx.font = '800 17px Consolas, monospace';
   ctx.textAlign = 'left';
-  ctx.fillText(s.runwayLabel, x + 18, y + 74);
+  ctx.fillText(efbBanner, x + 18, y + 74);
   ctx.fillStyle = dark ? '#8eb4c2' : '#475569';
   ctx.font = '700 13px Consolas, monospace';
   ctx.textAlign = 'right';
-  ctx.fillText(s.distKm !== null ? `DIST ${s.distKm.toFixed(1)} KM` : `AGL ${Math.round(s.altitudeAglM)} M`, x + w - 18, y + 74);
+  const efbRight =
+    efbDistKm !== null
+      ? usingNavPlan && s.navEtaSec !== null && s.navEtaSec > 30
+        ? `${efbDistKm.toFixed(1)} KM · ${Math.max(1, Math.round(s.navEtaSec / 60))}M`
+        : `DIST ${efbDistKm.toFixed(1)} KM`
+      : `AGL ${Math.round(s.altitudeAglM)} M`;
+  ctx.fillText(efbRight, x + w - 18, y + 74);
 
   ctx.strokeStyle = dark ? '#243c4b' : '#cbd5d1';
   ctx.lineWidth = 1.5;
@@ -692,10 +1040,32 @@ function drawKpcEfb(
   const valCol = dark ? '#e2f1f5' : '#1b363d';
   const okCol = dark ? '#5eead4' : '#0f766e';
   const warnCol = dark ? '#fb7185' : '#b91c1c';
+  const navOrIlsLabel = s.locDots !== null && s.gsDots !== null ? 'ILS LOC / GS' : s.navBearingDeg !== null ? 'NAV / T·D' : 'VREF / IAS';
+  const todRemainingKm =
+    s.navDistKm !== null && s.navTodKm !== null ? Math.max(0, s.navDistKm - s.navTodKm) : null;
+  const todSuffix = s.navTodActive
+    ? 'DESC NOW'
+    : todRemainingKm !== null
+      ? `TOD ${Math.round(todRemainingKm)}K`
+      : `TOD ${Math.round(s.navTodKm ?? 0)}K`;
+  const navOrIlsVal =
+    s.locDots !== null && s.gsDots !== null
+      ? `${s.locDots >= 0 ? '+' : ''}${s.locDots.toFixed(1)} · ${s.gsDots >= 0 ? '+' : ''}${s.gsDots.toFixed(1)} (${(s.glideSlopeAngleDeg ?? 3.0).toFixed(1)}°)`
+      : s.navBearingDeg !== null
+        ? `BRG ${String(Math.round(s.navBearingDeg) % 360).padStart(3, '0')}° · ${todSuffix}`
+        : `138 KT  ·  ${Math.round(s.speedKt)} KT`;
+  const navOrIlsCol =
+    s.locDots !== null && s.gsDots !== null
+      ? Math.abs(s.locDots) <= 0.6 && Math.abs(s.gsDots) <= 0.6
+        ? okCol
+        : warnCol
+      : s.navTodActive
+        ? okCol
+        : valCol;
   const rows: Array<[string, string, string]> = [
     ['WIND', `${String(Math.round(s.windDirDeg) % 360).padStart(3, '0')}° / ${Math.round(s.windKt)} KT`, valCol],
     ['FLAPS / GEAR', `F${s.flaps}  ·  ${s.gearDown ? 'DOWN' : 'UP'}`, s.gearWarning ? warnCol : okCol],
-    ['VREF / IAS', `138 KT  ·  ${Math.round(s.speedKt)} KT`, valCol],
+    [navOrIlsLabel, navOrIlsVal, navOrIlsCol],
     ['STATUS', s.phase.toUpperCase() + (s.assistEnabled ? ' · ASSIST' : ' · MANUAL'), valCol],
   ];
   for (let i = 0; i < rows.length; i++) {
