@@ -396,19 +396,24 @@ export function classifyDemHeights(heights: Float32Array, size = 256): DecodedDe
     borderHeights.sort((a, b) => a - b);
     const mid = bLen >> 1;
     const median = (bLen & 1) === 1 ? borderHeights[mid] : 0.5 * (borderHeights[mid - 1] + borderHeights[mid]);
+    const p10Pos = 0.1 * (bLen - 1);
+    const lo = Math.floor(p10Pos);
+    const hi = Math.min(bLen - 1, lo + 1);
+    const frac = p10Pos - lo;
+    const lakeH = borderHeights[lo] * (1 - frac) + borderHeights[hi] * frac;
+    // Check 3rd-lowest border pixel (immune to single-pixel LiDAR glitches, catches sea-level slipways/beaches
+    // even when >90% of a port or coastal cliff tile border sits at 4-30 m seawall/cliff height).
+    // Guard with lakeH <= 8.0 so elevated inland mountain lakes with a few low outflow pixels stay lakes,
+    // and classify <= 3.2 m coastal/brackish lagoons as SEA so they never fall in the 1.5..3.2 m blend band.
+    const lowBorderH = borderHeights[Math.min(bLen - 1, 2)];
 
-    if (median <= 1.8) {
+    if (median <= 1.8 || lakeH <= 3.2 || (lowBorderH <= 1.2 && lakeH <= 8.0)) {
       for (let k = 0; k < tail; k++) {
         const idx = queue[k];
         heights[idx] = 0;
         waterMask[idx] = WATER_MASK_SEA;
       }
     } else {
-      const p10Pos = 0.1 * (bLen - 1);
-      const lo = Math.floor(p10Pos);
-      const hi = Math.min(bLen - 1, lo + 1);
-      const frac = p10Pos - lo;
-      const lakeH = borderHeights[lo] * (1 - frac) + borderHeights[hi] * frac;
       for (let k = 0; k < tail; k++) {
         const idx = queue[k];
         heights[idx] = lakeH;

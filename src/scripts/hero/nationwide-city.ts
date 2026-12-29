@@ -1586,14 +1586,17 @@ function createNationwideRibbonMaterial(
         // ONLY road top decks (vKind < 0.5 && upward normal) receive night streetlamps;
         // railway tracks (vKind ~ 1.0) and viaduct concrete sides/piers (vKind ~ 2.0) stay clean!
         if (uCity > .01 && vKind < .5 && n.y > .5) {
+          float roadNight = smoothstep(.52, .86, uCity);
           float arterialBias = smoothstep(3.0, 7.5, halfW);
-          vec3 jacLamps = evalStreetLampsPeriodic(lampQ, gridDx, gridDy, 2048.0, 0.92, arterialBias);
+          vec3 organicLamps = roadNight > .001
+            ? evalStreetLampsPeriodic(lampQ, gridDx, gridDy, 2048.0, 0.92, arterialBias)
+            : vec3(0.);
 
           // HKD3D-style curb-aligned avenue streetlights (zero extra draw calls, Nyquist AA via fwRib):
           // arterial avenues get paired sodium-amber lamps along both curbs; secondary streets get staggered warm LEDs.
           vec3 curbLamps = vec3(0.);
           float curbLampFade = (1. - smoothstep(950., 2100., camDist)) * (1. - smoothstep(4.5, 11.0, fwRib.y));
-          if (halfW >= 2.6 && curbLampFade > .005) {
+          if (roadNight > .001 && halfW >= 2.6 && curbLampFade > .005) {
             float curbSw = halfW >= 6.5 ? 1.50 : (halfW >= 3.8 ? 1.00 : .45);
             float lampX = max(halfW - curbSw - .12, halfW * .72);
             float spacing = halfW >= 5.2 ? 28.0 : 26.0;
@@ -1628,9 +1631,9 @@ function createNationwideRibbonMaterial(
           float wash = mix(0.004, 0.011, arterialBias);
           vec3 washCol = mix(vec3(1., .68, .36), vec3(1., .86, .64), arterialBias * 0.65);
           float jacWeight = mix(1.0, 0.42, curbLampFade * step(2.6, halfW));
-          // Static streetlamps get atmospheric city shimmer; moving vehicle headlights/taillights stay crisp & steady!
-          vec3 staticLamps = (washCol * wash + jacLamps * mix(0.048, 0.095, arterialBias) * jacWeight + curbLamps)
-                           * uCity * cityLightShimmer(vWorld);
+          // Static streetlamps gate on blue-hour/night + shimmer; moving car headlights/taillights stay crisp & steady!
+          vec3 staticLamps = (washCol * wash + organicLamps * mix(0.042, 0.085, arterialBias) * jacWeight + curbLamps)
+                           * roadNight * cityLightShimmer(vWorld);
           emit = staticLamps + trafficLamps * uCity;
         }
         if (uWetness > .004) {
@@ -1689,15 +1692,18 @@ function createNationwideWaterMaterial(
       vec2 riverWaveGrad(vec2 p, vec2 drift, float med, float broad) {
         const mat2 R1 = mat2(0.80, -0.60, 0.60, 0.80);
         const mat2 R2 = mat2(0.54, 0.84, -0.84, 0.54);
-        vec2 warp = vec2(vnoise(p * 0.025 + drift * 0.22), vnoise(p * 0.025 - drift * 0.19 + 13.7)) - 0.5;
-        vec2 q0 = p + warp * 6.0;
+        vec2 warp = vec2(vnoise(p * 0.016 + drift * 0.18), vnoise(p * 0.016 - drift * 0.15 + 13.7)) - 0.5;
+        vec2 q0 = p + warp * 5.2;
         vec2 g = vec2(0.0);
         if (broad > 0.001) {
-          g += (vnoiseD(R1 * (q0 * 0.044) + drift * 0.38).yz * R1) * (0.044 * 1.15 * broad);
-          g += (vnoiseD(R2 * (q0 * 0.095) - drift * 0.44 + 9.4).yz * R2) * (0.095 * 0.60 * broad);
+          vec2 b1 = vnoiseD(R1 * (q0 * 0.032) * vec2(1.0, 2.0) + drift * 0.34).yz;
+          g += ((b1 * vec2(1.0, 2.0)) * R1) * (0.056 * broad);
+          vec2 b2 = vnoiseD(R2 * (q0 * 0.070) * vec2(1.0, 2.0) - drift * 0.44 + 9.4).yz;
+          g += ((b2 * vec2(1.0, 2.0)) * R2) * (0.044 * broad);
         }
         if (med > 0.001) {
-          g += (vnoiseD(R1 * (q0 * 0.22) + drift * 0.82 + 24.1).yz * R1) * (0.22 * 0.34 * med);
+          vec2 m1 = vnoiseD(R1 * (q0 * 0.190) + drift * 0.78 + 24.1).yz;
+          g += (m1 * R1) * (0.058 * med);
         }
         return g;
       }
@@ -1705,81 +1711,109 @@ function createNationwideWaterMaterial(
       void main() {
         vec2 q = vWorld.xz + uOriginMod;
         float fp = max(length(dFdx(vWorld.xz)), length(dFdy(vWorld.xz)));
-        float broad = 1.0 - smoothstep(2.0, 16.0, fp);
-        float med = 1.0 - smoothstep(0.4, 4.5, fp);
-        vec2 drift = vec2(uTime * 0.34, uTime * 0.24);
-        float gust = 0.58 + 0.62 * vnoise(q * 0.0015 + vec2(uTime * 0.014, -uTime * 0.01));
+        float isInland = smoothstep(1.5, 3.2, vWorld.y);
+        float broad = 1.0 - smoothstep(5.0, 34.0, fp);
+        float med = 1.0 - smoothstep(1.2, 11.5, fp);
+        vec2 drift = vec2(uTime * 0.38, uTime * 0.26) * mix(1.0, 0.55, isInland);
+        float gustA = vnoise(q * 0.0024 + vec2(uTime * 0.012, -uTime * 0.009));
+        float gustB = vnoise(q * 0.0068 - vec2(uTime * 0.018, uTime * 0.014) + 3.7);
+        float gust = mix(0.84 + 0.36 * (gustA * 0.65 + gustB * 0.35), 0.68 + 0.24 * gustA, isInland);
         float nearPlanar = uPlanarMix > 0.001
           ? (1.0 - smoothstep(uPlanarTol * 0.3, uPlanarTol, abs(vWorld.y - uPlanarPlaneY)))
           : 0.0;
-        vec2 slope = riverWaveGrad(q, drift, med, broad) * mix(0.10, 0.032, nearPlanar) * gust;
+        float openScale = mix(1.0, 0.30, isInland) * gust;
+        vec2 slope = riverWaveGrad(q, drift, med, broad) * openScale;
         vec3 wake = evalWaterWake(vWorld.xz, uTime);
         slope += wake.yz;
-        vec3 n = normalize(vec3(slope.x, 1.0, slope.y));
+
+        // Subpixel wave-slope variance (matched seamlessly to nationwide-ground.ts renderSea)
+        float slopeVar = (
+          0.0018 +
+          (1.0 - med) * 0.0032 +
+          (1.0 - broad) * 0.0048
+        ) * (openScale * openScale);
+        float sig = sqrt(max(slopeVar, 1e-6));
         vec3 view = normalize(vWorld - cameraPosition);
+        vec3 V = -view;
+        float viewElev = max(V.y, 0.004);
+        float hvLen = length(V.xz);
+        vec2 hv = hvLen > 1e-3 ? (V.xz / hvLen) : vec2(0.0);
+        vec2 effSlope = slope + hv * (slopeVar / (viewElev + 1.2 * sig));
+        vec3 n = normalize(vec3(effSlope.x, 1.0, effSlope.y));
         vec3 r = reflect(view, n);
-        r.y = clamp(abs(r.y) + 0.02, 0.015, 1.0);
+        r.y = clamp(abs(r.y) + mix(0.032, 0.012, isInland), 0.012, 1.0);
         vec3 rn = normalize(r);
-        float facing = clamp(dot(-view, n), 0.0, 1.0);
+        float facing = clamp(dot(V, n), 0.0, 1.0);
 
         vec3 sky = skyColor(rn);
-        if (rn.y > 0.04) {
-          vec2 cloudUv = q * 0.000035 + rn.xz / max(rn.y + 0.18, 0.22) * 0.75 + vec2(uTime * 0.0014, 0.0);
-          float cMask = smoothstep(0.46, 0.78, fbm(cloudUv * 2.1)) * smoothstep(0.04, 0.28, rn.y) * (1.0 - smoothstep(0.55, 0.95, rn.y));
-          vec3 cCol = mix(uCloudLight * 0.88 + uHorizon * 0.25, uHorizon * 0.45, uCity);
-          sky = mix(sky, cCol, cMask * 0.40);
-        }
-
-        float csh = cloudShadow(vWorld);
+        float csh = mix(0.88, 1.0, cloudShadow(vWorld));
         float az = atan(rn.x, rn.z);
         float sill = 1.0 - smoothstep(0.03, 0.10, rn.y);
-        vec3 shoreCol = vec3(0.08, 0.095, 0.105) * (skyLight(vec3(0.0, 0.7, 0.7)) + uSunLight * max(uSunDir.y, 0.0) * 0.45 * csh);
+        vec3 shoreCol = vec3(0.08, 0.095, 0.11) * (skyLight(vec3(0.0, 0.7, 0.7)) + uSunLight * max(uSunDir.y, 0.0) * 0.48 * csh);
         if (uCity > 0.01) {
           float cityBand = exp(-rn.y * 12.0) * (0.45 + 0.55 * vnoise(vec2(az * 14.0 + q.x * 0.0025, q.y * 0.0025)));
           float rippleGlow = 0.55 + 0.45 * sin(q.x * 0.18 + q.y * 0.14 + uTime * 2.1 + slope.x * 16.0);
           vec3 nightTint = mix(vec3(1.0, 0.62, 0.28), vec3(0.75, 0.88, 1.0), vnoise(q * 0.012 + 3.1) * 0.42);
           shoreCol += nightTint * cityBand * rippleGlow * uCity * 0.22;
         }
-        vec3 envRefl = mix(sky, shoreCol, sill * 0.55);
+        vec3 envRefl = mix(sky, shoreCol, sill * mix(0.36, 0.54, isInland));
 
         float planarBlend = 0.0;
         if (uPlanarMix > 0.001 && nearPlanar > 0.001) {
           vec4 reflClip = uPlanarVP * vec4(vWorld.x, uPlanarPlaneY, vWorld.z, 1.0);
           if (reflClip.w > 0.01) {
             vec2 baseUv = (reflClip.xy / max(reflClip.w, 0.0001)) * 0.5 + 0.5;
-            vec2 pUv = clamp(baseUv + vec2(slope.x * 0.18, slope.y * 0.34), vec2(0.004), vec2(0.996));
+            vec2 pUv = clamp(baseUv + slope * mix(0.42, 0.10, isInland), vec2(0.004), vec2(0.996));
             vec3 refl = textureLod(uPlanarTex, pUv, 0.0).rgb;
+            if (isInland < 0.5) {
+              float vy = 0.011 + abs(slope.y) * 0.22 + sig * 0.06;
+              float vx = slope.x * 0.14;
+              vec3 reflUp = textureLod(uPlanarTex, clamp(pUv + vec2(vx, vy), vec2(0.004), vec2(0.996)), 0.0).rgb;
+              vec3 reflDn = textureLod(uPlanarTex, clamp(pUv + vec2(-vx, -vy), vec2(0.004), vec2(0.996)), 0.0).rgb;
+              refl = refl * 0.44 + (reflUp + reflDn) * 0.28;
+            }
             bool ok = refl.r < 1e20 && refl.g < 1e20 && refl.b < 1e20 && refl.r > -1e20 && refl.g > -1e20 && refl.b > -1e20;
             if (ok && !any(isnan(refl))) {
               refl = clamp(refl, 0.0, 2000.0);
               vec2 edge = min(baseUv, 1.0 - baseUv);
-              float edgeFade = smoothstep(0.0, 0.05, min(edge.x, edge.y));
-              float distFade = 1.0 - smoothstep(6000.0, 18000.0, length(vWorld - cameraPosition));
-              planarBlend = clamp(uPlanarMix * edgeFade * nearPlanar * distFade, 0.0, 0.96);
+              float edgeFade = smoothstep(0.0, 0.06, min(edge.x, edge.y));
+              float distFade = 1.0 - smoothstep(4500.0, 14000.0, length(vWorld - cameraPosition));
+              float chopSoften = mix(1.0, 0.60, (1.0 - isInland) * clamp(length(slope) * 4.5 + sig * 3.8, 0.0, 1.0));
+              planarBlend = clamp(uPlanarMix * edgeFade * nearPlanar * distFade * chopSoften, 0.0, 0.96);
               envRefl = mix(envRefl, refl, planarBlend);
             }
           }
         }
 
-        float fres = mix(
-          0.055 + 0.84 * pow(1.0 - facing, 4.2),
-          0.32 + 0.64 * pow(1.0 - facing, 2.8),
-          planarBlend
-        );
+        float openFresGain = mix(0.74, 0.94, isInland);
+        float baseFres = 0.024 + openFresGain * pow(max(1.0 - min(facing + 0.52 * sig, 1.0), 1e-5), 4.6);
+        float calmLakeFres = mix(baseFres, 0.24 + 0.72 * pow(max(1.0 - facing, 1e-5), 3.0), isInland * planarBlend);
         vec3 ambient = skyLight(vec3(0.0, 1.0, 0.0)) + uSunLight * max(uSunDir.y, 0.0) * csh;
         float unresolved = clamp((1.0 - med) * 0.48 + (1.0 - broad) * 0.52, 0.0, 1.0);
-        vec3 deepCol = vec3(0.012, 0.036, 0.048) * ambient;
-        vec3 col = mix(deepCol, envRefl, fres * mix(1.0, 0.88, unresolved * (1.0 - planarBlend * 0.65)));
+        vec3 waterBase = mix(vec3(0.014, 0.078, 0.136), vec3(0.010, 0.044, 0.072), isInland);
+        float facetLit = clamp(dot(n, uSunDir), 0.0, 1.0);
+        float waveRelief = mix(1.0, 0.76 + 0.52 * facetLit + 0.18 * clamp(slope.x * 3.5 + slope.y * 3.5, -0.5, 0.6), (1.0 - isInland));
+        vec3 deepCol = waterBase * ambient * waveRelief;
+        vec3 col = mix(deepCol, envRefl, calmLakeFres * mix(1.0, 0.80, unresolved * (1.0 - isInland * planarBlend * 0.65)));
 
         float sunDot = max(dot(rn, uSunDir), 0.0);
         float moonDot = max(dot(rn, uMoonDir), 0.0);
-        float tight = mix(160.0, 52.0, unresolved);
-        float broadExp = mix(24.0, 16.0, unresolved);
-        col += uSunLight * csh * (pow(sunDot, tight) * mix(0.55, 0.24, unresolved) + pow(sunDot, broadExp) * 0.065);
-        col += uMoonLight * (pow(moonDot, tight) * mix(2.6, 1.1, unresolved) + pow(moonDot, broadExp) * 0.26);
+        float tight = mix(mix(170.0, 210.0, isInland), 56.0, unresolved);
+        float broadExp = mix(mix(24.0, 28.0, isInland), 16.0, unresolved);
+        // Subpixel slope-variance anisotropic solar & lunar glitter path (matched to nationwide-ground.ts)
+        float lowSun = (1.0 - smoothstep(0.03, 0.34, uSunDir.y)) * smoothstep(-0.03, 0.015, uSunDir.y);
+        vec3 hSunRaw = uSunDir - view;
+        float hSunLen = length(hSunRaw);
+        vec3 hSun = hSunLen > 1e-4 ? (hSunRaw / hSunLen) : vec3(0.0);
+        vec2 dSlopeS = hSun.xz / max(hSun.y, 0.06) - effSlope;
+        float sigma2S = max(mix(mix(0.0018, 0.0014, isInland), 0.0115, unresolved) * (0.62 + 0.56 * gust), slopeVar * 1.45);
+        float sunGlitMask = smoothstep(-0.02, 0.03, uSunDir.y) * smoothstep(0.04, 0.14, hSun.y);
+        float brunetonSun = sunGlitMask * exp(-0.5 * dot(dSlopeS, dSlopeS) / max(sigma2S, 1e-4)) * min(1.55, 0.0024 / max(sigma2S, 1e-4));
+        col += uSunLight * csh * (pow(sunDot, tight) * mix(0.34, 0.15, unresolved) + pow(sunDot, broadExp) * 0.095 + brunetonSun * (0.92 + 1.18 * lowSun));
+        col += uMoonLight * (pow(moonDot, tight) * mix(0.95, 0.42, unresolved) + pow(moonDot, broadExp) * 0.28);
         if (wake.x > 0.005) {
-          vec3 wakeLit = vec3(0.86, 0.91, 0.95) * (ambient + uMoonLight * 0.65);
-          col = mix(col, wakeLit, wake.x * 0.86);
+          vec3 wakeLit = vec3(0.86, 0.91, 0.96) * (ambient + uMoonLight * 0.65);
+          col = mix(col, wakeLit, wake.x * 0.88);
         }
 
         gl_FragColor = vec4(applyValleyMist(applyHaze(col, vec3(0.0), vWorld), vWorld), 1.0);
@@ -1788,7 +1822,7 @@ function createNationwideWaterMaterial(
     side: THREE.FrontSide,
     transparent: false,
   });
-  mat.customProgramCacheKey = () => 'nationwide-water-v1';
+  mat.customProgramCacheKey = () => 'nationwide-water-v2';
   return mat;
 }
 
