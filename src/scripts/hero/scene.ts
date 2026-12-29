@@ -174,7 +174,7 @@ import type {
   TouchdownReport,
 } from './airliner-flight';
 import type { AirlinerReplayHudState, AirlinerReplayRecorder } from './airliner-replay';
-import type { PlayerAirlinerRig } from './airliner-model';
+import type { AirlinerGroundShadowRig, PlayerAirlinerRig } from './airliner-model';
 import type { CatChaseCamera, CatRig, CatWalkState } from './cat-walker';
 import type { createHeroAudio } from './hero-audio';
 import type { SoundMode } from './sound-prefs';
@@ -5029,6 +5029,7 @@ export function createHero(
   let airlinerState: AirlinerFlightState | null = null;
   let airlinerChase: AirlinerChaseCameraState | null = null;
   let airlinerRig: PlayerAirlinerRig | null = null;
+  let airlinerGroundShadow: AirlinerGroundShadowRig | null = null;
   let airlinerRigPromise: Promise<{ mod: typeof import('./airliner-flight'); rig: PlayerAirlinerRig }> | null = null;
   let airlinerAssist = coarse;
   let airlinerCruiseWarp = false;
@@ -5039,7 +5040,9 @@ export function createHero(
     distKm: number | null;
     locDots: number | null;
     gsDots: number | null;
-  } = { runwayLabel: 'FREE FLT', distKm: null, locDots: null, gsDots: null };
+    windDirDeg: number;
+    windKt: number;
+  } = { runwayLabel: 'FREE FLT', distKm: null, locDots: null, gsDots: null, windDirDeg: 295, windKt: 7 };
   const resolveAirlinerCockpitCtx = (state: AirlinerFlightState) => {
     if (state.cameraMode !== 'cockpit') return null;
     airlinerCockpitCtx.runwayLabel =
@@ -5055,7 +5058,28 @@ export function createHero(
         : null;
     airlinerCockpitCtx.locDots = airlinerLastGuidance?.inApproachCone ? airlinerLastGuidance.localizerDots : null;
     airlinerCockpitCtx.gsDots = airlinerLastGuidance?.inApproachCone ? airlinerLastGuidance.glideSlopeDots : null;
+    airlinerCockpitCtx.windDirDeg = Number.isFinite(state.windDirDeg) ? (state.windDirDeg as number) : 295;
+    airlinerCockpitCtx.windKt = Number.isFinite(state.windSpeedKt) ? (state.windSpeedKt as number) : 7;
     return airlinerCockpitCtx;
+  };
+  const syncAirlinerGroundShadow = (state: AirlinerFlightState | null) => {
+    if (!airlinerGroundShadow) return;
+    if (!state || !birdFlying || flightVehicle !== 'airliner') {
+      airlinerGroundShadow.setVisible(false);
+      return;
+    }
+    const gY =
+      airlinerLastGuidance && airlinerLastGuidance.overRunway
+        ? airlinerLastGuidance.deckY
+        : groundAt
+          ? groundAt(state.x, state.z)
+          : 12;
+    airlinerGroundShadow.update(
+      state,
+      gY,
+      worldToRenderX(renderOrigin, state.x),
+      worldToRenderZ(renderOrigin, state.z),
+    );
   };
   let activeFlightPlanDestCode: string | null = null;
   let activeFlightPlanDestRunwayId: string | undefined;
@@ -5142,6 +5166,8 @@ export function createHero(
         airlinerReplayRecorder ??= replayModule.createAirlinerReplayRecorder();
         const rig = modelModule.buildPlayerAirlinerRig(env);
         airlinerRig = rig;
+        const groundShadow = modelModule.createAirlinerGroundShadow(env);
+        airlinerGroundShadow = groundShadow;
         const hiddenChildren: THREE.Object3D[] = [];
         rig.group.traverse((obj) => {
           if (obj !== rig.group && !obj.visible) {
@@ -5151,10 +5177,14 @@ export function createHero(
         });
         const prevRootVisible = rig.group.visible;
         rig.group.visible = true;
+        groundShadow.mesh.visible = true;
         await prepareWithPriority(rig.group, 'high');
         if (airlinerRig === rig && !rig.group.parent) scene.add(rig.group);
+        await prepareWithPriority(groundShadow.mesh, 'high');
+        if (airlinerGroundShadow === groundShadow && !groundShadow.mesh.parent) scene.add(groundShadow.mesh);
         for (const obj of hiddenChildren) obj.visible = false;
         rig.group.visible = prevRootVisible;
+        groundShadow.mesh.visible = false;
         airlinerRigReady = true;
         return { mod: flightModule, rig };
       })
@@ -5336,6 +5366,7 @@ export function createHero(
         airlinerChase.camYawVel = 0;
       }
       setNearPlane(airlinerNearForCamera(airlinerState.cameraMode));
+      syncAirlinerGroundShadow(airlinerState);
     }
     post.invalidateTaa();
     emitFlightHud(true);
@@ -5382,6 +5413,7 @@ export function createHero(
       airlinerChase?.rollDeg,
       resolveAirlinerCockpitCtx(nextState),
     );
+    syncAirlinerGroundShadow(nextState);
     camera.position.set(airlinerChase.x, airlinerChase.y, airlinerChase.z);
     lastTarget.set(airlinerChase.lookX, airlinerChase.lookY, airlinerChase.lookZ);
     post.invalidateTaa();
@@ -6217,6 +6249,8 @@ export function createHero(
     birdRig = null;
     airlinerRig?.dispose();
     airlinerRig = null;
+    airlinerGroundShadow?.dispose();
+    airlinerGroundShadow = null;
     airlinerRigReady = false;
     catRig?.dispose();
     catRig = null;
@@ -7640,7 +7674,18 @@ export function createHero(
       } else {
         const stepRes = airlinerMod.stepAirlinerFlight(
           airlinerState,
-          { steerX, steerY, throttleUp, throttleDown, brake, assist: airlinerAssist, cruiseWarp: airlinerCruiseWarp },
+          {
+            steerX,
+            steerY,
+            throttleUp,
+            throttleDown,
+            brake,
+            assist: airlinerAssist,
+            cruiseWarp: airlinerCruiseWarp,
+            weatherRain: currentAtmo.rainIntensity,
+            weatherSnow: currentAtmo.snowIntensity,
+            cloudVeil: birdCloudVeil,
+          },
           inputDt,
           birdSurfaceAt,
           groundAt ?? (() => 12),
@@ -7698,6 +7743,7 @@ export function createHero(
         airlinerChase.rollDeg,
         resolveAirlinerCockpitCtx(airlinerState),
       );
+      syncAirlinerGroundShadow(airlinerState);
 
       // Drive live ICAO PAPI lights on the runways from exact airliner world position
       env.uPapiActive.value = 1;
@@ -8460,6 +8506,7 @@ export function createHero(
       audioAirlinerArg.gLoad = airlinerState.gLoad ?? 1;
       audioAirlinerArg.rolloutRumble = airlinerState.rolloutRumble ?? 0;
       audioAirlinerArg.replaySpeed = airlinerReplayActive ? (airlinerReplayPaused ? 0 : airlinerReplaySpeed) : 1;
+      audioAirlinerArg.windTurbulence = airlinerState.turbulenceLevel ?? 0;
       if (airlinerMod && airlinerChase) {
         const obs = airlinerMod.computeAirlinerAudioObserver(airlinerState, airlinerChase);
         audioAirlinerArg.observerDistM = obs.observerDistM;
@@ -8667,6 +8714,7 @@ export function createHero(
       airlinerLastGuidance = null;
       airlinerLoadingItami = false;
       airlinerRig?.setVisible(false);
+      airlinerGroundShadow?.setVisible(false);
       catState = null;
       catChase = null;
       catRig?.setVisible(false);
@@ -8757,6 +8805,7 @@ export function createHero(
     clearKeys();
     birdRig?.setVisible(false);
     airlinerRig?.setVisible(false);
+    airlinerGroundShadow?.setVisible(false);
     catRig?.setVisible(false);
     env.uPapiActive.value = 0;
     waterWake.reset();
@@ -9276,6 +9325,7 @@ export function createHero(
         airlinerChase = null;
         airlinerLastGuidance = null;
         airlinerRig?.setVisible(false);
+      airlinerGroundShadow?.setVisible(false);
         resetAirlinerReplayState(true);
         catState = null;
         catChase = null;
@@ -9315,6 +9365,7 @@ export function createHero(
         birdState = null;
         birdChase = null;
         airlinerRig?.setVisible(false);
+      airlinerGroundShadow?.setVisible(false);
         airlinerState = null;
         airlinerChase = null;
         airlinerLastGuidance = null;
@@ -9596,6 +9647,7 @@ export function createHero(
           worldToRenderZ(renderOrigin, airlinerState.z),
         );
         rig.group.updateMatrixWorld(true);
+        syncAirlinerGroundShadow(airlinerState);
         camera.position.set(airlinerChase.x, airlinerChase.y, airlinerChase.z);
         lastTarget.set(airlinerChase.lookX, airlinerChase.lookY, airlinerChase.lookZ);
         camWorldPos.copy(camera.position);
@@ -9777,6 +9829,7 @@ export function createHero(
         airlinerChase?.rollDeg,
         resolveAirlinerCockpitCtx(airlinerState),
       );
+      syncAirlinerGroundShadow(airlinerState);
       post.invalidateTaa();
       emitFlightHud(true);
       mustPaint = true;
@@ -9929,6 +9982,7 @@ export function createHero(
             birdState = null;
             birdChase = null;
             airlinerRig?.setVisible(false);
+      airlinerGroundShadow?.setVisible(false);
             airlinerState = null;
             airlinerChase = null;
             airlinerLastGuidance = null;
@@ -10316,6 +10370,7 @@ export function createHero(
           worldToRenderZ(renderOrigin, airlinerState.z),
         );
         rig.group.updateMatrixWorld(true);
+        syncAirlinerGroundShadow(airlinerState);
         camera.position.set(airlinerChase.x, airlinerChase.y, airlinerChase.z);
         lastTarget.set(airlinerChase.lookX, airlinerChase.lookY, airlinerChase.lookZ);
         camWorldPos.copy(camera.position);
@@ -10935,14 +10990,18 @@ export function createHero(
           worldToRenderZ(renderOrigin, airlinerState.z),
         );
         airlinerRig.group.updateMatrixWorld(true);
+        syncAirlinerGroundShadow(airlinerState);
         env.uPapiEye.value.set(
           worldToRenderX(renderOrigin, airlinerState.x),
           airlinerState.y,
           worldToRenderZ(renderOrigin, airlinerState.z),
         );
-      } else if (airlinerRig && (airlinerRig.group.position.x !== 0 || airlinerRig.group.position.y !== 0 || airlinerRig.group.position.z !== 0)) {
-        airlinerRig.group.position.set(0, 0, 0);
-        airlinerRig.group.updateMatrixWorld(true);
+      } else {
+        airlinerGroundShadow?.setVisible(false);
+        if (airlinerRig && (airlinerRig.group.position.x !== 0 || airlinerRig.group.position.y !== 0 || airlinerRig.group.position.z !== 0)) {
+          airlinerRig.group.position.set(0, 0, 0);
+          airlinerRig.group.updateMatrixWorld(true);
+        }
       }
       if (birdFlying && flightVehicle === 'cat' && catState && catRig) {
         catRig.group.position.set(
