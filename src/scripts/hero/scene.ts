@@ -5034,6 +5034,29 @@ export function createHero(
   let airlinerCruiseWarp = false;
   let airlinerApproachRunwayId = 'itm-32L';
   let airlinerLastGuidance: ApproachGuidance | null = null;
+  const airlinerCockpitCtx: {
+    runwayLabel: string;
+    distKm: number | null;
+    locDots: number | null;
+    gsDots: number | null;
+  } = { runwayLabel: 'FREE FLT', distKm: null, locDots: null, gsDots: null };
+  const resolveAirlinerCockpitCtx = (state: AirlinerFlightState) => {
+    if (state.cameraMode !== 'cockpit') return null;
+    airlinerCockpitCtx.runwayLabel =
+      airlinerLastGuidance?.runway.label ??
+      (activeFlightPlanDestCode
+        ? `${activeFlightPlanDestCode} ARR`
+        : state.activeRunwayId
+          ? state.activeRunwayId.toUpperCase()
+          : 'FREE FLT');
+    airlinerCockpitCtx.distKm =
+      airlinerLastGuidance && Number.isFinite(airlinerLastGuidance.distToThresholdM)
+        ? Math.max(0, airlinerLastGuidance.distToThresholdM / 1000)
+        : null;
+    airlinerCockpitCtx.locDots = airlinerLastGuidance?.inApproachCone ? airlinerLastGuidance.localizerDots : null;
+    airlinerCockpitCtx.gsDots = airlinerLastGuidance?.inApproachCone ? airlinerLastGuidance.glideSlopeDots : null;
+    return airlinerCockpitCtx;
+  };
   let activeFlightPlanDestCode: string | null = null;
   let activeFlightPlanDestRunwayId: string | undefined;
   let lastTouchdownRunwayId: string | null = null;
@@ -5350,7 +5373,15 @@ export function createHero(
       nextState.activeRunwayId,
       { groundLoaded: isGroundLoaded },
     );
-    airlinerRig?.update(nextState, 0, Boolean(opts.reducedMotion), renderOrigin.sx, renderOrigin.sy);
+    airlinerRig?.update(
+      nextState,
+      0,
+      Boolean(opts.reducedMotion),
+      renderOrigin.sx,
+      renderOrigin.sy,
+      airlinerChase?.rollDeg,
+      resolveAirlinerCockpitCtx(nextState),
+    );
     camera.position.set(airlinerChase.x, airlinerChase.y, airlinerChase.z);
     lastTarget.set(airlinerChase.lookX, airlinerChase.lookY, airlinerChase.lookZ);
     post.invalidateTaa();
@@ -7658,7 +7689,15 @@ export function createHero(
       setNearPlane(airlinerNearForCamera(airlinerState.cameraMode));
       camera.position.set(airlinerChase.x, airlinerChase.y, airlinerChase.z);
       lastTarget.set(airlinerChase.lookX, airlinerChase.lookY, airlinerChase.lookZ);
-      airlinerRig?.update(airlinerState, rigAnimDt, reduced, renderOrigin.sx, renderOrigin.sy, airlinerChase.rollDeg);
+      airlinerRig?.update(
+        airlinerState,
+        rigAnimDt,
+        reduced,
+        renderOrigin.sx,
+        renderOrigin.sy,
+        airlinerChase.rollDeg,
+        resolveAirlinerCockpitCtx(airlinerState),
+      );
 
       // Drive live ICAO PAPI lights on the runways from exact airliner world position
       env.uPapiActive.value = 1;
@@ -9347,7 +9386,15 @@ export function createHero(
       airlinerChase = mod.createAirlinerChaseCamera(prevPos, prevDir, prevVel, airlinerState, birdSurfaceAt, false);
       airlinerLastGuidance = mod.findBestRunwayGuidance(airlinerState, groundAt ?? (() => 12), null, { groundLoaded: isGroundLoaded });
       rig.setVisible(true);
-      rig.update(airlinerState, 0, Boolean(opts.reducedMotion), renderOrigin.sx, renderOrigin.sy);
+      rig.update(
+        airlinerState,
+        0,
+        Boolean(opts.reducedMotion),
+        renderOrigin.sx,
+        renderOrigin.sy,
+        airlinerChase?.rollDeg,
+        resolveAirlinerCockpitCtx(airlinerState),
+      );
       rig.group.position.set(
         worldToRenderX(renderOrigin, airlinerState.x),
         airlinerState.y,
@@ -9534,7 +9581,15 @@ export function createHero(
           true,
         );
         rig.setVisible(true);
-        rig.update(airlinerState, 0, Boolean(opts.reducedMotion), renderOrigin.sx, renderOrigin.sy);
+        rig.update(
+          airlinerState,
+          0,
+          Boolean(opts.reducedMotion),
+          renderOrigin.sx,
+          renderOrigin.sy,
+          airlinerChase?.rollDeg,
+          resolveAirlinerCockpitCtx(airlinerState),
+        );
         rig.group.position.set(
           worldToRenderX(renderOrigin, airlinerState.x),
           airlinerState.y,
@@ -9713,7 +9768,15 @@ export function createHero(
           { groundLoaded: isGroundLoaded },
         );
       }
-      airlinerRig?.update(airlinerState, 0, Boolean(opts.reducedMotion), renderOrigin.sx, renderOrigin.sy);
+      airlinerRig?.update(
+        airlinerState,
+        0,
+        Boolean(opts.reducedMotion),
+        renderOrigin.sx,
+        renderOrigin.sy,
+        airlinerChase?.rollDeg,
+        resolveAirlinerCockpitCtx(airlinerState),
+      );
       post.invalidateTaa();
       emitFlightHud(true);
       mustPaint = true;
@@ -9923,7 +9986,15 @@ export function createHero(
               true,
             );
             rig.setVisible(true);
-            rig.update(resumed, 0, Boolean(opts.reducedMotion), renderOrigin.sx, renderOrigin.sy);
+            rig.update(
+              resumed,
+              0,
+              Boolean(opts.reducedMotion),
+              renderOrigin.sx,
+              renderOrigin.sy,
+              airlinerChase?.rollDeg,
+              resolveAirlinerCockpitCtx(resumed),
+            );
             rig.group.position.set(
               worldToRenderX(renderOrigin, resumed.x),
               resumed.y,
@@ -10230,7 +10301,15 @@ export function createHero(
           true,
         );
         rig.setVisible(true);
-        rig.update(airlinerState, 0, Boolean(opts.reducedMotion), renderOrigin.sx, renderOrigin.sy);
+        rig.update(
+          airlinerState,
+          0,
+          Boolean(opts.reducedMotion),
+          renderOrigin.sx,
+          renderOrigin.sy,
+          airlinerChase?.rollDeg,
+          resolveAirlinerCockpitCtx(airlinerState),
+        );
         rig.group.position.set(
           worldToRenderX(renderOrigin, airlinerState.x),
           airlinerState.y,
