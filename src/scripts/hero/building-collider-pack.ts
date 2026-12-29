@@ -1,6 +1,7 @@
 import type { Box } from './geo.ts';
 import type { BoxBuilding, PolyBuilding } from './buildings-data.ts';
 import type { Heightfield } from './heightfield.ts';
+import { sanitizeBuildingHeight, sanitizePolyBuildingHeight } from './voxel/voxel-city-pack.ts';
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
 
@@ -191,7 +192,7 @@ export function packBoxGridInputSync(
     boxGeom[o6 + 1] = b.z;
     boxGeom[o6 + 2] = b.w;
     boxGeom[o6 + 3] = b.d;
-    boxGeom[o6 + 4] = b.h;
+    boxGeom[o6 + 4] = sanitizeBuildingHeight(b.h, b.w, b.d, b.kind);
     boxGeom[o6 + 5] = b.ground;
     boxAngle[keptBoxes] = b.angle;
     if (b.roof) {
@@ -244,7 +245,7 @@ export function packBoxGridInputSync(
     polyRingOffsets[keptPolys] = ringCursor;
     polyRingCoords.set(p.ring, ringCursor);
     ringCursor += len;
-    polyH[keptPolys] = p.h;
+    polyH[keptPolys] = sanitizePolyBuildingHeight(p.h, p.ring, p.kind);
     polyGround[keptPolys] = p.ground;
     keptPolys++;
   }
