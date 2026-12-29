@@ -249,6 +249,16 @@ export interface BirdChaseCameraState {
   bumpRecoilVel?: number;
   /** Active camera shake amplitude in [0, 1] (strictly 0 under reducedMotion). */
   shakeAmount?: number;
+  /** Free 360° horizontal orbit offset around the eagle (degrees, or clamped head-look in first-person). */
+  orbitYawDeg?: number;
+  /** Free vertical orbit/look offset around the eagle (degrees). */
+  orbitPitchDeg?: number;
+  /** Chase distance multiplier from pinch/wheel zoom (`[0.48, 2.6]`, `1` = default). */
+  orbitDistScale?: number;
+  /** True while smoothly springing orbit & zoom back behind the eagle (double-tap / Home). */
+  orbitReturning?: boolean;
+  /** Last applied camera mode so switching chase <-> first-person resets orbit cleanly. */
+  lastCameraMode?: BirdCameraMode;
 }
 
 /**
@@ -1408,12 +1418,48 @@ export function chaseCamPitch(birdPitchDeg: number): number {
   return birdPitchDeg * (birdPitchDeg > 0 ? 0.3 : 0.7);
 }
 
+/** Adjust free 360° orbit offset around the eagle (full 360° in `chase`, clamped head-look in `first-person`). */
+export function orbitBirdChaseCamera(
+  cam: BirdChaseCameraState,
+  dYawDeg: number,
+  dPitchDeg: number,
+  cameraMode: BirdCameraMode = 'chase',
+): void {
+  if (!Number.isFinite(dYawDeg) || !Number.isFinite(dPitchDeg)) return;
+  cam.orbitReturning = false;
+  if (cameraMode === 'first-person' || cameraMode === 'cockpit') {
+    cam.orbitYawDeg = clamp((cam.orbitYawDeg ?? 0) + dYawDeg, -58, 58);
+    cam.orbitPitchDeg = clamp((cam.orbitPitchDeg ?? 0) + dPitchDeg, -26, 26);
+    return;
+  }
+  cam.orbitYawDeg = wrapAngle180((cam.orbitYawDeg ?? 0) + dYawDeg);
+  cam.orbitPitchDeg = clamp((cam.orbitPitchDeg ?? 0) + dPitchDeg, -34, 66);
+}
+
+/** Zoom the eagle chase camera smoothly in/out (`scaleFactor < 1` zooms closer, `> 1` pulls farther out). */
+export function zoomBirdChaseCamera(
+  cam: BirdChaseCameraState,
+  scaleFactor: number,
+): void {
+  if (!Number.isFinite(scaleFactor) || scaleFactor <= 0) return;
+  cam.orbitReturning = false;
+  const cur = Number.isFinite(cam.orbitDistScale) ? (cam.orbitDistScale as number) : 1;
+  cam.orbitDistScale = clamp(cur * scaleFactor, 0.48, 2.6);
+}
+
+/** Smoothly spring free orbit angles & zoom back behind the eagle (triggered by upper double-tap, double-click, or Home). */
+export function resetBirdChaseOrbit(cam: BirdChaseCameraState): void {
+  cam.orbitReturning = true;
+}
+
 /** Compute desired over-brow first-person soaring camera pose cleanly ahead/above the eagle's crest. */
 function computeBirdFirstPersonTarget(
   bird: BirdFlightState,
   fpPitchDeg: number,
   sx: number,
   sy: number,
+  orbitYawDeg = 0,
+  orbitPitchDeg = 0,
 ): {
   posX: number;
   posY: number;
@@ -1445,9 +1491,11 @@ function computeBirdFirstPersonTarget(
   const posY = bird.y + fy * browFwd + uy * browUp;
   const posZ = bird.z + (fz * browFwd + uz * browUp) / sy;
 
-  // Crisp horizon-damped gaze with gentle anticipatory look-into-turn yaw lead.
-  const lookYaw = wrapAngle360(bird.yawDeg + bird.bankDeg * 0.08 * (1 - perch));
-  const lookFwd = viewForward(lookYaw, clamp(fpPitchDeg, -56, 44));
+  // Crisp horizon-damped gaze with gentle anticipatory look-into-turn yaw lead + optional head-look offset.
+  const lookYawOffset = clamp(orbitYawDeg, -58, 58);
+  const lookPitchOffset = clamp(orbitPitchDeg, -26, 26);
+  const lookYaw = wrapAngle360(bird.yawDeg + bird.bankDeg * 0.08 * (1 - perch) + lookYawOffset);
+  const lookFwd = viewForward(lookYaw, clamp(fpPitchDeg + lookPitchOffset, -68, 62));
   const lookAhead = 180;
   return {
     posX,
@@ -1469,6 +1517,9 @@ function computeBirdChaseSlotTarget(
   chaseDist: number,
   terrainHeight?: (x: number, z: number) => number,
   smoothCamRoof?: number,
+  orbitYawDeg = 0,
+  orbitPitchDeg = 0,
+  orbitDistScale = 1,
 ): {
   posX: number;
   posY: number;
@@ -1480,30 +1531,69 @@ function computeBirdChaseSlotTarget(
 } {
   const { sx, sy } = metricScaleAtZ(bird.z);
   const perch = clamp(bird.perchBlend ?? 0, 0, 1);
+  const effDist = chaseDist * clamp(orbitDistScale, 0.48, 2.6);
   const chaseHeight = BIRD_CHASE_HEIGHT + (EAGLE_PERCH_CHASE_HEIGHT - BIRD_CHASE_HEIGHT) * perch;
   const minCamClear = 5 - 3.6 * perch;
   const fwd = viewForward(camYawDeg, camPitchDeg);
-  const rawX = bird.x - (fwd.x * chaseDist) / sx;
-  const rawZ = bird.z - (fwd.z * chaseDist) / sy;
+  const rawX = bird.x - (fwd.x * effDist) / sx;
+  const rawZ = bird.z - (fwd.z * effDist) / sy;
   const baseFloorCam = terrainHeight
     ? terrainHeight(rawX, rawZ) + (smoothCamRoof !== undefined ? smoothCamRoof * 0.65 : 0)
     : surfaceHeight(rawX, rawZ);
-  const rawY = Math.max(baseFloorCam + minCamClear, bird.y - fwd.y * chaseDist + chaseHeight);
+  const rawY = Math.max(baseFloorCam + minCamClear, bird.y - fwd.y * effDist + chaseHeight);
 
   const lookYaw = wrapAngle360(camYawDeg + wrapAngle180(bird.yawDeg - camYawDeg) * 0.65);
   // Climbing never tilts the view past ~10° up, so the horizon (not only sky) stays in frame.
   const lookPitch = Math.min(BIRD_CHASE_MAX_LOOK_UP_DEG, camPitchDeg + (bird.pitchDeg - camPitchDeg) * 0.5);
   const lookFwd = viewForward(lookYaw, lookPitch);
   const lookAhead = BIRD_CHASE_LOOK_AHEAD * (1 - 0.45 * perch);
+  const baseLookX = bird.x + (lookFwd.x * lookAhead) / sx;
+  const baseLookY = bird.y + lookFwd.y * lookAhead + 0.45;
+  const baseLookZ = bird.z + (lookFwd.z * lookAhead) / sy;
+  const baseRoll = bird.bankDeg * 0.10 * (1 - perch);
+
+  const orbitMag = Math.hypot(orbitYawDeg, orbitPitchDeg);
+  if (orbitMag > 0.05) {
+    // Smoothly blend from tail-chase framing into a 360° spherical orbit centered on the eagle.
+    const obBlend = smooth01(orbitMag, 0, 12);
+    const azRad = wrapAngle360(camYawDeg + orbitYawDeg) * RAD;
+    const elRad = clamp(10 + orbitPitchDeg, -34, 68) * RAD;
+    const cosEl = Math.cos(elRad);
+    const offX = -Math.sin(azRad) * cosEl * effDist;
+    const offZ = Math.cos(azRad) * cosEl * effDist;
+    const offY = Math.sin(elRad) * effDist;
+    const orbX = bird.x + offX / sx;
+    const orbZ = bird.z + offZ / sy;
+    const orbFloorCam = terrainHeight
+      ? terrainHeight(orbX, orbZ) + (smoothCamRoof !== undefined ? smoothCamRoof * 0.65 : 0)
+      : surfaceHeight(orbX, orbZ);
+    const orbY = Math.max(orbFloorCam + minCamClear, bird.y + 0.35 + offY);
+    const posX = rawX + (orbX - rawX) * obBlend;
+    const posZ = rawZ + (orbZ - rawZ) * obBlend;
+    const posFloorCam = terrainHeight
+      ? terrainHeight(posX, posZ) + (smoothCamRoof !== undefined ? smoothCamRoof * 0.65 : 0)
+      : surfaceHeight(posX, posZ);
+    const posY = Math.max(posFloorCam + minCamClear, rawY + (orbY - rawY) * obBlend);
+    return {
+      posX,
+      posY,
+      posZ,
+      lookX: baseLookX + (bird.x - baseLookX) * obBlend,
+      lookY: baseLookY + (bird.y + 0.35 - baseLookY) * obBlend,
+      lookZ: baseLookZ + (bird.z - baseLookZ) * obBlend,
+      rollDeg: baseRoll * (1 - obBlend),
+    };
+  }
+
   return {
     posX: rawX,
     posY: rawY,
     posZ: rawZ,
-    lookX: bird.x + (lookFwd.x * lookAhead) / sx,
-    lookY: bird.y + lookFwd.y * lookAhead + 0.45,
-    lookZ: bird.z + (lookFwd.z * lookAhead) / sy,
+    lookX: baseLookX,
+    lookY: baseLookY,
+    lookZ: baseLookZ,
     // Keep horizon calm with a subtle 10% sympathetic bank lean.
-    rollDeg: bird.bankDeg * 0.10 * (1 - perch),
+    rollDeg: baseRoll,
   };
 }
 
@@ -1616,6 +1706,11 @@ export function createBirdChaseCamera(
     bumpRecoil: 0,
     bumpRecoilVel: 0,
     shakeAmount: 0,
+    orbitYawDeg: 0,
+    orbitPitchDeg: 0,
+    orbitDistScale: 1,
+    orbitReturning: false,
+    lastCameraMode: bird?.cameraMode ?? 'chase',
   };
 }
 
@@ -1732,6 +1827,33 @@ export function stepBirdChaseCamera(
   if (dt <= 0) return cam;
   if (!Number.isFinite(cam.smoothCamRoof)) cam.smoothCamRoof = 0;
   if (!Number.isFinite(cam.armScale)) cam.armScale = 1;
+  if (!Number.isFinite(cam.orbitYawDeg)) cam.orbitYawDeg = 0;
+  if (!Number.isFinite(cam.orbitPitchDeg)) cam.orbitPitchDeg = 0;
+  if (!Number.isFinite(cam.orbitDistScale)) cam.orbitDistScale = 1;
+  const activeCamMode: BirdCameraMode = bird.cameraMode ?? 'chase';
+  if (cam.lastCameraMode !== undefined && cam.lastCameraMode !== activeCamMode) {
+    cam.orbitYawDeg = 0;
+    cam.orbitPitchDeg = 0;
+    cam.orbitDistScale = 1;
+    cam.orbitReturning = false;
+  }
+  cam.lastCameraMode = activeCamMode;
+  if (cam.orbitReturning) {
+    const retAlpha = reducedMotion ? 1 : 1 - Math.exp(-6.5 * dt);
+    cam.orbitYawDeg = wrapAngle180((cam.orbitYawDeg as number) * (1 - retAlpha));
+    cam.orbitPitchDeg = (cam.orbitPitchDeg as number) * (1 - retAlpha);
+    cam.orbitDistScale = (cam.orbitDistScale as number) + (1 - (cam.orbitDistScale as number)) * retAlpha;
+    if (
+      Math.abs(cam.orbitYawDeg) < 0.08 &&
+      Math.abs(cam.orbitPitchDeg) < 0.08 &&
+      Math.abs((cam.orbitDistScale as number) - 1) < 0.003
+    ) {
+      cam.orbitYawDeg = 0;
+      cam.orbitPitchDeg = 0;
+      cam.orbitDistScale = 1;
+      cam.orbitReturning = false;
+    }
+  }
   let fpBlend = Number.isFinite(cam.fpBlend)
     ? (cam.fpBlend as number)
     : bird.cameraMode === 'first-person' || bird.cameraMode === 'cockpit'
@@ -1844,9 +1966,15 @@ export function stepBirdChaseCamera(
     cam.chaseDist,
     terrainHeight,
     collider ? 0 : (flaring || perch > 0.2 ? undefined : cam.smoothCamRoof),
+    cam.orbitYawDeg ?? 0,
+    cam.orbitPitchDeg ?? 0,
+    cam.orbitDistScale ?? 1,
   );
 
-  const fpTarget = fpBlend > 0 ? computeBirdFirstPersonTarget(bird, fpPitchDeg, sx, sy) : chaseTarget;
+  const fpTarget =
+    fpBlend > 0
+      ? computeBirdFirstPersonTarget(bird, fpPitchDeg, sx, sy, cam.orbitYawDeg ?? 0, cam.orbitPitchDeg ?? 0)
+      : chaseTarget;
   // Gentle upward arc during mid-transition so the camera glides cleanly over the eagle's crown instead of through its skull.
   const modeArcY = fpBlend > 0.001 && fpBlend < 0.999 ? Math.sin(Math.PI * fpBlend) * 1.15 : 0;
 
@@ -1944,8 +2072,9 @@ export function stepBirdChaseCamera(
   const camRelDistM = Math.hypot((nextCamX - bird.x) * sx, nextCamY - bird.y, (nextCamZ - bird.z) * sy);
   if (collider && camRelDistM > EAGLE_COLLISION_RADIUS) {
     const anchor = { x: bird.x, y: bird.y + 0.5, z: bird.z };
+    const minArm = clamp(2.6 / Math.max(2.6, camRelDistM), 0.10, 0.35);
     const armHit = collider.raycastSpringArm(anchor, { x: nextCamX, y: nextCamY, z: nextCamZ }, 0.95);
-    const desiredArm = armHit.hit ? clamp(armHit.t - 0.03, 0.24, 1) : 1;
+    const desiredArm = armHit.hit ? clamp(armHit.t - 0.03, minArm, 1) : 1;
     const armRate = desiredArm < (cam.armScale ?? 1) ? 26 : 5.5;
     cam.armScale = (cam.armScale ?? 1) + (desiredArm - (cam.armScale ?? 1)) * (1 - Math.exp(-armRate * dt));
     if (cam.armScale < 0.998) {
@@ -1991,11 +2120,12 @@ export function stepBirdChaseCamera(
     !reducedMotion && bird.rollDir !== 0
       ? bird.rollDir * Math.sin(Math.PI * bird.rollProgress) * 11
       : 0;
+  const orbitRollFade = 1 - smooth01(Math.hypot(cam.orbitYawDeg ?? 0, cam.orbitPitchDeg ?? 0), 0, 12);
   if (reducedMotion) {
     cam.rollDeg = 0;
     cam.rollVel = 0;
   } else if (fpBlend > 0.001) {
-    const chaseTargetRoll = computeBirdBankRollDeg(birdYawRate * (1 - perch) + barrelRollKick * 4.5, bird.speed);
+    const chaseTargetRoll = computeBirdBankRollDeg((birdYawRate * (1 - perch) + barrelRollKick * 4.5) * orbitRollFade, bird.speed);
     const fpTargetRoll = clamp(
       fpTarget.rollDeg + barrelRollKick * 1.9 * (1 - perch),
       -42,
@@ -2010,7 +2140,7 @@ export function stepBirdChaseCamera(
     const sr = stepBirdBankRoll(
       cam.rollDeg,
       cam.rollVel,
-      birdYawRate * (1 - perch) + barrelRollKick * 4.5,
+      (birdYawRate * (1 - perch) + barrelRollKick * 4.5) * orbitRollFade,
       bird.speed,
       dt,
       reducedMotion,
