@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env.ts';
+import { SURFACE_WEATHER_GLSL, VALLEY_MIST_GLSL } from './valley-mist-glsl.ts';
 import { BUILT_GLSL } from './building-occlusion.ts';
 import { CLASS, USAGE } from './buildings-data.ts';
 import { rng } from './util.ts';
@@ -379,6 +380,8 @@ const DETAIL_VS = /* glsl */ `
 const DETAIL_FS = /* glsl */ `
   ${ENV_GLSL}
   ${SHADOW_GLSL}
+  ${VALLEY_MIST_GLSL}
+  ${SURFACE_WEATHER_GLSL}
   ${BUILT_GLSL}
   ${WALL_GLSL}
   uniform float uVoxel;
@@ -437,8 +440,12 @@ const DETAIL_FS = /* glsl */ `
     float vjit = hash12(floor(vq) + vec2(seed * 57.3 + n.x * 7.1, n.y * 19.3 + n.z * 3.7)) - .5;
     float vedge = smoothstep(0., .08 + max(vfw.x, vfw.y), min(ve.x, ve.y));
     albedo *= 1. + vox * (vjit * .14 - (1. - vedge) * .1);
-    vec3 col = shade(seasonalSurface(albedo, n, vWorld), n, vWorld, sh);
-    gl_FragColor = vec4(applyHaze(col, emit, vWorld), 1.);
+    float snowCov = uSnow > .001 && uSnowLatScale > .001 ? snowCoverAt(n, vWorld, 0.) : 0.;
+    vec3 surfAlbedo = snowCov > .01 ? snowMixAlbedo(albedo, vWorld, snowCov) : albedo;
+    vec3 col = shade(surfAlbedo, n, vWorld, sh);
+    if (snowCov > .01) col = applySnowShading(col, n, vWorld, sh, snowCov);
+    if (uWetness > .004) col = applySurfaceRainWeather(col, albedo, n, vWorld, sh, snowCov);
+    gl_FragColor = vec4(applyValleyMistEmit(applyHaze(col, emit, vWorld), emit, vWorld), 1.);
   }
 `;
 

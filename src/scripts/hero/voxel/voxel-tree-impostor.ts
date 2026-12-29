@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from '../env.ts';
+import { SURFACE_WEATHER_GLSL, VALLEY_MIST_GLSL } from '../valley-mist-glsl.ts';
 import { yieldFrameWork } from '../task-yield.ts';
 import type { VoxelTreeTemplate } from './voxel-trees.ts';
 
@@ -1188,6 +1189,8 @@ export function createImpostorColorMaterial(
   const fragmentShader = /* glsl */ `
     ${ENV_GLSL}
     ${SHADOW_GLSL}
+    ${VALLEY_MIST_GLSL}
+    ${SURFACE_WEATHER_GLSL}
     ${IMPOSTOR_OCT_GLSL}
     uniform highp sampler2DArray tImpSurface;
     uniform highp sampler2DArray tImpNormalMeta;
@@ -1280,13 +1283,15 @@ export function createImpostorColorMaterial(
       float vertOcc = isBark ? mix(.76, 1., vLocalY) : mix(.56, 1., smoothstep(0., .95, vLocalY));
       alb *= vertOcc;
 
+      vec3 dryAlb = alb;
+      float sCov = 0.;
       if (uSnow > .001 && !isBark) {
         float mottle = vnoise(surfPos.xz * .018) * .62 + vnoise(surfPos.xz * .095 + 17.3) * .38;
         float rawS = snowCoverFrom(n, surfPos, 0., mottle);
         float speciesKeep = mix(.34, .68, vDeciduous);
         float farAtten = mix(.85, .52, uTreeFarness);
         float crownTop = smoothstep(.42, .95, vLocalY) * step(.65, n.y);
-        float sCov = rawS * speciesKeep * farAtten * crownTop;
+        sCov = rawS * speciesKeep * farAtten * crownTop;
         if (sCov > .01) alb = snowMixAlbedo(alb, surfPos, sCov);
       }
 
@@ -1308,7 +1313,11 @@ export function createImpostorColorMaterial(
         lit *= compressed / litPeak;
       }
 
-      vec3 col = applyHaze(lit, vec3(0.), surfPos);
+      if (uWetness > .004) {
+        lit = applySurfaceRainWeather(lit, dryAlb, n, surfPos, sh, sCov);
+      }
+
+      vec3 col = applyValleyMist(applyHaze(lit, vec3(0.), surfPos), surfPos);
 
       if (!isBark) {
         vec3 viewDir = normalize(cameraPosition - surfPos);
@@ -1318,7 +1327,7 @@ export function createImpostorColorMaterial(
           ? 'mix(vec3(.92, 1.15, .44), vec3(1.10, .78, .86), smoothstep(.05, .75, uSpring))'
           : 'vec3(.92, 1.16, .42)'};
         float sssVis = (.25 + .75 * sh) * (.42 + .28 * uSummer) * (1. - uSnow * .80 * vDeciduous);
-        col += uSunLight * alb * sssTint * back * crownThin * sssVis * .52 * hazeTransmittance(surfPos);
+        col += uSunLight * alb * sssTint * back * crownThin * sssVis * .52 * hazeTransmittance(surfPos) * valleyMistTransmittance(surfPos);
       }
 
       vec3 toSurf = surfPos - cameraPosition;

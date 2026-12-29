@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { freezeStaticObject } from './static-scene';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
+import { SURFACE_WEATHER_GLSL, VALLEY_MIST_GLSL } from './valley-mist-glsl';
 import type { Heightfield } from './heightfield';
 import type { Box } from './geo';
 import { rng } from './util';
@@ -307,6 +308,8 @@ export function createForest(
   const fragmentShader = /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
+      ${SURFACE_WEATHER_GLSL}
       uniform float uFadeStart;
       varying vec3 vWorld;
       varying vec3 vNormal;
@@ -353,19 +356,22 @@ export function createForest(
           float coniferDark = (1. - vDeciduous) * uSnow;
           alb = mix(alb, alb * vec3(.78, .92, .88), coniferDark * .45);
         }
-        vec3 surfAlb = seasonalSurface(alb, n, vWorld);
-        if (uSnow > .001 && vBark < .5) {
+        vec3 dryAlb = alb;
+        float treeSnowCov = uSnow > .001 && uSnowLatScale > .001 ? snowCoverAt(n, vWorld, 0.) : 0.;
+        if (treeSnowCov > .001 && vBark < .5) {
           // Conifers and sloped distant crowns shed snow on side faces so winter mountains
           // keep dark evergreen needles and grey twigs instead of turning into bright white mounds.
           float steepShed = (1. - smoothstep(.70, .95, n.y)) * mix(.45, .74, 1. - vDeciduous) * uSnow;
-          surfAlb = mix(surfAlb, alb, steepShed);
+          treeSnowCov *= (1. - steepShed);
         }
+        vec3 surfAlb = treeSnowCov > .01 ? snowMixAlbedo(alb, vWorld, treeSnowCov) : alb;
         vec3 col = shade(surfAlb, n, vWorld, sh);
+        if (uWetness > .004) col = applySurfaceRainWeather(col, dryAlb, n, vWorld, sh, treeSnowCov);
         // sunlight through the leaves when the tree stands against the sun
         vec3 v = normalize(vWorld - cameraPosition);
         float back = pow(max(dot(v, uSunDir), 0.), 5.) * (1. - vBark);
         col += uSunLight * alb * vec3(.9, 1.2, .42) * back * (.25 + .75 * sh) * (.55 + .35 * uSummer) * (1. - uSnow * .85 * vDeciduous);
-        gl_FragColor = vec4(applyHaze(col, vec3(0.), vWorld), 1.);
+        gl_FragColor = vec4(applyValleyMist(applyHaze(col, vec3(0.), vWorld), vWorld), 1.);
       }
     `;
 

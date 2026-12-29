@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
+import { SURFACE_WEATHER_GLSL, VALLEY_MIST_GLSL } from './valley-mist-glsl';
 import type { Heightfield } from './heightfield';
 import { finishSteps } from './task-yield';
 import { CAMPUS_OUTLINE, inCampus } from './geo';
@@ -94,6 +95,8 @@ export function createCampusMesh(env:Env,geo:THREE.BufferGeometry){
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
+      ${SURFACE_WEATHER_GLSL}
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying float vMat;
@@ -156,8 +159,12 @@ export function createCampusMesh(env:Env,geo:THREE.BufferGeometry){
         else if (m == 14) albedo=vec3(.18,.29,.1)*(.92+.16*vnoise(vCell*1.5));
         else if (m == 16) albedo=vec3(.24,.19,.12)*(.94+.12*vnoise(vCell*.12));
         else if (m == 17) albedo=vec3(.25,.24,.215);
-        vec3 col = shade(seasonalSurface(albedo,n,vWorld), n, vWorld, sh);
-        gl_FragColor = vec4(applyHaze(col, emit * uHighlight, vWorld), m==8?.22:1.);
+        float snowCov = uSnow > .001 && uSnowLatScale > .001 ? snowCoverAt(n, vWorld, 0.) : 0.;
+        vec3 surfAlbedo = snowCov > .01 ? snowMixAlbedo(albedo, vWorld, snowCov) : albedo;
+        vec3 col = shade(surfAlbedo, n, vWorld, sh);
+        if (snowCov > .01) col = applySnowShading(col, n, vWorld, sh, snowCov);
+        if (uWetness > .004 && m != 8) col = applySurfaceRainWeather(col, albedo, n, vWorld, sh, snowCov);
+        gl_FragColor = vec4(applyValleyMistEmit(applyHaze(col, emit * uHighlight, vWorld), emit * uHighlight, vWorld), m==8?.22:1.);
       }
     `,
   });

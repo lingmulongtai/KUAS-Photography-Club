@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CLOUD_SHADOW_GLSL, ENV_GLSL, type Env } from './env';
+import { VALLEY_MIST_GLSL } from './valley-mist-glsl';
 import { WATER_WAKE_GLSL } from './water-wake.ts';
 import type { Heightfield } from './heightfield';
 import { LINE, type LineFeature } from './lines-data';
@@ -253,6 +254,7 @@ export function waterMaterial(
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${CLOUD_SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
       ${WATER_WAKE_GLSL}
       #ifdef WATER_ROAD_CUT
       ${ROAD_GLSL}
@@ -559,7 +561,7 @@ export function waterMaterial(
           col = baySea ? sea : mix(col, sea, vTidal);
         }
         #endif
-        vec3 shaded = applyHaze(col, vec3(0.), vWorld);
+        vec3 shaded = applyValleyMist(applyHaze(col, vec3(0.), vWorld), vWorld);
         if (uHorizonFade > .5) shaded = fadeHorizon(shaded, vWorld);
         gl_FragColor = vec4(shaded, 1.);
       }

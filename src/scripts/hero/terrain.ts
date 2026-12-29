@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
+import { SURFACE_WEATHER_GLSL, VALLEY_MIST_GLSL } from './valley-mist-glsl';
 import { ROAD_GLSL } from './roads';
 import { RAIL_BALLAST } from './rail-ballast';
 import { BUILT_GLSL } from './building-occlusion';
@@ -193,6 +194,8 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
+      ${SURFACE_WEATHER_GLSL}
       uniform vec4 uTerrainBounds;
       uniform float uSurveyOn;
       uniform sampler2D uAerialWide;
@@ -731,7 +734,10 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
             }
           }
         }
-        vec3 ground = applyHaze(col, emit, vWorld);
+        if (uWetness > .004) {
+          col = applySurfaceRainWeather(col, albedo, n, vWorld, sh, snowCover);
+        }
+        vec3 ground = applyValleyMistEmit(applyHaze(col, emit, vWorld), emit, vWorld);
         float inset = boxInset(uTerrainBounds, p);
         // Soften the map boundary in the distance. Keep the ground under a
         // nearby explorer detailed even at the travel limit.

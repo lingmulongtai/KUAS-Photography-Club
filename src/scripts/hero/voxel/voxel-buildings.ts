@@ -1664,7 +1664,7 @@ ${allowDiscard ? `
       float moonGlint = uCity > .01
                       ? pow(clamp(dot(rNorm, uMoonDir), 0., 1.), 56.) * (.90 + .70 * curtain) * uCity
                       : 0.;
-      float tr = hazeTransmittance(vWorld);
+      float tr = hazeTransmittance(vWorld) * valleyMistTransmittance(vWorld);
       col += (skyRefl * fres * mix(.22, .56, dayKeep) + uSunLight * sunGlint + uMoonLight * moonGlint) * glassSpecMask * tr;
     }
     gl_FragColor = vec4(col, 1.);

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from '../env.ts';
+import { SURFACE_WEATHER_GLSL, VALLEY_MIST_GLSL } from '../valley-mist-glsl.ts';
 import { WET_ROAD_GLSL } from '../wet-road-glsl.ts';
 import { BUILT_GLSL } from '../building-occlusion.ts';
 import { RAIL_BALLAST } from '../rail-ballast.ts';
@@ -412,6 +413,8 @@ function buildMosaicFragmentShader(
     ${ENV_GLSL}
     ${SHADOW_GLSL}
     ${WET_ROAD_GLSL}
+    ${VALLEY_MIST_GLSL}
+    ${SURFACE_WEATHER_GLSL}
     uniform vec4 uVLPos[${MAX_VOXEL_LIGHTS}];
     uniform vec4 uVLCol[${MAX_VOXEL_LIGHTS}];
     uniform int uVLN;
@@ -932,12 +935,21 @@ function buildMosaicFragmentShader(
         }
       }
 
-      if (uWetness > .004 && (onRoad > .01 || walk > .01)) {
-        float wetCurb = clamp(1. - smoothstep(0., 2.2, abs(rd.avenue)), 0., 1.) * onRoad;
-        col = applyWetRoadShading(col, n, vWorld, p, sh, fwWorld, clamp(onRoad + walk * .68, 0., 1.), wetCurb, roadLampEmit);
+      if (uWetness > .004) {
+        vec3 dryCol = col;
+        float roadMask = clamp(onRoad + walk * .68, 0., 1.);
+        if (onRoad > .01 || walk > .01) {
+          float wetCurb = clamp(1. - smoothstep(0., 2.2, abs(rd.avenue)), 0., 1.) * onRoad;
+          col = applyWetRoadShading(col, n, vWorld, p, sh, fwWorld, clamp(onRoad + walk * .68, 0., 1.), wetCurb, roadLampEmit);
+        }
+        float nonRoadW = 1. - roadMask;
+        if (nonRoadW > .01) {
+          vec3 nonRoadCol = applySurfaceRainWeather(dryCol, albedo, n, vWorld, sh, snowCover);
+          col = roadMask > .01 ? mix(col, nonRoadCol, nonRoadW) : nonRoadCol;
+        }
       }
 
-      vec3 ground = applyHaze(col, emit, vWorld);
+      vec3 ground = applyValleyMistEmit(applyHaze(col, emit, vWorld), emit, vWorld);
       float inset = boxInset(uTerrainBounds, p);
       float edgeWidth = clamp(dist * .08, 40., 1500.);
       float skyMix = inset < edgeWidth ? smoothstep(0., edgeWidth, inset) : 1.;
