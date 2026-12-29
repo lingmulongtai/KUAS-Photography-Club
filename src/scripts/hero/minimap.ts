@@ -173,6 +173,8 @@ export interface MinimapController {
   setFlightPlan(plan: MinimapFlightPlan | null): void;
   setMarkers(markers: readonly MinimapMarker[]): void;
   getViewport(): MinimapViewport;
+  getData(): MinimapData | null;
+  prefetchData(x?: number, z?: number): void;
   hitTest(px: number, py: number, opts?: MinimapHitOptions): MinimapHitResult;
   resize(): void;
   destroy(): void;
@@ -1708,8 +1710,13 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
     scheduleDraw(true);
   };
 
-  const ensureData = () => {
+  const FETCH_RETRY_COOLDOWN_MS = 20_000;
+  let kansaiRetryAfterMs = 0;
+  let japanRetryAfterMs = 0;
+
+  const ensureData = (bypassBackoff = false) => {
     if (fetchStarted || destroyed) return;
+    if (!bypassBackoff && Date.now() < kansaiRetryAfterMs) return;
     fetchStarted = true;
     fetchAbort = new AbortController();
     void fetch(dataUrl, { signal: fetchAbort.signal })
@@ -1719,18 +1726,21 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       })
       .then((raw) => {
         if (destroyed) return;
+        kansaiRetryAfterMs = 0;
         kansaiData = decodeMinimapData(raw);
         rebuildMergedData();
       })
       .catch((err) => {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         fetchStarted = false;
+        kansaiRetryAfterMs = Date.now() + FETCH_RETRY_COOLDOWN_MS;
       });
   };
 
-  /** Lazy-fetch nationwide 47-prefecture data only on Japan mode, Atlas expand, or leaving Kansai. */
-  const ensureJapanData = () => {
+  /** Lazy-fetch nationwide 47-prefecture data only on Japan mode, Atlas expand, or leaving Kansai 5-prefecture polygons. */
+  const ensureJapanData = (bypassBackoff = false) => {
     if (japanFetchStarted || destroyed) return;
+    if (!bypassBackoff && Date.now() < japanRetryAfterMs) return;
     japanFetchStarted = true;
     japanFetchAbort = new AbortController();
     void fetch(japanDataUrl, { signal: japanFetchAbort.signal })
@@ -1740,18 +1750,24 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
       })
       .then((raw) => {
         if (destroyed) return;
+        japanRetryAfterMs = 0;
         japanData = decodeMinimapData(raw);
         rebuildMergedData();
       })
       .catch((err) => {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         japanFetchStarted = false;
+        japanRetryAfterMs = Date.now() + FETCH_RETRY_COOLDOWN_MS;
       });
   };
 
-  const maybeEnsureJapanData = () => {
-    if (mode === 'japan' || expanded || (pose && !isInsideKansaiBounds(pose.x, pose.z))) {
-      ensureJapanData();
+  const needsJapanDataAt = (x: number, z: number): boolean =>
+    !isInsideKansaiBounds(x, z) ||
+    (kansaiData !== null && !findRegionAt(x, z, kansaiData.prefectures));
+
+  const maybeEnsureJapanData = (bypassBackoff = false) => {
+    if (mode === 'japan' || expanded || (pose && needsJapanDataAt(pose.x, pose.z))) {
+      ensureJapanData(bypassBackoff);
     }
   };
 
@@ -2213,6 +2229,18 @@ export function mountMinimap(container: HTMLElement, opts: MountMinimapOptions =
 
     getViewport() {
       return activeViewport();
+    },
+
+    getData() {
+      return data;
+    },
+
+    prefetchData(x?: number, z?: number) {
+      if (destroyed) return;
+      ensureData(false);
+      if (typeof x === 'number' && typeof z === 'number' && needsJapanDataAt(x, z)) {
+        ensureJapanData(false);
+      }
     },
 
     hitTest(px: number, py: number, hitOpts?: MinimapHitOptions) {

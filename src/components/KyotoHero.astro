@@ -249,6 +249,14 @@ const kuasGalleryHref =
   </div>
   <p class="scene-finishing" role="status" aria-live="polite">{en ? 'Loading 3D Kyoto scenery…' : '京都の3D風景を読み込んでいます…'}</p>
   <span class="area-status" role="status" aria-live="polite" data-area-status hidden>{en ? 'Loading the surrounding area…' : '周辺の景色を読み込んでいます…'}</span>
+  <aside class="arrival-banner" data-arrival-banner role="status" aria-live="polite" aria-atomic="true" hidden>
+    <span class="arrival-banner-rule" aria-hidden="true"></span>
+    <div class="arrival-banner-body">
+      <span class="arrival-banner-eyebrow" data-arrival-eyebrow></span>
+      <strong class="arrival-banner-title" data-arrival-title></strong>
+      <span class="arrival-banner-caption" data-arrival-caption hidden></span>
+    </div>
+  </aside>
   <p class="context-lost-notice" role="status" aria-live="polite" data-context-lost hidden>{en ? 'Restoring the 3D view…' : '3D表示を復元しています…'}</p>
   <div class="cinema-curtain" data-cinema-curtain aria-hidden="true"></div>
   <aside class="cinema-hud" data-cinema-hud aria-label={en ? 'Cinema tour' : 'おまかせ鑑賞モード'} hidden>
@@ -864,6 +872,13 @@ const kuasGalleryHref =
           <button type="button" data-sound-mode="on" aria-pressed="true">{en ? 'On' : 'ON'}</button>
         </div>
       </div>
+      <div class="sky-arrival" data-arrival-control>
+        <span class="sky-arrival-label" data-arrival-label>{en ? 'Area Banner' : '地名バナー'}</span>
+        <div class="sky-arrival-pills" role="group" aria-label={en ? 'Area arrival banner' : '地名バナー表示'}>
+          <button type="button" data-arrival-toggle="off" aria-pressed="false">{en ? 'Off' : 'OFF'}</button>
+          <button type="button" data-arrival-toggle="on" aria-pressed="true">{en ? 'On' : 'ON'}</button>
+        </div>
+      </div>
     </aside>
   </div>
 
@@ -1428,6 +1443,138 @@ const kuasGalleryHref =
   .hero.is-cinema .area-status,
   .hero.is-riding .area-status,
   .hero.is-minimal .area-status { display: none; }
+
+  .arrival-banner {
+    position: absolute;
+    z-index: 6;
+    top: max(calc(var(--header-h) + 114px), 180px);
+    left: 50%;
+    display: flex;
+    align-items: stretch;
+    gap: 11px;
+    max-width: min(360px, calc(100vw - 32px));
+    padding: 9px 16px 9px 13px;
+    border-radius: var(--sketch-radius-panel);
+    background: color-mix(in srgb, var(--sketch-fill) 88%, transparent);
+    border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 78%, transparent);
+    box-shadow: var(--sketch-shadow-lg);
+    backdrop-filter: blur(12px) saturate(1.12);
+    -webkit-backdrop-filter: blur(12px) saturate(1.12);
+    color: var(--sketch-ink);
+    pointer-events: none;
+    user-select: none;
+    opacity: 0;
+    transform: translate3d(-50%, -10px, 0);
+    transition: opacity 280ms cubic-bezier(0.22, 1, 0.36, 1), transform 340ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: opacity, transform;
+  }
+  .arrival-banner[hidden] { display: none; }
+  .arrival-banner.is-visible {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0);
+  }
+  .hero.is-minimal .arrival-banner,
+  .hero.is-riding .arrival-banner {
+    top: calc(var(--header-h) + 20px);
+  }
+  .arrival-banner-rule {
+    width: 3px;
+    flex: none;
+    border-radius: 999px;
+    background: linear-gradient(180deg, var(--brand, #64bec6) 0%, var(--sketch-accent, #2e7c85) 100%);
+    opacity: 0.94;
+  }
+  .arrival-banner-body {
+    display: grid;
+    gap: 1px;
+    min-width: 0;
+  }
+  .arrival-banner-eyebrow {
+    font: 700 10px/1.25 var(--body);
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--sketch-accent);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .arrival-banner-eyebrow[hidden] { display: none; }
+  .arrival-banner-title {
+    font: 700 17px/1.25 var(--display, var(--body));
+    letter-spacing: 0.04em;
+    color: var(--sketch-ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .arrival-banner-caption {
+    font: 500 11px/1.35 var(--body);
+    color: var(--sketch-muted);
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .arrival-banner-caption[hidden] { display: none; }
+  .hero.no-3d .arrival-banner,
+  .hero.is-cinema .arrival-banner,
+  .hero.is-atlas-open .arrival-banner,
+  .hero.is-replay .arrival-banner,
+  :global(html.screenshot-preview) .arrival-banner {
+    display: none !important;
+  }
+  @media (max-width: 900px) {
+    .arrival-banner {
+      top: var(--minimap-mobile-top, calc(env(safe-area-inset-top, 0px) + 104px));
+      left: auto;
+      right: max(12px, var(--gutter));
+      max-width: min(260px, calc(100vw - 148px));
+      padding: 7px 12px 7px 10px;
+      gap: 8px;
+      transform: translate3d(0, -10px, 0);
+    }
+    .arrival-banner.is-visible {
+      transform: translate3d(0, 0, 0);
+    }
+    .hero.is-minimal .arrival-banner,
+    .hero.is-riding .arrival-banner {
+      top: calc(env(safe-area-inset-top, 0px) + 14px);
+      left: 50%;
+      right: auto;
+      max-width: min(300px, calc(100vw - 24px));
+      transform: translate3d(-50%, -10px, 0);
+    }
+    .hero.is-minimal .arrival-banner.is-visible,
+    .hero.is-riding .arrival-banner.is-visible {
+      transform: translate3d(-50%, 0, 0);
+    }
+    .arrival-banner-title { font-size: 14.5px; }
+    .arrival-banner-caption { font-size: 10px; }
+  }
+  @media (max-height: 500px) and (pointer: coarse) {
+    .hero.is-flying .arrival-banner {
+      top: calc(env(safe-area-inset-top, 0px) + 10px);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .arrival-banner,
+    .arrival-banner.is-visible {
+      transform: translate3d(-50%, 0, 0);
+      transition: opacity 160ms ease;
+    }
+    @media (max-width: 900px) {
+      .arrival-banner,
+      .arrival-banner.is-visible {
+        transform: translate3d(0, 0, 0);
+      }
+      .hero.is-minimal .arrival-banner,
+      .hero.is-minimal .arrival-banner.is-visible,
+      .hero.is-riding .arrival-banner,
+      .hero.is-riding .arrival-banner.is-visible {
+        transform: translate3d(-50%, 0, 0);
+      }
+    }
+  }
   .explore-toggle, .atlas-toggle, .ride-toggle, .explore-help, .cinema-toggle {
     position: relative;
     display: inline-flex;
@@ -1563,8 +1710,8 @@ const kuasGalleryHref =
   .sky-weather-pills button[aria-pressed='true'] { background: var(--sketch-active-bg); border-color: var(--sketch-accent); color: var(--sketch-accent); }
   .sky-weather-pills button:disabled { opacity: .45; cursor: default; }
   .sky-weather-pills button:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
-  .sky-quality, .sky-sound { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1.5px dashed color-mix(in srgb, var(--sketch-stroke) 35%, transparent); font-size: 11px; font-weight: 600; color: var(--sketch-ink); }
-  .sky-quality-label, .sky-sound-label { flex: none; }
+  .sky-quality, .sky-sound, .sky-arrival { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1.5px dashed color-mix(in srgb, var(--sketch-stroke) 35%, transparent); font-size: 11px; font-weight: 600; color: var(--sketch-ink); }
+  .sky-quality-label, .sky-sound-label, .sky-arrival-label { flex: none; }
   .quality-select {
     flex: 1;
     min-width: 0;
@@ -1582,10 +1729,11 @@ const kuasGalleryHref =
   :global(:root[data-theme='dark']) .quality-select,
   :global(:root[data-theme='black']) .quality-select { color-scheme: dark; }
   .sky-sound-pills { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; flex: 1; max-width: 204px; }
-  .sky-sound-pills button { appearance: none; min-height: 28px; padding: 3px 4px; border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 45%, transparent); border-radius: var(--sketch-radius-chip); background: var(--sketch-fill); color: var(--sketch-ink); font: 700 10.5px/1 var(--body); cursor: pointer; touch-action: manipulation; white-space: nowrap; transition: background-color .18s, border-color .18s, color .18s; }
-  .sky-sound-pills button:hover { background: var(--sketch-fill-hover); border-color: var(--sketch-accent); }
-  .sky-sound-pills button[aria-pressed='true'] { background: var(--sketch-active-bg); border-color: var(--sketch-accent); color: var(--sketch-accent); }
-  .sky-sound-pills button:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
+  .sky-arrival-pills { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; flex: 1; max-width: 140px; }
+  .sky-sound-pills button, .sky-arrival-pills button { appearance: none; min-height: 28px; padding: 3px 4px; border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 45%, transparent); border-radius: var(--sketch-radius-chip); background: var(--sketch-fill); color: var(--sketch-ink); font: 700 10.5px/1 var(--body); cursor: pointer; touch-action: manipulation; white-space: nowrap; transition: background-color .18s, border-color .18s, color .18s; }
+  .sky-sound-pills button:hover, .sky-arrival-pills button:hover { background: var(--sketch-fill-hover); border-color: var(--sketch-accent); }
+  .sky-sound-pills button[aria-pressed='true'], .sky-arrival-pills button[aria-pressed='true'] { background: var(--sketch-active-bg); border-color: var(--sketch-accent); color: var(--sketch-accent); }
+  .sky-sound-pills button:focus-visible, .sky-arrival-pills button:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
   .explore-toggle:hover:not(:disabled), .atlas-toggle:hover:not(:disabled), .ride-toggle:hover:not(:disabled), .explore-help:hover:not(:disabled), .cinema-toggle:hover:not(:disabled) {
     background: var(--sketch-fill-hover);
     border-color: var(--sketch-accent);
@@ -1779,7 +1927,7 @@ const kuasGalleryHref =
   .no-3d .views, .no-3d .spot-nav { display: none; }
   .no-3d .time-control, .no-3d .season-picker, .no-3d .season-pills { display: none; }
   .no-3d .sky-weather { display: none; }
-  .no-3d .sky-quality, .no-3d .sky-sound, .no-3d .sky-film { display: none; }
+  .no-3d .sky-quality, .no-3d .sky-sound, .no-3d .sky-arrival, .no-3d .sky-film { display: none; }
   .no-3d .camera-toggle, .no-3d .camera-viewfinder { display: none; }
   .no-3d .sky-date-picker, .no-3d .sky-mode-row { display: none; }
   .no-3d .live-weather-meta { display: none; }
@@ -3637,10 +3785,12 @@ const kuasGalleryHref =
     .hero.is-sky-open .sky-chip .sky-weather-pills button { min-height: 31px; padding: 3px 4px; font-size: 11px; }
     :global(html[lang='en']) .hero.is-sky-open .sky-chip .sky-weather-pills button { font-size: 10px; }
     .hero.is-sky-open .sky-chip .sky-quality,
-    .hero.is-sky-open .sky-chip .sky-sound { margin-top: 6px; padding-top: 6px; }
+    .hero.is-sky-open .sky-chip .sky-sound,
+    .hero.is-sky-open .sky-chip .sky-arrival { margin-top: 6px; padding-top: 6px; }
     .hero.is-sky-open .sky-chip .quality-select:not(.cs-native),
     .hero.is-sky-open .sky-chip :global(.cs-quality .cs-trigger) { min-height: 34px; font-size: 11.5px; }
-    .hero.is-sky-open .sky-chip .sky-sound-pills button { min-height: 30px; }
+    .hero.is-sky-open .sky-chip .sky-sound-pills button,
+    .hero.is-sky-open .sky-chip .sky-arrival-pills button { min-height: 30px; }
 
     .spot-return,
     .spot-records {
@@ -6334,6 +6484,7 @@ const kuasGalleryHref =
   .hero.is-camera .hint-note,
   .hero.is-camera .tour-pop,
   .hero.is-camera .area-status,
+  .hero.is-camera .arrival-banner,
   .hero.is-camera .telemetry-rail,
   .hero.is-camera :global(.hero-labels),
   .hero.is-camera .bird-hud,

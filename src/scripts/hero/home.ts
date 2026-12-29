@@ -41,6 +41,13 @@ import type { RideSeat, RideSnapshot } from './ride-mode';
 import type { SpaceMouseCap, SpaceMouseStatus } from './spacemouse-input';
 import type { SpaceMouseSettings } from './spacemouse-camera';
 import { toLocal } from './geo';
+import type { MinimapData } from './place-name';
+import {
+  createArrivalTracker,
+  loadArrivalBannerEnabled,
+  saveArrivalBannerEnabled,
+  type AreaSample,
+} from './arrival-banner';
 import type { AtlasRegionPresetId, MinimapController, MinimapFlightPlan, MinimapHitResult, MinimapMarkerCategory, MinimapPose, MinimapZoomMode } from './minimap';
 import { createMinimalFullscreenSync } from './minimal-fullscreen';
 import {
@@ -298,6 +305,130 @@ export async function startHome(driver?: SceneDriver) {
       if (birdActive && e.detail > 0) btn.blur();
     }),
   );
+  let arrivalBannerEnabled = loadArrivalBannerEnabled();
+  let areaLoadingActive = false;
+  let activeArrivalSample: AreaSample | null = null;
+  let arrivalHideTimer = 0;
+  let arrivalUnmountTimer = 0;
+  let arrivalEnterRaf1 = 0;
+  let arrivalEnterRaf2 = 0;
+  const arrivalTracker = createArrivalTracker();
+  const arrivalBannerEl = hero.querySelector<HTMLElement>('[data-arrival-banner]');
+  const arrivalEyebrowEl = hero.querySelector<HTMLElement>('[data-arrival-eyebrow]');
+  const arrivalTitleEl = hero.querySelector<HTMLElement>('[data-arrival-title]');
+  const arrivalCaptionEl = hero.querySelector<HTMLElement>('[data-arrival-caption]');
+  const arrivalLabelEl = hero.querySelector<HTMLElement>('[data-arrival-label]');
+  const arrivalGroupEl = hero.querySelector<HTMLElement>('.sky-arrival-pills');
+  const arrivalButtons = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-arrival-toggle]'));
+  const cancelArrivalEnterRafs = () => {
+    if (arrivalEnterRaf1) {
+      cancelAnimationFrame(arrivalEnterRaf1);
+      arrivalEnterRaf1 = 0;
+    }
+    if (arrivalEnterRaf2) {
+      cancelAnimationFrame(arrivalEnterRaf2);
+      arrivalEnterRaf2 = 0;
+    }
+  };
+  const renderArrivalBannerCopy = (sample: AreaSample) => {
+    if (arrivalEyebrowEl) {
+      const eyebrow = en ? sample.secondaryEn : sample.secondaryJa;
+      arrivalEyebrowEl.textContent = eyebrow;
+      arrivalEyebrowEl.hidden = !eyebrow;
+    }
+    if (arrivalTitleEl) arrivalTitleEl.textContent = en ? sample.primaryEn : sample.primaryJa;
+    if (arrivalCaptionEl) {
+      const cap = en ? sample.captionEn : sample.captionJa;
+      arrivalCaptionEl.textContent = cap;
+      arrivalCaptionEl.hidden = !cap;
+    }
+  };
+  const hideArrivalBanner = (immediate = false) => {
+    cancelArrivalEnterRafs();
+    if (arrivalHideTimer) {
+      window.clearTimeout(arrivalHideTimer);
+      arrivalHideTimer = 0;
+    }
+    if (arrivalUnmountTimer) {
+      window.clearTimeout(arrivalUnmountTimer);
+      arrivalUnmountTimer = 0;
+    }
+    activeArrivalSample = null;
+    if (!arrivalBannerEl) return;
+    arrivalBannerEl.classList.remove('is-visible');
+    if (immediate) {
+      arrivalBannerEl.hidden = true;
+    } else {
+      const fadeMs = motion.matches ? 180 : 340;
+      arrivalUnmountTimer = window.setTimeout(() => {
+        arrivalUnmountTimer = 0;
+        if (!arrivalBannerEl.classList.contains('is-visible')) arrivalBannerEl.hidden = true;
+      }, fadeMs);
+    }
+  };
+  const showArrivalBanner = (sample: AreaSample) => {
+    if (!arrivalBannerEl || !arrivalBannerEnabled) return;
+    cancelArrivalEnterRafs();
+    if (arrivalHideTimer) {
+      window.clearTimeout(arrivalHideTimer);
+      arrivalHideTimer = 0;
+    }
+    if (arrivalUnmountTimer) {
+      window.clearTimeout(arrivalUnmountTimer);
+      arrivalUnmountTimer = 0;
+    }
+    activeArrivalSample = sample;
+    arrivalBannerEl.classList.remove('is-visible');
+    arrivalBannerEl.hidden = false;
+    arrivalEnterRaf1 = requestAnimationFrame(() => {
+      arrivalEnterRaf1 = 0;
+      if (activeArrivalSample !== sample || !arrivalBannerEnabled || arrivalBannerEl.hidden) return;
+      renderArrivalBannerCopy(sample);
+      arrivalEnterRaf2 = requestAnimationFrame(() => {
+        arrivalEnterRaf2 = 0;
+        if (activeArrivalSample === sample && arrivalBannerEnabled && !arrivalBannerEl.hidden) {
+          arrivalBannerEl.classList.add('is-visible');
+        }
+      });
+    });
+    arrivalHideTimer = window.setTimeout(() => {
+      arrivalHideTimer = 0;
+      hideArrivalBanner(false);
+    }, 4200);
+  };
+  const syncArrivalUi = () => {
+    if (arrivalLabelEl) arrivalLabelEl.textContent = en ? 'Area Banner' : '地名バナー';
+    arrivalGroupEl?.setAttribute('aria-label', en ? 'Area arrival banner' : '地名バナー表示');
+    for (const btn of arrivalButtons) {
+      const isOn = btn.dataset.arrivalToggle === 'on';
+      btn.textContent = isOn ? (en ? 'On' : 'ON') : (en ? 'Off' : 'OFF');
+      btn.setAttribute('aria-pressed', String(isOn === arrivalBannerEnabled));
+    }
+    if (activeArrivalSample) renderArrivalBannerCopy(activeArrivalSample);
+  };
+  syncArrivalUi();
+  const applyArrivalBannerEnabled = (next: boolean) => {
+    arrivalBannerEnabled = next;
+    saveArrivalBannerEnabled(next);
+    syncArrivalUi();
+    if (!next) {
+      hideArrivalBanner(true);
+      arrivalTracker.reset(true);
+    } else {
+      arrivalTracker.reset(true);
+    }
+  };
+  arrivalButtons.forEach((btn) =>
+    btn.addEventListener('click', (e) => {
+      applyArrivalBannerEnabled(btn.dataset.arrivalToggle === 'on');
+      if (birdActive && e.detail > 0) btn.blur();
+    }),
+  );
+  window.addEventListener('pagehide', (event) => {
+    if (event.persisted) return;
+    hideArrivalBanner(true);
+    arrivalTracker.reset();
+  });
   const exploreGuide=hero.querySelector<HTMLElement>('.explore-guide')!;
   const exploreHelp=hero.querySelector<HTMLButtonElement>('.explore-help')!;
   const exploreHelpLabel=exploreHelp.querySelector<HTMLElement>('[data-explore-help-label]');
@@ -431,6 +562,8 @@ export async function startHome(driver?: SceneDriver) {
   let isAtlasOpen = () => false;
   let setAtlasOpen = (_open: boolean, _restoreFocus = false, _opts?: { preserveFrame?: boolean }) => {};
   let syncMinimapFlightPlan = (_snap: FlightHudSnapshot | null) => {};
+  let getMinimapRegionData = (): MinimapData | null => null;
+  let prefetchMinimapRegionData = (_x?: number, _z?: number) => {};
   const syncAtlasToggleLabels = () => {
     if (!atlasToggle) return;
     const full = en ? 'Japan Atlas' : '全国マップ';
@@ -2747,7 +2880,7 @@ export async function startHome(driver?: SceneDriver) {
           else window.setTimeout(warmTripLinkHelpers, 1500);
         },
         onError: fallback,
-        onAreaLoading: loading=>{areaStatus.hidden=!loading;},
+        onAreaLoading: loading=>{areaLoadingActive=loading;areaStatus.hidden=!loading;if(loading){hideArrivalBanner(true);arrivalTracker.reset(true);}},
         onExplore: enabled=>{
           if (enabled) closeTour(false);
           hero.classList.toggle('is-exploring',enabled);exploreToggle.setAttribute('aria-pressed',String(enabled));
@@ -2958,10 +3091,30 @@ export async function startHome(driver?: SceneDriver) {
       const sunAlt = `${t.sunAltDeg >= 0 ? '+' : ''}${Math.round(t.sunAltDeg)}°`;
       telemetryRight.textContent = t.kelvin ? `SUN ${sunAlt} · ${t.kelvin}K` : `NIGHT · SUN ${sunAlt}`;
     }
+    if (arrivalBannerEnabled && !cinemaActive) {
+      const suppressed =
+        hero.classList.contains('is-camera') ||
+        hero.classList.contains('is-replay') ||
+        isAtlasOpen() ||
+        document.hidden;
+      const loc = toLocal(t.lat, t.lon);
+      if (!suppressed) prefetchMinimapRegionData(loc.x, loc.z);
+      const arrived = arrivalTracker.sample({
+        x: loc.x,
+        z: loc.z,
+        nowMs: performance.now(),
+        data: getMinimapRegionData(),
+        areaLoading: areaLoadingActive,
+        suppressed,
+      });
+      if (arrived) showArrivalBanner(arrived);
+    }
   };
   const clearTelemetry = () => {
     if (telemetryLeft) telemetryLeft.textContent = '';
     if (telemetryRight) telemetryRight.textContent = '';
+    hideArrivalBanner(true);
+    arrivalTracker.reset(true);
   };
   motion.addEventListener?.('change', () => {
     if (lastRideSnap) renderRideState(lastRideSnap);
@@ -3308,7 +3461,10 @@ export async function startHome(driver?: SceneDriver) {
   };
   document.addEventListener('visibilitychange', () => {
     if (cinemaActive && !document.hidden) void requestWakeLock();
-    else if (document.hidden) releaseWakeLock();
+    else if (document.hidden) {
+      releaseWakeLock();
+      hideArrivalBanner(true);
+    }
   });
   window.addEventListener('pagehide', releaseWakeLock);
 
@@ -3335,6 +3491,7 @@ export async function startHome(driver?: SceneDriver) {
     syncLiveWeatherUi();
     syncQualityUi();
     syncSoundUi();
+    syncArrivalUi();
     syncCameraUiLabels();
     if (activeSpotWorksMatch) renderSpotWorksCta(activeSpotWorksMatch);
     demo?.invalidateLabels?.();
@@ -4248,6 +4405,8 @@ export async function startHome(driver?: SceneDriver) {
     if (cameraViewfinder) cameraViewfinder.hidden = !enabled;
     if (enabled) {
       closeTour(false);
+      hideArrivalBanner(true);
+      arrivalTracker.reset(true);
       setFlightCamMenuOpen(false);
       hideFlightCamHint();
       if (isAtlasOpen()) setAtlasOpen(false);
@@ -4706,6 +4865,7 @@ export async function startHome(driver?: SceneDriver) {
 
     let minimapCtrl: MinimapController | null = null;
     let minimapLoadPromise: Promise<MinimapController | null> | null = null;
+    let minimapImportRetryAfterMs = 0;
     let minimapDestroyed = false;
     let pendingMinimapMode: MinimapZoomMode = 'local';
     let pendingMinimapVisible = false;
@@ -4753,6 +4913,7 @@ export async function startHome(driver?: SceneDriver) {
         })
         .catch((err) => {
           minimapLoadPromise = null;
+          minimapImportRetryAfterMs = Date.now() + 20_000;
           console.warn('Minimap unavailable', err);
           return null;
         });
@@ -4827,6 +4988,16 @@ export async function startHome(driver?: SceneDriver) {
         pendingMinimapFlightPlan = plan;
         minimapCtrl?.setFlightPlan(plan);
       },
+      getData(): MinimapData | null {
+        return minimapCtrl?.getData() ?? null;
+      },
+      prefetchData(x?: number, z?: number) {
+        if (minimapCtrl) {
+          minimapCtrl.prefetchData(x, z);
+        } else if (Date.now() >= minimapImportRetryAfterMs) {
+          void ensureMinimapMounted().then((ctrl) => ctrl?.prefetchData(x, z));
+        }
+      },
       resize() {
         minimapCtrl?.resize();
       },
@@ -4837,6 +5008,8 @@ export async function startHome(driver?: SceneDriver) {
       },
     };
     onMinimapContextRestored = () => minimap.resize();
+    getMinimapRegionData = () => minimap.getData();
+    prefetchMinimapRegionData = (x?: number, z?: number) => minimap.prefetchData(x, z);
     let minimapTimer = 0;
 
     const pushMinimapPose = () => {
@@ -4895,6 +5068,8 @@ export async function startHome(driver?: SceneDriver) {
       if (open) {
         atlasTriggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         closeTour(false);
+        hideArrivalBanner(true);
+        arrivalTracker.reset(true);
         if (skyOpen) setSkyOpen(false);
         setSpaceMousePanelOpen(false);
         preAtlasZoomMode = minimap.getMode();
