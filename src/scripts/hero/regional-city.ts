@@ -74,7 +74,7 @@ function streetMaterial(env:Env,boundary:Boundary){
         if(snowCov>.01)color=applySnowShading(color,n,vWorld,sh,snowCov);
         if(uWetness>.004)color=applySurfaceRainWeather(color,baseAlb,n,vWorld,sh,snowCov);
         vec3 emit=vec3(0.);
-        float roadNight=smoothstep(.52,.86,uCity);
+        float roadNight=smoothstep(.16,.62,uCity);
         if(roadNight>.001 && n.y>.5){
           // Continuous organic warm streetlamp radiance along Uji outskirts, Otsu, Seta, Kusatsu,
           // Osaka/Kobe viaducts, and waterfront promenades (zero Cartesian dot grids, gated to twilight/night).

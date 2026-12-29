@@ -139,35 +139,43 @@ test('south-overview grounds positive-offset buildings with subterranean skirts 
   assert.ok(tBaseY <= groundY - 6.0 + 1e-3, `tiled baseY grounded >= 6 m below terrain (${tBaseY} vs ${groundY})`);
 });
 
-test('all streetlamps and regional/terrain night lights stay off at sunset (uCity <= 0.50) and have zero Cartesian dot grids', () => {
+test('all streetlamps and regional/terrain night lights glow naturally from sunset with zero Cartesian dot grids or sheet seams', () => {
   const lightsSrc = fs.readFileSync(path.resolve('src/scripts/hero/lights.ts'), 'utf8');
-  assert.match(lightsSrc, /float lampNight = smoothstep\(\.52, \.86, uCity\);/);
+  assert.match(lightsSrc, /float lampNight = smoothstep\(\.18, \.66, uCity\);/);
   const regCitySrc = fs.readFileSync(path.resolve('src/scripts/hero/regional-city.ts'), 'utf8');
-  assert.match(regCitySrc, /float roadNight=smoothstep\(\.52,\.86,uCity\);/);
+  assert.match(regCitySrc, /float roadNight=smoothstep\(\.16,\.62,uCity\);/);
   assert.doesNotMatch(regCitySrc, /cell=p\/26\./);
   const terrainSrc = fs.readFileSync(path.resolve('src/scripts/hero/terrain.ts'), 'utf8');
-  assert.match(terrainSrc, /float nightRoadGate = smoothstep\(\.52, \.86, uCity\);/);
-  assert.match(terrainSrc, /float nightGroundGate = smoothstep\(\.52, \.88, uCity\);/);
+  assert.match(terrainSrc, /float nightRoadGate = smoothstep\(\.16, \.62, uCity\);/);
+  assert.match(terrainSrc, /float nightGroundGate = smoothstep\(\.18, \.66, uCity\);/);
   const voxelTerrainSrc = fs.readFileSync(path.resolve('src/scripts/hero/voxel/voxel-terrain.ts'), 'utf8');
   assert.match(voxelTerrainSrc, /STREET_LAMPS_GLSL/);
-  assert.match(voxelTerrainSrc, /float nightRoadGate = smoothstep\(\.52, \.86, uCity\);/);
-  assert.match(voxelTerrainSrc, /float nightGroundGate = smoothstep\(\.52, \.88, uCity\);/);
+  assert.match(voxelTerrainSrc, /float nightRoadGate = smoothstep\(\.16, \.62, uCity\);/);
+  assert.match(voxelTerrainSrc, /float nightGroundGate = smoothstep\(\.18, \.66, uCity\);/);
   assert.doesNotMatch(voxelTerrainSrc, /lampCell = p \/ 18\./);
   assert.doesNotMatch(voxelTerrainSrc, /oCell = p \/ 20\./);
   assert.doesNotMatch(voxelTerrainSrc, /p \/ 64\./);
   assert.doesNotMatch(voxelTerrainSrc, /p \/ 58\./);
+  // Must NOT gate overview night lights on aerial orthophoto blue-cast (caused sharp sheet-edge seams)
+  assert.doesNotMatch(voxelTerrainSrc, /float nonWater = 1\. - smoothstep\(\.014/);
   const homeSrc = fs.readFileSync(path.resolve('src/scripts/hero/home.ts'), 'utf8');
   assert.match(homeSrc, /is-strat-travel/);
   assert.match(homeSrc, /!stratActive/);
+  // Nationwide trees harmonize with valley mist and alpine winter frost
+  const livingSrc = fs.readFileSync(path.resolve('src/scripts/hero/nationwide-living.ts'), 'utf8');
+  assert.match(livingSrc, /VALLEY_MIST_GLSL/);
+  assert.match(livingSrc, /applyValleyMist\(applyHaze\(lit, vec3\(0\.0\), vWorld\), vWorld\)/);
+  assert.match(livingSrc, /float winterFrost =/);
 });
 
-test('scene.ts installs South Kyoto overview buildings immediately without awaiting heavy resident surveys', () => {
+test('scene.ts mounts tall South Kyoto skyline overview immediately without sparse low cottage crumbs', () => {
   const sceneSrc = fs.readFileSync(path.resolve('src/scripts/hero/scene.ts'), 'utf8');
   const loadOverviewIdx = sceneSrc.indexOf("async function loadOverview(area:'south'|'osaka'|'north'|'tamba')");
   assert.ok(loadOverviewIdx > 0);
   const southBlock = sceneSrc.slice(loadOverviewIdx, loadOverviewIdx + 1600);
   assert.doesNotMatch(southBlock, /await\s+ensureResidentSouth\s*\(/);
   assert.doesNotMatch(southBlock, /await\s+ensureResidentWest\s*\(/);
+  assert.match(southBlock, /isTallOverviewSkyline/);
   assert.match(sceneSrc, /priorities\.otokuniTennozan === 'opening'[\s\S]{0,360}loadOverview\('south'\)/);
   assert.match(sceneSrc, /import\('\.\/stratospheric-earth'\)/);
 });

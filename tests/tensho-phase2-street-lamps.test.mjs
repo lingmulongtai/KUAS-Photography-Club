@@ -29,22 +29,22 @@ test('Kyoto, Kansai, nationwide ground, and nationwide road ribbons integrate ze
 
   assert.match(terrainSrc, /STREET_LAMPS_GLSL/);
   assert.match(terrainSrc, /evalStreetLamps\(p, dx, dy,/);
-  assert.match(terrainSrc, /float nightGroundGate = smoothstep\(\.52, \.88, uCity\);/);
+  assert.match(terrainSrc, /float nightGroundGate = smoothstep\(\.18, \.66, uCity\);/);
   // No legacy 20 m / 58 m dot-matrix sprinkles left in terrain fallback
   assert.doesNotMatch(terrainSrc, /oLampCell=p\/20\./);
   assert.doesNotMatch(terrainSrc, /oBlkP=\(R_OBLK\*p\)\/58\./);
 
   assert.match(regionalSrc, /STREET_LAMPS_GLSL/);
   assert.match(regionalSrc, /evalStreetLamps\(p,geoDx,geoDy,/);
-  assert.match(regionalSrc, /float nightGround=smoothstep\(\.52,\.88,uCity\);/);
+  assert.match(regionalSrc, /float nightGround=smoothstep\(\.18,\.66,uCity\);/);
 
   assert.match(nwCitySrc, /STREET_LAMPS_GLSL/);
   assert.match(nwCitySrc, /evalStreetLampsPeriodic\(lampQ, gridDx, gridDy, 2048\.0,/);
-  assert.match(nwCitySrc, /float roadNight = smoothstep\(\.52, \.86, uCity\);/);
+  assert.match(nwCitySrc, /float roadNight = smoothstep\(\.16, \.62, uCity\);/);
 
-  // Nationwide ground keeps Early-Z pure while evaluating periodic 2048 m organic street radiance gated to blue hour/night
+  // Nationwide ground keeps Early-Z pure while evaluating periodic 2048 m organic street radiance gated to sunset/night
   assert.doesNotMatch(NATIONWIDE_GROUND_EARLYZ_FRAGMENT_SHADER, /\bdiscard\b/);
-  assert.match(NATIONWIDE_GROUND_EARLYZ_FRAGMENT_SHADER, /float cityRamp = smoothstep\(0\.52, 0\.88, uCity\);/);
+  assert.match(NATIONWIDE_GROUND_EARLYZ_FRAGMENT_SHADER, /float cityRamp = smoothstep\(0\.18, 0\.66, uCity\);/);
   assert.match(NATIONWIDE_GROUND_EARLYZ_FRAGMENT_SHADER, /evalStreetLampsPeriodic\(\s*q,\s*gridDx,\s*gridDy,\s*2048\.0/);
   assert.match(NATIONWIDE_GROUND_MASKED_FRAGMENT_SHADER, /evalStreetLampsPeriodic\(\s*q,\s*gridDx,\s*gridDy,\s*2048\.0/);
 });

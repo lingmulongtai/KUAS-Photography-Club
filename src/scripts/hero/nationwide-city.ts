@@ -1586,7 +1586,7 @@ function createNationwideRibbonMaterial(
         // ONLY road top decks (vKind < 0.5 && upward normal) receive night streetlamps;
         // railway tracks (vKind ~ 1.0) and viaduct concrete sides/piers (vKind ~ 2.0) stay clean!
         if (uCity > .01 && vKind < .5 && n.y > .5) {
-          float roadNight = smoothstep(.52, .86, uCity);
+          float roadNight = smoothstep(.16, .62, uCity);
           float arterialBias = smoothstep(3.0, 7.5, halfW);
           vec3 organicLamps = roadNight > .001
             ? evalStreetLampsPeriodic(lampQ, gridDx, gridDy, 2048.0, 0.92, arterialBias)

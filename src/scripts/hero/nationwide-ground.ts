@@ -1041,7 +1041,7 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     // - Strictly gated to blue hour / night (zero artificial ground glow during sunlit sunset)
     // - Continuous photo-derived urban radiance + domain-warped boulevards + metro hubs (ZERO dot grids!)
     vec3 emit = vec3(0.0);
-    float cityRamp = smoothstep(0.52, 0.88, uCity);
+    float cityRamp = smoothstep(0.18, 0.66, uCity);
     if (cityRamp > 0.0) {
       float airportMask = vAirportMask;
       if (airportMask > 0.005) {

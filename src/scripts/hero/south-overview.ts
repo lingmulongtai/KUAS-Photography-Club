@@ -46,8 +46,8 @@ const OVERVIEW_VS = `varying vec3 vWorld;varying vec3 vNormal;varying vec3 vLoca
         vNormal=normalize(mat3(mi)*nLocal);gl_Position=projectionMatrix*viewMatrix*wp;}`;
 
 const OVERVIEW_SHADE_BODY = `vec3 n=normalize(vNormal);float bHash=fract(sin(dot(floor(vWorld.xz/14.),vec2(12.9898,78.233)))*43758.5453);float bHash2=fract(bHash*19.37);
-        vec3 wallAlb=mix(vec3(.20,.19,.18),vec3(.32,.29,.25),bHash);
-        vec3 roofAlb=mix(vec3(.11,.12,.14),vec3(.20,.16,.14),bHash2)*mix(1.,.58,uCity);
+        vec3 wallAlb=mix(vec3(.28,.26,.24),vec3(.42,.39,.35),bHash);
+        vec3 roofAlb=mix(vec3(.14,.15,.17),vec3(.24,.21,.19),bHash2)*mix(1.,.55,uCity);
         vec3 albedo=n.y>.5?roofAlb:wallAlb;
         vec3 col=shade(albedo,n,vWorld,cloudShadow(vWorld));float wall=1.-step(.5,abs(n.y));
         float distCam=length(vWorld-cameraPosition);
@@ -56,9 +56,9 @@ const OVERVIEW_SHADE_BODY = `vec3 n=normalize(vNormal);float bHash=fract(sin(dot
         float winCol=step(.36,fract((vWorld.x+vWorld.z)/4.8));
         float roomSeed=fract(sin(dot(floor(vec2((vWorld.x+vWorld.z)/4.8,vWorld.y/3.2)),vec2(41.13,91.7)))*43758.5453);
         float winPattern=winRow*winCol*step(.26,roomSeed);
-        float window=mix(.24+.22*bHash2,winPattern,winNear)*wall;
-        float winNight=smoothstep(.52,.86,uCity);
-        vec3 winColRgb=mix(vec3(.44,.27,.12),vec3(.42,.38,.30),smoothstep(.45,.88,bHash));
+        float window=mix(.26+.24*bHash2,winPattern,winNear)*wall;
+        float winNight=smoothstep(.18,.66,uCity);
+        vec3 winColRgb=mix(vec3(.48,.30,.13),vec3(.46,.42,.33),smoothstep(.45,.88,bHash));
         vec3 emit=winColRgb*window*winNight*uLit*cityLightShimmer(vWorld);
         gl_FragColor=vec4(applyHaze(col,emit,vWorld),1.);`;
 

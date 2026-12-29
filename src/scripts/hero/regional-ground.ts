@@ -509,7 +509,7 @@ const fragmentShader = `
     lit=shade(albedo,n,vWorld,sh);
     if(uSnow>.001)lit=applySnowShading(lit,n,vWorld,sh,snowSheenCover);
     if(uWetness>.004)lit=applySurfaceRainWeather(lit,albedo,n,vWorld,sh,snowCover);
-    float nightGround=smoothstep(.52,.88,uCity);
+    float nightGround=smoothstep(.18,.66,uCity);
     if(nightGround>.001){
       // Photorealistic orthophoto-driven urban night lights across Kansai (Uji, Otsu, Seta, Kusatsu,
       // Moriyama, Hirakata, Nara, Osaka, Kobe), suppressing forested slopes, farmland, rivers, and

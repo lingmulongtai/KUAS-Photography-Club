@@ -3846,12 +3846,14 @@ export function createHero(
       southSampleRemove?.();
       southSampleRemove = undefined;
     };
+    const isTallOverviewSkyline = (b: OverviewBuilding) => b[4] >= 16 || (b[2] * b[3] >= 1800 && b[4] >= 13);
+    const isTallResidentSkyline = (b: OverviewBuilding) => b[4] >= 18 || (b[2] * b[3] >= 2200 && b[4] >= 15);
     const refineSouthOuter = async (mask: (x: number, z: number) => boolean) => {
       otokuniTennozanMask = mask;
       const source = southOuterBuildings;
       if (!source) return;
       southOuterBuildings = undefined;
-      const filtered = source.filter(([x, z]) => !mask(x, z));
+      const filtered = source.filter((b) => isTallOverviewSkyline(b) && !mask(b[0], b[1]));
       const { buildTiledOverview } = await getSouthOverview();
       const next = await buildTiledOverview(env, filtered, (x, z) => hf.height(x, z));
       next.mesh.name = 'south-overview';
@@ -4902,11 +4904,10 @@ export function createHero(
         const data=JSON.parse(new TextDecoder().decode(bytes)) as {buildings:OverviewBuilding[];towers?:OverviewBuilding[];residentCount?:number};
         const {buildTiledOverview}=await getSouthOverview();
         if(area==='south'){
-          const southSample=data.residentCount?data.buildings.slice(0,data.residentCount):[];
-          const outerSample=data.residentCount?data.buildings.slice(data.residentCount):data.buildings;
-          // Install lightweight 80 KB South Kyoto / Nagaokakyo / Fushimi overview meshes immediately
-          // without blocking on multi-MB resident surveys; clearSouthSample() and refineSouthOuter()
-          // seamlessly replace them once detailed surveys finish streaming.
+          const southSample=(data.residentCount?data.buildings.slice(0,data.residentCount):[]).filter(isTallResidentSkyline);
+          const outerSample=(data.residentCount?data.buildings.slice(data.residentCount):data.buildings).filter(isTallOverviewSkyline);
+          // Show authentic mid/high-rise skyline buildings (>= 14 m or major complexes) evenly across
+          // South Kyoto / Nagaokakyo / Muko / Fushimi without scattering isolated 6-10 m low cottage crumbs.
           if(!southResidentInstalled&&southSample.length){
             const sample=await buildTiledOverview(env,southSample,(x,z)=>hf.height(x,z));
             sample.mesh.name='south-resident-overview';
@@ -12619,7 +12620,7 @@ export function createHero(
         }
       }
       if (kyotoLamps) {
-        kyotoLamps.visible = renderOrigin.inKansai && env.uCity.value > 0.50 && camera.position.lengthSq() < 65000 * 65000;
+        kyotoLamps.visible = renderOrigin.inKansai && env.uCity.value > 0.16 && camera.position.lengthSq() < 65000 * 65000;
       }
       if (bonfirePoints) {
         bonfirePoints.visible = renderOrigin.inKansai && env.uCity.value > 0.01;

@@ -73,7 +73,7 @@ export function* buildLampsSteps(env: Env, hf: Heightfield, lines: LineFeature[]
         vec4 mv = viewMatrix * vec4(wp, 1.);
         float dist = max(-mv.z,.01);
         // Gate streetlamp sprites cleanly to post-sunset twilight (zero bright dots during sunlit sunset at SUN 0 deg).
-        float lampNight = smoothstep(.52, .86, uCity);
+        float lampNight = smoothstep(.18, .66, uCity);
         // a lamp is ~0.4 m across but blooms: keep at least a pixel, fade through the haze
         float s = uScale / uDpr * 2.4 / dist;
         float core = clamp(s, 1.1, 3.6);
@@ -165,7 +165,7 @@ export function lampsFromBuffers(env: Env, buffers: LampsBuffers, fadeStart = -1
       varying vec3 vCoreColor;
       void main(){
         float fadeIn = uFadeStart < -1. ? 1. : smoothstep(0., .45, uTime - uFadeStart);
-        float lampNight = smoothstep(.52, .86, uCity);
+        float lampNight = smoothstep(.18, .66, uCity);
         vec3 wp = (modelMatrix * vec4(aLightPosition, 1.)).xyz;
         vec4 mv = viewMatrix * vec4(wp, 1.);
         float dist = max(-mv.z,.01);
