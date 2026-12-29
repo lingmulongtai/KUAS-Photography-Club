@@ -460,8 +460,19 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
   vec3 fadeHorizon(vec3 color, vec3 world) {
     vec3 delta = world - cameraPosition;
     float radialDist = length(delta);
+    vec3 vDir = delta / max(radialDist, 1e-4);
+    // Subtle sunward Mie aerial perspective veil gated by direct sun strength (never darkens overcast horizons)
+    float directSun = clamp(dot(uSunLight, vec3(0.333)) * 1.4, 0.0, 1.0);
+    float midAerial = smoothstep(7500.0, 32000.0, radialDist) * (1.0 - uCity) * directSun;
+    if (midAerial > 0.005) {
+      float sunDot = max(dot(vDir, uSunDir), 0.0);
+      float s2 = sunDot * sunDot;
+      float sunMie = s2 * s2 * s2 * smoothstep(-0.04, 0.28, uSunDir.y);
+      vec3 mieCol = uHorizon + uSunLight * 0.34;
+      color = mix(color, mieCol, clamp(midAerial * sunMie * 0.20, 0.0, 0.20));
+    }
     float fade = smoothstep(uNationwideFar * 0.84, uNationwideFar, radialDist);
-    return fade > 0.0 ? mix(color, skyBackground(delta / max(radialDist, 1e-4)), fade) : color;
+    return fade > 0.0 ? mix(color, skyBackground(vDir), fade) : color;
   }
 
   // Rebase-invariant 4-octave rotated wave gradient (broad1 + broad2 + med + fine) exact-periodic over 2,048 m.
@@ -927,7 +938,49 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
       n = normalize(n + vec3(dMicroX, 0.0, dMicroZ) * microBumpAmp * closeMicro);
     }
 
+    // Wave O: Mid-to-far (3–54 km) mountain ridge relief micro-shading (1 periodic tap + grazing Nyquist rolloff)
+    float farRelief = smoothstep(2600.0, 8200.0, vDist)
+      * (1.0 - smoothstep(32000.0, 56000.0, vDist))
+      * (1.0 - smoothstep(45.0, 140.0, groundFp))
+      * (1.0 - waterMask);
+    if (farRelief > 0.005) {
+      float ridgeWeight = clamp((1.0 - geomN.y) * 2.5 + smoothstep(160.0, 950.0, vElev) * 0.52, 0.0, 1.0)
+        * (1.0 - snowCover * 0.55);
+      if (ridgeWeight > 0.02) {
+        const mat2 ID_FAR = mat2(1.0, 0.0, 0.0, 1.0);
+        vec3 dFar = vnoiseDRotP(q * (14.0 / 2048.0) + vec2(6.3, 13.9), ID_FAR, 14.0);
+        float reliefAmt = ridgeWeight * farRelief;
+        albedo *= 1.0 + (dFar.x - 0.5) * 0.16 * reliefAmt;
+        vec2 gFar = dFar.yz * (14.0 / 2048.0) * 18.0;
+        n = normalize(n + vec3(-gFar.x, 0.0, -gFar.y) * (reliefAmt * 0.24));
+      }
+    }
+
     vec3 lit = shade(albedo, n, vWorld, sh);
+    // Wave O: Subtle daytime rooftop/glass macro-specularity across distant metropolitan plains (3–32 km)
+    if (metro > 0.12 && uCity < 0.85) {
+      float metroSheen = smoothstep(2200.0, 7500.0, vDist)
+        * (1.0 - smoothstep(20000.0, 34000.0, vDist))
+        * smoothstep(0.12, 0.65, metro)
+        * smoothstep(0.88, 0.97, geomN.y)
+        * (1.0 - green)
+        * (1.0 - waterMask)
+        * (1.0 - snowCover)
+        * (1.0 - uCity);
+      if (metroSheen > 0.005) {
+        vec3 vToCam = (cameraPosition - vWorld) / max(vDist, 1e-4);
+        vec3 halfRaw = vToCam + uSunDir;
+        float halfLen2 = dot(halfRaw, halfRaw);
+        float glint = 0.0;
+        if (halfLen2 > 1e-6) {
+          float ndh = max(dot(n, halfRaw * inversesqrt(halfLen2)), 0.0);
+          float ndh4 = ndh * ndh;
+          ndh4 *= ndh4;
+          glint = ndh4 * ndh4 * smoothstep(0.02, 0.26, uSunDir.y) * sh;
+        }
+        lit += (uHorizon * 0.048 + uSunLight * (glint * 0.14)) * metroSheen;
+      }
+    }
     lit *= 1.0 - 0.062 * voxelGridLine;
     if (snowCover > 0.005) {
       lit = applySnowShading(lit, n, vWorld, sh, snowCover);

@@ -6,28 +6,30 @@ import type { SkylineCbd } from './nationwide-city-math.ts';
 import { releaseAttributeOnUpload } from './geometry-memory.ts';
 
 /**
- * Single-draw-call Distant Horizon City Band (1.0–10.8 km) for nationwide metropolitan areas.
+ * Single-draw-call Distant Horizon City Band (1.0–21.0 km) for nationwide metropolitan areas.
  *
  * Fills the mid-to-far urban horizon around Japan's 59 skyline CBDs (Tokyo Bay / Odaiba /
  * Shinagawa / Marunouchi / Shibuya / Yokohama / Nagoya / Sapporo / Fukuoka / etc.) with
  * lightweight voxel-styled city massing blocks:
- * - World-grid anchored (210 m deterministic cells) so distant buildings never teleport on rebuild.
+ * - World-grid anchored (165 m deterministic cells on Tier 2+, 210 m on Tier 1) so distant buildings never teleport.
  * - Strictly excludes water bodies (5-point water check), Kansai box, airports, and landmarks.
- * - Sinks smoothly underground wherever detailed z16 MVT tiles are resident (via a 1 KB 32×32
+ * - Sinks smoothly underground wherever detailed z16 MVT tiles are resident (via a 4 KB 64×64
  *   linear-filtered coverage DataTexture) so there is ZERO z-fighting and ZERO pop-in.
  * - Seated cleanly on the flat nationwide DEM plane with smooth atmospheric horizon fade.
  * - Pure opaque Early-Z shader (ZERO fragment `discard;`, ZERO shadow-pass overhead, 1 draw call).
  */
 
-export const HORIZON_CITY_CELL_M = 210;
-export const HORIZON_CITY_MAX_RADIUS_M = 10_800;
-export const HORIZON_CITY_COV_SIZE = 32;
-export const HORIZON_CITY_COV_HALF_SPAN_M = 11_200;
+export const HORIZON_CITY_CELL_M = 165;
+export const HORIZON_CITY_MAX_RADIUS_M = 21_000;
+export const HORIZON_CITY_COV_SIZE = 64;
+export const HORIZON_CITY_COV_HALF_SPAN_M = 21_500;
 
 export function horizonCityMaxInstancesForTier(tier: number): number {
   if (tier <= 0) return 0;
-  if (tier === 1) return 720;
-  return 1600;
+  if (tier === 1) return 960;
+  if (tier === 2) return 2400;
+  if (tier === 3) return 4200;
+  return 5400;
 }
 
 export interface HorizonCityBuildOptions {
@@ -55,6 +57,7 @@ interface ProjectedCbd {
   wz: number;
   outerR: number;
   invOuterR: number;
+  maxReachSq: number;
   midH: number;
   coreH: number;
   groundY: number;
@@ -108,29 +111,41 @@ export function buildHorizonCityInstances(
     };
   }
 
-  const maxRadius = Math.max(2500, opts.maxRadiusM ?? HORIZON_CITY_MAX_RADIUS_M);
-  const cbdSearchR = maxRadius + 6500;
-  const cbdSearchRSq = cbdSearchR * cbdSearchR;
+  const tierDefaultRadius =
+    opts.tier <= 1 ? 13_500 : opts.tier === 2 ? 17_500 : HORIZON_CITY_MAX_RADIUS_M;
+  const maxRadius = Math.max(2500, opts.maxRadiusM ?? tierDefaultRadius);
+  const cellM = opts.tier <= 1 ? 210 : HORIZON_CITY_CELL_M;
 
   const nearCbds: ProjectedCbd[] = [];
+  let cbdMinX = Infinity;
+  let cbdMaxX = -Infinity;
+  let cbdMinZ = Infinity;
+  let cbdMaxZ = -Infinity;
   for (let i = 0; i < cbds.length; i++) {
     const c = cbds[i];
     const lp = toLocal(c.lat, c.lon);
     if (pointInBox(lp.x, lp.z, opts.kansaiBox)) continue;
+    const outerR = Math.max(2100, c.radiusM * 3.15);
+    const maxReach = outerR * 2.45;
+    const searchLimit = maxRadius + maxReach;
     const dx = lp.x - anchorWx;
     const dz = lp.z - anchorWz;
-    if (dx * dx + dz * dz > cbdSearchRSq) continue;
+    if (dx * dx + dz * dz > searchLimit * searchLimit) continue;
     const g = groundAt(lp.x, lp.z);
-    const outerR = Math.max(1800, c.radiusM * 2.75);
+    if (lp.x - maxReach < cbdMinX) cbdMinX = lp.x - maxReach;
+    if (lp.x + maxReach > cbdMaxX) cbdMaxX = lp.x + maxReach;
+    if (lp.z - maxReach < cbdMinZ) cbdMinZ = lp.z - maxReach;
+    if (lp.z + maxReach > cbdMaxZ) cbdMaxZ = lp.z + maxReach;
     nearCbds.push({
       wx: lp.x,
       wz: lp.z,
       outerR,
       invOuterR: 1 / outerR,
+      maxReachSq: maxReach * maxReach,
       midH: c.midH,
       coreH: c.coreH,
       groundY: Number.isFinite(g) ? Math.max(0, g) : 0,
-      weight: clamp(c.midH / 42, 0.58, 1.15),
+      weight: clamp(c.midH / 42, 0.58, 1.18),
     });
   }
 
@@ -144,10 +159,10 @@ export function buildHorizonCityInstances(
     };
   }
 
-  const minGx = Math.floor((anchorWx - maxRadius) / HORIZON_CITY_CELL_M);
-  const maxGx = Math.ceil((anchorWx + maxRadius) / HORIZON_CITY_CELL_M);
-  const minGz = Math.floor((anchorWz - maxRadius) / HORIZON_CITY_CELL_M);
-  const maxGz = Math.ceil((anchorWz + maxRadius) / HORIZON_CITY_CELL_M);
+  const minGx = Math.floor((Math.max(anchorWx - maxRadius, cbdMinX)) / cellM);
+  const maxGx = Math.ceil((Math.min(anchorWx + maxRadius, cbdMaxX)) / cellM);
+  const minGz = Math.floor((Math.max(anchorWz - maxRadius, cbdMinZ)) / cellM);
+  const maxGz = Math.ceil((Math.min(anchorWz + maxRadius, cbdMaxZ)) / cellM);
   const maxRSq = maxRadius * maxRadius;
   const sampleWater = opts.sampleWater;
   const isExcluded = opts.isExcluded;
@@ -174,18 +189,17 @@ export function buildHorizonCityInstances(
     for (let gx = minGx; gx <= maxGx; gx++) {
       const h0 = cellHash(gx, gz, 11);
       const h1 = cellHash(gx, gz, 29);
-      const wx = (gx + 0.18 + h0 * 0.64) * HORIZON_CITY_CELL_M;
-      const wz = (gz + 0.18 + h1 * 0.64) * HORIZON_CITY_CELL_M;
+      const wx = (gx + 0.18 + h0 * 0.64) * cellM;
+      const wz = (gz + 0.18 + h1 * 0.64) * cellM;
 
       const adx = wx - anchorWx;
       const adz = wz - anchorWz;
       const aDistSq = adx * adx + adz * adz;
       if (aDistSq > maxRSq) continue;
-
+      if (wx < cbdMinX || wx > cbdMaxX || wz < cbdMinZ || wz > cbdMaxZ) continue;
       if (pointInBox(wx, wz, opts.kansaiBox)) continue;
-      if (isExcluded && isExcluded(wx, wz)) continue;
 
-      // Accumulate CBD urban envelope & find dominant CBD parameters
+      // Accumulate CBD urban envelope & find dominant CBD parameters (fast dNorm^1.5 without Math.pow)
       let urban = 0;
       let domMidH = 26;
       let domGroundY = 0;
@@ -194,27 +208,36 @@ export function buildHorizonCityInstances(
         const c = nearCbds[i];
         const cdx = wx - c.wx;
         const cdz = wz - c.wz;
-        const dNorm = Math.hypot(cdx, cdz) * c.invOuterR;
-        if (dNorm > 2.35) continue;
-        const u = Math.exp(-Math.pow(dNorm, 1.55) * 1.15) * c.weight;
+        const dSq = cdx * cdx + cdz * cdz;
+        if (dSq > c.maxReachSq) continue;
+        const dNorm = Math.sqrt(dSq) * c.invOuterR;
+        const u = Math.exp(-dNorm * Math.sqrt(dNorm) * 1.12) * c.weight;
         if (u > bestU) {
           bestU = u;
           domMidH = c.midH;
           domGroundY = c.groundY;
         }
-        urban = Math.min(1.15, urban + u * 0.82);
+        urban = Math.min(1.15, urban + u * 0.84);
       }
-      if (urban < 0.13) continue;
+      if (urban < 0.12) continue;
 
       // Stochastic suburban edge feathering so city outskirts break up naturally (zero hard circular boundary)
       const h2 = cellHash(gx, gz, 53);
       const keepProb = clamp((urban - 0.11) * 1.75, 0.18, 0.96);
       if (h2 > keepProb) continue;
 
-      // Strict 5-point water & shoreline elevation rejection so NO distant block ever spawns over bays, rivers, or tidal flats
+      // Check exclusion & center elevation/water first before 4-point perimeter checks to cut main-thread work
+      if (isExcluded && isExcluded(wx, wz)) continue;
+      if (sampleWater && sampleWater(wx, wz) >= 0.15) continue;
+
+      const gy = groundAt(wx, wz);
+      if (!Number.isFinite(gy) || gy < 1.8) continue;
+      // Reject steep forested hillsides high above the metro basin floor before perimeter probes
+      if (gy - domGroundY > 115) continue;
+
+      // Strict 4-point perimeter water & shoreline elevation rejection so NO distant block ever spawns over water
       if (sampleWater) {
         if (
-          sampleWater(wx, wz) >= 0.15 ||
           sampleWater(wx + 36, wz) >= 0.20 ||
           sampleWater(wx - 36, wz) >= 0.20 ||
           sampleWater(wx, wz + 36) >= 0.20 ||
@@ -223,9 +246,6 @@ export function buildHorizonCityInstances(
           continue;
         }
       }
-
-      const gy = groundAt(wx, wz);
-      if (!Number.isFinite(gy) || gy < 1.8) continue;
       const gE = groundAt(wx + 36, wz);
       const gW = groundAt(wx - 36, wz);
       const gN = groundAt(wx, wz - 36);
@@ -238,8 +258,6 @@ export function buildHorizonCityInstances(
       ) {
         continue;
       }
-      // Reject steep forested hillsides high above the metro basin floor
-      if (gy - domGroundY > 115) continue;
 
       const h3 = cellHash(gx, gz, 97);
       const h4 = cellHash(gx, gz, 131);
@@ -311,7 +329,7 @@ export function buildHorizonCityInstances(
 }
 
 /**
- * Create the 32×32 single-channel coverage DataTexture used to smoothly sink horizon blocks
+ * Create the 64×64 single-channel coverage DataTexture (4 KB) used to smoothly sink horizon blocks
  * underground wherever detailed z16 MVT tiles are resident.
  */
 export function createHorizonCoverageTexture(): THREE.DataTexture {
@@ -334,7 +352,7 @@ export interface CoveredTileCenter {
 }
 
 /**
- * Paint resident z16 tile footprints into the 32×32 horizon coverage texture (1 KB total).
+ * Paint resident z16 tile footprints into the 64×64 horizon coverage texture (4 KB total).
  * Called only when z16 tiles mount/evict or the horizon anchor moves — zero per-frame work.
  */
 export function updateHorizonCoverageTexture(
@@ -355,14 +373,14 @@ export function updateHorizonCoverageTexture(
   const minX = anchorWx - halfSpanM;
   const minZ = anchorWz - halfSpanM;
   const invSpan = N / spanM;
-  // Pad each z16 tile (~500 m) by 420 m so horizon blocks right along the active tile rim sink cleanly
-  const padM = 420;
+  // Pad z16 tile (~500 m) and offset by +/- 0.5 texel center so bilinear sampling stays 1.0 across all 4 tile corners
+  const padM = 520;
 
   for (const t of residentTiles) {
-    const x0 = Math.max(0, Math.floor((t.centerWx - padM - minX) * invSpan));
-    const x1 = Math.min(N - 1, Math.floor((t.centerWx + padM - minX) * invSpan));
-    const z0 = Math.max(0, Math.floor((t.centerWz - padM - minZ) * invSpan));
-    const z1 = Math.min(N - 1, Math.floor((t.centerWz + padM - minZ) * invSpan));
+    const x0 = Math.max(0, Math.floor((t.centerWx - padM - minX) * invSpan - 0.5));
+    const x1 = Math.min(N - 1, Math.ceil((t.centerWx + padM - minX) * invSpan - 0.5));
+    const z0 = Math.max(0, Math.floor((t.centerWz - padM - minZ) * invSpan - 0.5));
+    const z1 = Math.min(N - 1, Math.ceil((t.centerWz + padM - minZ) * invSpan - 0.5));
     for (let iz = z0; iz <= z1; iz++) {
       const row = iz * N;
       for (let ix = x0; ix <= x1; ix++) {
@@ -408,6 +426,7 @@ export function createHorizonCityMaterial(
       varying vec3 vNormal;
       varying vec3 vColor;
       varying vec4 vMeta;      // x: alongM, y: heightAboveBase, z: totalH, w: seed
+      varying vec2 vRoofUv;    // unit-box xz in [-0.5, +0.5] for crisp rooftop parapet & penthouse contrast
 
       void main() {
         // Sample z16 resident coverage mask in vertex stage (zero fragment discard -> Early-Z intact!)
@@ -440,6 +459,7 @@ export function createHorizonCityMaterial(
         vColor = iColor;
         float along = abs(normal.x) > 0.5 ? position.z * iSize.z : position.x * iSize.x;
         vMeta = vec4(along, max(0.0, yPreSink), iSize.y, iMeta.z);
+        vRoofUv = position.xz;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
@@ -451,10 +471,12 @@ export function createHorizonCityMaterial(
       varying vec3 vNormal;
       varying vec3 vColor;
       varying vec4 vMeta;
+      varying vec2 vRoofUv;
 
       void main() {
         vec3 n = normalize(vNormal);
         vec2 fw = max(fwidth(vMeta.xy), vec2(0.02));
+        float fwRoof = max(length(dFdx(vRoofUv)), length(dFdy(vRoofUv)));
         float isRoof = step(0.5, n.y);
         float H = max(vMeta.z, 6.0);
         float vy = vMeta.y;
@@ -466,9 +488,15 @@ export function createHorizonCityMaterial(
         vec3 emit = vec3(0.0);
 
         if (isRoof > 0.5) {
-          albedo *= 0.84;
+          // Nyquist-filtered rooftop parapet coping rim & mechanical penthouse contrast (zero high-alt orbit shimmer)
+          float roofDetail = 1.0 - smoothstep(0.14, 0.42, fwRoof);
+          vec2 roofAbs = abs(vRoofUv);
+          float parapet = smoothstep(0.36, 0.48, max(roofAbs.x, roofAbs.y));
+          float pent = step(0.42, seed) * (1.0 - smoothstep(0.16, 0.23, max(abs(vRoofUv.x - 0.07), abs(vRoofUv.y + 0.06))));
+          float roofTone = mix(0.76, 1.06, parapet) * mix(1.0, 0.80, pent * 0.65);
+          albedo *= mix(0.86, roofTone, roofDetail);
         } else {
-          // Nyquist-filtered architectural floor-ribbon & glass bands (zero orbit moire at 1.5–11 km)
+          // Nyquist-filtered architectural floor-ribbon & glass bands (zero orbit moire at 1.5–21 km)
           float floorH = H > 34.0 ? 3.6 : 3.2;
           float cyclesY = vy / floorH;
           float fpY = fw.y / floorH;
@@ -491,7 +519,7 @@ export function createHorizonCityMaterial(
             float coolMix = step(0.46, fract(hRoom * 17.3)) * (H > 30.0 ? 0.65 : 0.22);
             vec3 glowCol = mix(vec3(1.0, 0.56, 0.22), vec3(0.92, 0.89, 0.82), coolMix);
             float camD = length(vWorld - cameraPosition);
-            float distFade = mix(0.24, 0.11, smoothstep(2200.0, 10200.0, camD));
+            float distFade = mix(0.28, 0.12, smoothstep(2200.0, 19500.0, camD));
             emit = glowCol * (litRoom * winBand * distFade * nightOn * cityLightShimmer(vWorld));
           }
         }
@@ -507,8 +535,11 @@ export function createHorizonCityMaterial(
           lit = applySurfaceRainWeather(lit, albedo, n, vWorld, 1.0, 0.0);
         }
 
+        vec3 toWorld = vWorld - cameraPosition;
+        float rad = length(toWorld);
+        vec3 viewW = toWorld / max(rad, 1e-4);
+
         if (glassMask > 0.01) {
-          vec3 viewW = normalize(vWorld - cameraPosition);
           float ndotv = clamp(dot(-viewW, n), 0.0, 1.0);
           float omv = 1.0 - ndotv;
           float fres = 0.10 + 0.58 * omv * omv * omv;
@@ -517,15 +548,14 @@ export function createHorizonCityMaterial(
           vec3 rNorm = normalize(reflDir);
           vec3 skyRefl = skyColor(rNorm);
           float dayKeep = 1.0 - uCity;
-          float sunGlint = pow(max(dot(rNorm, uSunDir), 0.0), 48.0) * 0.45 * dayKeep;
-          lit += (skyRefl * fres * mix(0.16, 0.44, dayKeep) + uSunLight * sunGlint) * glassMask;
+          float sunGlint = pow(max(dot(rNorm, uSunDir), 0.0), 48.0) * 0.55 * dayKeep;
+          lit += (skyRefl * fres * mix(0.16, 0.46, dayKeep) + uSunLight * sunGlint) * glassMask;
         }
 
         vec3 finalCol = applyValleyMistEmit(applyHaze(lit, emit, vWorld), emit, vWorld);
-        float rad = length(vWorld - cameraPosition);
-        float farFade = smoothstep(9200.0, 11800.0, rad);
+        float farFade = smoothstep(16200.0, 20800.0, rad);
         if (farFade > 0.001) {
-          finalCol = mix(finalCol, skyBackground(normalize(vWorld - cameraPosition)), farFade);
+          finalCol = mix(finalCol, skyBackground(viewW), farFade);
         }
         gl_FragColor = vec4(finalCol, 1.0);
       }
@@ -533,7 +563,7 @@ export function createHorizonCityMaterial(
     side: THREE.FrontSide,
     transparent: false,
   });
-  mat.customProgramCacheKey = () => 'nationwide-horizon-city-v1';
+  mat.customProgramCacheKey = () => 'nationwide-horizon-city-v2';
   return mat;
 }
 

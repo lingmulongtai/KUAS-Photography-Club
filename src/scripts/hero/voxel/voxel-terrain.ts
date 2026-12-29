@@ -558,14 +558,21 @@ function buildMosaicFragmentShader(
       // Adaptive power-of-two voxel-mosaic cell sizes:
       // C = 16 * exp2(ceil(log2(max(fwWorld * 5.0, 4.0) / 16.0))) with C1-smooth octave crossfade.
       // Fade mosaic quantization out cleanly at high-altitude footprints (fwWorld > 4.5..14 m/px)
-      // so distant Uji, Fushimi, and Otsu never collapse into 256-512 m pixelated blocks.
+      // AND on distant forested mountain slopes (> 320 m) so Arashiyama, Kameoka, and Atago
+      // read as lush continuous canopy ridges instead of coarse checkerboard tiles.
       float octTarget = log2(max(fwWorld * 5.0, 4.0) / 16.0);
       float octHi = ceil(octTarget);
       float octLo = octHi - 1.0;
       float C1 = 16.0 * exp2(octHi);
       float C0 = max(4.0, 16.0 * exp2(octLo));
       float octMix = C1 > C0 + 0.01 ? smoothstep(0.12, 0.88, 1.0 - (octHi - octTarget)) : 0.0;
-      float mosaicWeight = 1.0 - smoothstep(4.5, 14.0, fwWorld);
+      float woodlandHint = 0.0;
+      if (uWoodlandOn > 0.5 && dist > 180.0) {
+        vec2 woodlandHintUv = (p - uWoodlandBox.xy) / (uWoodlandBox.zw - uWoodlandBox.xy);
+        woodlandHint = textureLod(uWoodland, clamp(woodlandHintUv, 0., 1.), 0.).r * inside(uWoodlandBox, p, 5.);
+      }
+      float distantHillSmooth = smoothstep(0.18, 0.55, woodlandHint) * smoothstep(180.0, 950.0, dist);
+      float mosaicWeight = (1.0 - smoothstep(4.5, 14.0, fwWorld)) * (1.0 - distantHillSmooth);
 
       vec2 cell0 = floor(p / C0);
       vec2 cell1 = floor(p / C1);
@@ -700,7 +707,9 @@ function buildMosaicFragmentShader(
         evgCached = forestEvergreenMask(pMosaic, vElevRaw, n.z);
         if (uAutumn > .001) {
           float decGreen = green * (1. - evgCached * .74);
-          vec3 autumnHue = mix(vec3(1.62, .58, .28), vec3(1.82, .96, .38), hash12(cell0 * .27 + 5.1));
+          float smoothAutumnPatch = vnoise(p * .018 + 5.1) * .62 + vnoise(p * .052 + 13.7) * .38;
+          float autumnPatch = mix(smoothAutumnPatch, hash12(cell0 * .27 + 5.1), mosaicWeight * .45);
+          vec3 autumnHue = mix(vec3(1.62, .58, .28), vec3(1.82, .96, .38), autumnPatch);
           albedo = mix(albedo, albedo * autumnHue, decGreen * uAutumn * .70);
         }
         if (uSummer > .001) {
@@ -711,7 +720,11 @@ function buildMosaicFragmentShader(
       vec3 farCanopyAlb = vec3(0.);
       float farCanopyWeight = 0.;
       if (farForest > .001) {
-        float patchTone = mix(hash12(floor(p0 / 32.) + 3.1), hash12(floor(p1 / 64.) + 3.1), octMix);
+        // Wave O: Nyquist-filtered continuous multi-scale canopy clumps (eliminates 32m/64m checkerboard blocks)
+        float canopyBroad = vnoise(p * .011 + 3.1);
+        float canopyMidWeight = 1. - smoothstep(6., 24., fwWorld);
+        float canopyMid = mix(.5, vnoise(p * .032 + 11.7), canopyMidWeight);
+        float patchTone = canopyBroad * .58 + canopyMid * .42;
         vec3 conAlb = vec3(.026, .072, .030);
         vec3 decAlb = vec3(.052, .118, .034);
         if (uSpring > .001) decAlb = mix(decAlb, vec3(.092, .115, .052), uSpring * .45);
@@ -726,7 +739,8 @@ function buildMosaicFragmentShader(
         }
         conAlb = mix(conAlb, vec3(.018, .054, .022), uSnow);
         decAlb = mix(decAlb, mix(vec3(.038, .028, .020), vec3(.062, .046, .033), patchTone), uSnow);
-        farCanopyAlb = mix(decAlb, conAlb, evgCached) * (.86 + .28 * patchTone);
+        float ridgeSunLift = smoothstep(.44, .86, canopyMid) * smoothstep(.02, .26, uSunDir.y) * (1. - uCity) * .12;
+        farCanopyAlb = mix(decAlb, conAlb, evgCached) * (.84 + .32 * patchTone + ridgeSunLift);
         farCanopyWeight = farForest * mix(.48, .82, smoothstep(2400., 10500., dist));
         albedo = mix(albedo, farCanopyAlb, farCanopyWeight);
       }
@@ -762,7 +776,9 @@ function buildMosaicFragmentShader(
       float snowSheenCover = 0.;
       if (uSnow > .001) {
         albedo = mix(albedo, albedo * vec3(.86, .74, .68) + vec3(.018, .014, .012), green * (1. - evgCached) * uSnow * .52);
-        float cellMottle = mix(hash12(cell0 + 41.3), hash12(cell1 + 41.3), octMix);
+        float smoothSnowMottle = vnoise(p * .022 + 41.3) * .64 + vnoise(p * .065 + 17.1) * .36;
+        float discreteSnowMottle = mix(hash12(cell0 + 41.3), hash12(cell1 + 41.3), octMix);
+        float cellMottle = mix(smoothSnowMottle, discreteSnowMottle, mosaicWeight * .35);
         snowCover = snowCoverFrom(n, vec3(p.x, vElevRaw, p.y), 0., cellMottle)
                   * (1. - green * evgCached * .26 * (1. - smoothstep(.78, .96, n.y)));
         snowCover *= mix(1., mix(.28, .11, evgCached), farForest);
