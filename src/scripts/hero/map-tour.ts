@@ -67,7 +67,11 @@ export function computeStep1Placement(
 
   const candidates: Step1Placement[] = [];
 
-  // 1. Centered vertically inside the open scenery band between top controls and sky control.
+  // 1. Viewport center (horizontally & vertically centered, clamped cleanly below top controls).
+  const centerY = clamp((viewport.height - bubble.height) / 2, topFloor, maxTop);
+  candidates.push({ left: centerX, top: centerY });
+
+  // 2. Centered vertically inside the open scenery band between top controls and sky control.
   if (skyTop - topFloor >= bubble.height + 8) {
     const bandMid = topFloor + (skyTop - topFloor - bubble.height) / 2;
     candidates.push({ left: centerX, top: clamp(bandMid, padT, maxTop) });

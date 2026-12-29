@@ -620,7 +620,7 @@ export async function startHome(driver?: SceneDriver) {
   let disableLiveWeather = () => {};
   const timeSlider = hero.querySelector<HTMLInputElement>('#sky-time')!;
   const timeTrack = hero.querySelector<HTMLElement>('.time-slider')!;
-  const nowButton = hero.querySelector<HTMLButtonElement>('[data-time="now"]')!;
+  const nowButton = hero.querySelector<HTMLButtonElement>('[data-time="now"]');
   const playButton = hero.querySelector<HTMLButtonElement>('[data-time-play]');
   const speedButton = hero.querySelector<HTMLButtonElement>('[data-time-speed]');
   const dateInput = hero.querySelector<HTMLInputElement>('[data-sky-date]');
@@ -2094,7 +2094,7 @@ export async function startHome(driver?: SceneDriver) {
   const cardTimeSliders = Array.from(hero.querySelectorAll<HTMLInputElement>('input[data-card-sky-time]'));
   const cardTimeTracks = Array.from(hero.querySelectorAll<HTMLElement>('.card-time-slider'));
   const cardNowButtons = Array.from(hero.querySelectorAll<HTMLButtonElement>('button[data-card-time="now"]'));
-  const allNowButtons = [nowButton, ...cardNowButtons];
+  const allNowButtons = [...(nowButton ? [nowButton] : []), ...cardNowButtons];
   let adjustingTime = false;
   let timeAnimation = 0;
   const syncNowButtons = (pressed: boolean) => {
@@ -2654,7 +2654,6 @@ export async function startHome(driver?: SceneDriver) {
           card2: tourCard2,
           getLang: () => (en ? 'en' : 'ja'),
           getStep1Layout: () => {
-            const vw = window.innerWidth;
             const vh = window.innerHeight;
             const controlsR = visibleRect(heroControls, true);
             const viewsR = visibleRect(viewBar, true);
@@ -2662,8 +2661,7 @@ export async function startHome(driver?: SceneDriver) {
             const skyToggleR = visibleRect(skyToggle, true);
             const skyChipR = visibleRect(skyChip, true);
             const headerR = visibleRect(siteHeader, true);
-            const heroTitleR = vw > 900 ? visibleRect(hero.querySelector('.copy h1'), true) : null;
-            const avoid = [headerR, controlsR, viewsR, spotR, skyToggleR, skyChipR, heroTitleR].filter((r): r is TourRect => !!r);
+            const avoid = [headerR, controlsR, viewsR, spotR, skyToggleR, skyChipR].filter((r): r is TourRect => !!r);
             const topBandBottom = Math.max(
               headerR ? headerR.top + headerR.height : 72,
               controlsR ? controlsR.top + controlsR.height : 0,

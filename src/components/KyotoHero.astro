@@ -789,17 +789,14 @@ const kuasGalleryHref =
         <span class="clock num" data-clock title={en ? 'Drag left or right to scrub time' : '左右にドラッグして時刻を調整'}>--:--</span>
         <span data-phase>—</span>
         <span class="solar-meta num" data-solar-info>—</span>
-        <span class="moon" data-moon></span>
-        <span class="moon" data-moon-times></span>
+        <span class="moon-row">
+          <span class="moon" data-moon></span>
+          <span class="moon" data-moon-times></span>
+        </span>
       </p>
       <div class="time-control">
         <div class="time-heading">
           <label for="sky-time">{en ? 'Time in Kyoto' : '京都の時間'}</label>
-          <div class="time-actions">
-            <button type="button" data-time-play aria-pressed="false" aria-label={en ? 'Play or pause day timelapse' : '1日のタイムラプス再生・停止'} disabled>{en ? 'Play' : '再生'}</button>
-            <button type="button" data-time-speed aria-label={en ? 'Change timelapse speed' : 'タイムラプス再生速度を変更'} disabled>1h/s</button>
-            <button type="button" data-time="now" aria-pressed="true">{en ? 'Now' : 'いま'}</button>
-          </div>
         </div>
         <div class="time-slider" style="--progress: 0.5">
           <span class="time-track" aria-hidden="true"><span class="time-fill"></span></span>
@@ -808,9 +805,6 @@ const kuasGalleryHref =
         </div>
         <div class="time-marks" aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
       </div>
-      <label class="sky-date-picker">{en ? 'Date' : '日付'}
-        <input type="date" class="sky-date" data-sky-date aria-label={en ? 'Choose date in Kyoto' : '京都の日付を選ぶ'} disabled />
-      </label>
       <label class="season-picker">{en?'Seasonal scenery':'季節の演出'}
         <select data-season aria-label={en?'Choose seasonal scenery':'季節の演出を選ぶ'}>
           <option value="auto">{en?'Current month':'いまの季節'}</option>
@@ -1684,11 +1678,11 @@ const kuasGalleryHref =
   .hero.no-3d .sky-toggle,
   .hero:not(.is-exploring):not(.is-flying)[data-view='campus'] .sky-toggle,
   .hero:not(.is-exploring):not(.is-flying)[data-view='spot'] .sky-toggle { display: none; }
-  .season-picker, .sky-date-picker { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 11px; color: var(--sketch-ink); font-weight: 600; }
+  .season-picker, .sky-date-picker { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 4px; padding-top: 5px; border-top: 1.5px dashed color-mix(in srgb, var(--sketch-stroke) 32%, transparent); font-size: 11px; color: var(--sketch-ink); font-weight: 600; }
   .season-picker select, .sky-date {
-    min-height: 32px;
+    min-height: 28px;
     max-width: 148px;
-    padding: 3px 9px;
+    padding: 2px 8px;
     border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 60%, transparent);
     border-radius: 10px 7px 11px 8px / 8px 10px 7px 11px;
     background: var(--sketch-fill-hover);
@@ -1701,16 +1695,16 @@ const kuasGalleryHref =
   :global(:root[data-theme='black']) .season-picker select,
   :global(:root[data-theme='black']) .sky-date { color-scheme: dark; }
   .sky-date:disabled { opacity: .45; }
-  .sky-weather { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; padding-top: 8px; border-top: 1.5px dashed color-mix(in srgb, var(--sketch-stroke) 35%, transparent); font-size: 11px; font-weight: 600; color: var(--sketch-ink); }
+  .sky-weather { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; padding-top: 5px; border-top: 1.5px dashed color-mix(in srgb, var(--sketch-stroke) 32%, transparent); font-size: 11px; font-weight: 600; color: var(--sketch-ink); }
   .sky-weather-label { flex: none; }
-  .sky-weather-pills { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; width: 100%; }
-  .sky-weather-pills button { appearance: none; min-height: 28px; padding: 3px 3px; border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 45%, transparent); border-radius: var(--sketch-radius-chip); background: var(--sketch-fill); color: var(--sketch-ink); font: 700 10.5px/1.05 var(--body); cursor: pointer; touch-action: manipulation; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background-color .18s, border-color .18s, color .18s, opacity .18s; }
+  .sky-weather-pills { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; width: 100%; }
+  .sky-weather-pills button { appearance: none; min-height: 25px; padding: 2px 3px; border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 45%, transparent); border-radius: var(--sketch-radius-chip); background: var(--sketch-fill); color: var(--sketch-ink); font: 700 10.5px/1.05 var(--body); cursor: pointer; touch-action: manipulation; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background-color .18s, border-color .18s, color .18s, opacity .18s; }
   :global(html[lang='en']) .sky-weather-pills button { font-size: 10px; letter-spacing: -0.01em; }
   .sky-weather-pills button:hover:not(:disabled) { background: var(--sketch-fill-hover); border-color: var(--sketch-accent); }
   .sky-weather-pills button[aria-pressed='true'] { background: var(--sketch-active-bg); border-color: var(--sketch-accent); color: var(--sketch-accent); }
   .sky-weather-pills button:disabled { opacity: .45; cursor: default; }
   .sky-weather-pills button:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
-  .sky-quality, .sky-sound, .sky-arrival { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1.5px dashed color-mix(in srgb, var(--sketch-stroke) 35%, transparent); font-size: 11px; font-weight: 600; color: var(--sketch-ink); }
+  .sky-quality, .sky-sound, .sky-arrival { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; padding-top: 5px; border-top: 1.5px dashed color-mix(in srgb, var(--sketch-stroke) 32%, transparent); font-size: 11px; font-weight: 600; color: var(--sketch-ink); }
   .sky-quality-label, .sky-sound-label, .sky-arrival-label { flex: none; }
   .quality-select {
     flex: 1;
@@ -2195,6 +2189,9 @@ const kuasGalleryHref =
     transform: translateX(-50%) rotate(var(--sketch-tilt));
     z-index: 6;
     max-width: calc(100vw - 24px);
+    max-height: calc(100dvh - 104px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
   .telemetry-rail {
     display: none;
@@ -2655,8 +2652,8 @@ const kuasGalleryHref =
     display: none;
     position: relative;
     justify-self: end;
-    gap: 6px;
-    padding: 16px 19px;
+    gap: 3px;
+    padding: 12px 14px;
     border-radius: var(--sketch-radius-panel);
     background: var(--sketch-fill);
     color: var(--sketch-ink);
@@ -2666,8 +2663,8 @@ const kuasGalleryHref =
     /* A fixed width: sized to its text, the panel grew with longer phase and moon names
        (マジックアワー at dawn and dusk), moving the slider under a held pointer so a drag
        flipped between two times every frame. */
-    width: 286px;
-    max-width: 360px;
+    width: 274px;
+    max-width: 340px;
   }
   .hero.is-sky-open .hero-inner { z-index: 30; }
   .hero.is-sky-open .sky-chip {
@@ -2676,64 +2673,47 @@ const kuasGalleryHref =
     right: var(--gutter);
     bottom: calc(clamp(40px, 6vw, 72px) + 46px);
     z-index: 6;
-    max-height: calc(100svh - 128px);
+    max-height: calc(100svh - max(var(--header-h, 76px), 78px) - clamp(40px, 6vw, 72px) - 56px);
     overflow-y: auto;
     overscroll-behavior: contain;
   }
   .sky-chip[data-ksb-overflow-y='true'] {
-    padding-inline-end: 24px;
+    padding-inline-end: 22px;
   }
   .hero.is-sky-open .sky-close {
     display: inline-grid;
     place-items: center;
     position: absolute;
-    top: 11px;
-    right: 11px;
+    top: 9px;
+    right: 9px;
     z-index: 1;
-    width: 30px;
-    height: 30px;
+    width: 26px;
+    height: 26px;
     border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 42%, transparent);
     border-radius: var(--sketch-radius-round);
     background: transparent;
     color: var(--sketch-muted);
-    font: 700 12px/1 var(--body);
+    font: 700 11.5px/1 var(--body);
     cursor: pointer;
     touch-action: manipulation;
     transition: background-color 0.16s, border-color 0.16s, color 0.16s;
   }
   .hero.is-sky-open .sky-close:hover { background: var(--sketch-fill-hover); border-color: var(--sketch-stroke); color: var(--sketch-ink); }
   .hero.is-sky-open .sky-close:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
-  .hero.is-sky-open .sky-chip .now { padding-right: 34px; }
+  .hero.is-sky-open .sky-chip .now { padding-right: 30px; }
 
   /* Slider proportions and transparent native thumb adapted from Glisse (MIT). */
-  .time-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; font-size: 11px; color: var(--sketch-ink); font-weight: 600; }
-  .time-actions { display: inline-flex; align-items: center; gap: 5px; }
-  .time-heading button {
-    border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 42%, transparent);
-    border-radius: var(--sketch-radius-chip);
-    padding: 4px 10px;
-    color: var(--sketch-ink);
-    background: var(--sketch-fill-hover);
-    font: 700 11px/1.2 var(--body);
-    cursor: pointer;
-    touch-action: manipulation;
-    transition: background-color 0.16s, border-color 0.16s, color 0.16s;
-  }
-  .time-heading button:hover:not(:disabled) { border-color: var(--sketch-accent); color: var(--sketch-accent); }
-  .time-heading button[aria-pressed='true'] { background: var(--sketch-active-bg); border-color: var(--sketch-accent); color: var(--sketch-accent); }
-  .time-heading button[data-time-play][aria-pressed='true'] { background: var(--sketch-active-bg); border-color: var(--sketch-accent); color: var(--sketch-accent); }
-  .time-heading button:disabled { opacity: .45; cursor: default; }
-  .time-heading button:focus-visible { outline: 2px solid var(--sketch-accent); outline-offset: 2px; }
-  .time-slider { position: relative; height: 40px; }
-  .time-track { position: absolute; inset: 17px 0 auto; height: 6px; overflow: hidden; border-radius: 3px; background: color-mix(in srgb, var(--sketch-stroke) 18%, transparent); pointer-events: none; }
+  .time-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 3px; font-size: 10.5px; line-height: 1.2; color: var(--sketch-ink); font-weight: 600; }
+  .time-slider { position: relative; height: 28px; }
+  .time-track { position: absolute; inset: 11px 0 auto; height: 6px; overflow: hidden; border-radius: 3px; background: color-mix(in srgb, var(--sketch-stroke) 18%, transparent); pointer-events: none; }
   .time-fill { display: block; height: 100%; background: var(--sketch-accent); transform: scaleX(var(--progress)); transform-origin: left; }
   .time-thumb {
     position: absolute;
-    top: 8px;
-    left: calc((100% - 36px) * var(--progress));
-    width: 36px;
-    height: 24px;
-    border-radius: 14px 11px 15px 12px / 12px 14px 11px 13px;
+    top: 3px;
+    left: calc((100% - 32px) * var(--progress));
+    width: 32px;
+    height: 22px;
+    border-radius: 13px 10px 14px 11px / 11px 13px 10px 12px;
     pointer-events: none;
     background: var(--sketch-fill);
     border: 1.8px solid var(--sketch-stroke);
@@ -2741,14 +2721,14 @@ const kuasGalleryHref =
     transition: transform .2s cubic-bezier(.2,.8,.2,1), background-color .18s, border-color .18s;
   }
   .time-slider.is-held .time-thumb { transform: scale(1.14); background: var(--sketch-active-bg); border-color: var(--sketch-accent); }
-  .time-slider input { position: relative; z-index: 1; display: block; width: 100%; height: 40px; margin: 0; background: transparent; outline: none; cursor: pointer; appearance: none; -webkit-appearance: none; touch-action: pan-y; -webkit-tap-highlight-color: transparent; }
+  .time-slider input { position: relative; z-index: 1; display: block; width: 100%; height: 28px; margin: 0; background: transparent; outline: none; cursor: pointer; appearance: none; -webkit-appearance: none; touch-action: pan-y; -webkit-tap-highlight-color: transparent; }
   .time-slider input::-webkit-slider-runnable-track { height: 6px; background: transparent; }
-  .time-slider input::-webkit-slider-thumb { width: 36px; height: 40px; margin-top: -17px; border: 0; background: transparent; opacity: 0; touch-action: none; appearance: none; -webkit-appearance: none; }
+  .time-slider input::-webkit-slider-thumb { width: 32px; height: 28px; margin-top: -11px; border: 0; background: transparent; opacity: 0; touch-action: none; appearance: none; -webkit-appearance: none; }
   .time-slider input::-moz-range-track { height: 6px; background: transparent; }
-  .time-slider input::-moz-range-thumb { width: 36px; height: 40px; border: 0; background: transparent; opacity: 0; }
+  .time-slider input::-moz-range-thumb { width: 32px; height: 28px; border: 0; background: transparent; opacity: 0; }
   .time-slider:has(input:focus-visible) .time-thumb { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
   .time-slider:has(input:disabled) { opacity: .45; }
-  .time-marks { display: flex; justify-content: space-between; font: 600 10px/1 var(--latin); color: var(--sketch-muted); }
+  .time-marks { display: flex; justify-content: space-between; font: 600 9.5px/1 var(--latin); color: var(--sketch-muted); }
   .sky-mode-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 6px; margin-top: 2px; }
   .live-weather-meta { margin: 2px 0 0; font-size: 11px; line-height: 1.35; color: var(--sketch-muted); }
   .live-weather-meta[hidden] { display: none; }
@@ -2778,25 +2758,43 @@ const kuasGalleryHref =
     display: grid;
     grid-template-columns: auto 1fr;
     align-items: baseline;
-    gap: 4px 12px;
-    font-size: 13px;
+    gap: 1px 8px;
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.2;
     font-weight: 700;
   }
 
   .clock {
-    font-size: 28px;
+    font-size: 23px;
     line-height: 1;
     color: var(--sketch-accent);
     cursor: ew-resize;
     touch-action: none;
   }
 
-  .solar-meta,
-  .moon {
+  .solar-meta {
     grid-column: 1 / -1;
     font-weight: 500;
     color: var(--sketch-muted);
-    font-size: 11.5px;
+    font-size: 10.5px;
+    line-height: 1.25;
+  }
+
+  .moon-row {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 7px;
+    line-height: 1.25;
+  }
+
+  .moon {
+    font-weight: 500;
+    color: var(--sketch-muted);
+    font-size: 10.5px;
+    line-height: 1.25;
   }
 
   /* campus & spot view cards */
@@ -3743,11 +3741,10 @@ const kuasGalleryHref =
       padding-right: 42px;
       font-size: 12px;
     }
-    .hero.is-sky-open .sky-chip .clock { font-size: 22px; }
-    .hero.is-sky-open .sky-chip .solar-meta { font-size: 11px; flex-basis: 100%; }
-    .hero.is-sky-open .sky-chip .sky-date-picker { margin-top: 4px; }
-    .hero.is-sky-open .sky-chip .sky-date { min-height: 28px; padding: 2px 8px; }
-    .hero.is-sky-open .sky-chip [data-moon] { font-size: 11px; color: var(--sketch-muted); }
+    .hero.is-sky-open .sky-chip .clock { font-size: 21px; }
+    .hero.is-sky-open .sky-chip .solar-meta { font-size: 10.5px; flex-basis: 100%; line-height: 1.25; }
+    .hero.is-sky-open .sky-chip .moon-row { flex-basis: 100%; }
+    .hero.is-sky-open .sky-chip [data-moon] { font-size: 10.5px; color: var(--sketch-muted); }
     .hero.is-sky-open .sky-chip [data-moon-times] { display: none; }
     .hero.is-sky-open .sky-chip .time-heading { margin-top: 2px; font-size: 11px; }
     .hero.is-sky-open .sky-chip .time-heading button { padding: 4px 11px; }
@@ -6432,35 +6429,42 @@ const kuasGalleryHref =
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    margin-top: 8px;
+    margin-top: 4px;
+    padding-top: 5px;
+    border-top: 1.5px dashed color-mix(in srgb, var(--sketch-stroke) 32%, transparent);
   }
   .sky-film-label {
     font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    color: var(--sketch-muted);
+    font-weight: 600;
+    color: var(--sketch-ink);
     white-space: nowrap;
   }
   .sky-film-pills {
     display: flex;
-    gap: 4px;
-    flex-wrap: wrap;
+    gap: 3px;
+    flex-wrap: nowrap;
     justify-content: flex-end;
   }
   .sky-film-pills button {
-    padding: 3px 8px;
-    border-radius: 999px;
-    border: 1px solid var(--sketch-stroke);
-    background: transparent;
+    padding: 3px 6px;
+    min-height: 25px;
+    border-radius: var(--sketch-radius-chip);
+    border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 45%, transparent);
+    background: var(--sketch-fill);
     color: var(--sketch-ink);
-    font: 600 11px/1.2 var(--body);
+    font: 700 10px/1.1 var(--body);
+    white-space: nowrap;
     cursor: pointer;
     transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
   }
-  .sky-film-pills button[aria-pressed='true'] {
-    background: var(--sketch-accent);
+  .sky-film-pills button:hover {
+    background: var(--sketch-fill-hover);
     border-color: var(--sketch-accent);
-    color: #fff;
+  }
+  .sky-film-pills button[aria-pressed='true'] {
+    background: var(--sketch-active-bg);
+    border-color: var(--sketch-accent);
+    color: var(--sketch-accent);
   }
 
   :global(body:has(.hero.is-camera) .site-header.overlay:not(.open)),
