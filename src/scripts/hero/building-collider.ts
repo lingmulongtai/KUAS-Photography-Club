@@ -2,6 +2,7 @@ import type { Box } from './geo.ts';
 import type { BoxBuilding, PolyBuilding } from './buildings-data.ts';
 import type { Heightfield } from './heightfield.ts';
 import { yieldFrameWork } from './task-yield.ts';
+import { sanitizeBuildingHeight, sanitizePolyBuildingHeight } from './voxel/voxel-city-pack.ts';
 import {
   COLLIDER_CELL_SIZE as CELL_SIZE,
   COLLIDER_COS_LUT as COS_LUT,
@@ -823,7 +824,7 @@ function* packBoxGridSteps(
     const groundBase = absBase ? b.ground : ground(b.x, b.z) + b.ground;
     const base = groundBase - 1.5;
     const ridge = b.roof ? (b.roof.type > 0 ? b.roof.rh * 0.5 : b.roof.rh) : 0;
-    const top = groundBase + b.h + ridge;
+    const top = groundBase + sanitizeBuildingHeight(b.h, b.w, b.d, b.kind) + ridge;
     if (top > maxY) maxY = top;
 
     qx[i] = clamp(Math.round((b.x - bx0) * invSpanX), 0, 65535);
@@ -931,7 +932,7 @@ function* packBoxGridSteps(
     polyMaxZ[i] = maxZ;
     const baseRef = absBase ? p.ground : ground(cx, cz) + p.ground;
     polyBase[i] = baseRef - 1.5;
-    polyTop[i] = baseRef + p.h;
+    polyTop[i] = baseRef + sanitizePolyBuildingHeight(p.h, p.ring, p.kind);
     if (polyTop[i] > maxY) maxY = polyTop[i];
 
     const c0 = clamp(Math.floor((minX - bx0) / CELL_SIZE), 0, cols - 1);
@@ -1036,7 +1037,7 @@ async function packBoxGridInputCooperative(
     boxGeom[o6 + 1] = b.z;
     boxGeom[o6 + 2] = b.w;
     boxGeom[o6 + 3] = b.d;
-    boxGeom[o6 + 4] = b.h;
+    boxGeom[o6 + 4] = sanitizeBuildingHeight(b.h, b.w, b.d, b.kind);
     boxGeom[o6 + 5] = b.ground;
     boxAngle[keptBoxes] = b.angle;
     if (b.roof) {
@@ -1100,7 +1101,7 @@ async function packBoxGridInputCooperative(
     polyRingOffsets[keptPolys] = ringCursor;
     polyRingCoords.set(p.ring, ringCursor);
     ringCursor += len;
-    polyH[keptPolys] = p.h;
+    polyH[keptPolys] = sanitizePolyBuildingHeight(p.h, p.ring, p.kind);
     polyGround[keptPolys] = p.ground;
     keptPolys++;
   }

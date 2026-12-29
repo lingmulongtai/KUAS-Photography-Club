@@ -15,6 +15,43 @@ export const VOXEL_FOOTING = 6;
 /** Orientation quantization increment in radians (0.5 degrees). */
 export const ANGLE_QUANT_RAD = Math.PI / 360;
 
+/**
+ * Sanitize corrupted PLATEAU LiDAR height spikes on wooden buildings (`CLASS.wooden`),
+ * where steep foothills (e.g. Arashiyama / Sagano) can misattribute canopy/terrain jumps as
+ * 40–92 m narrow wooden slabs while leaving legitimate sturdy towers and sacred halls intact.
+ */
+export function sanitizeBuildingHeight(h: number, w: number, d: number, kind: number): number {
+  if (!Number.isFinite(h) || h <= 11.5) return h;
+  if ((kind & 3) !== CLASS.wooden) return h;
+  const use = kind >> 2;
+  const minSide = Math.min(w, d);
+  const area = w * d;
+  if (use === USAGE.public && area >= 220 && minSide >= 9) {
+    return Math.min(h, 22);
+  }
+  if (minSide < 7) {
+    return Math.min(h, 11.5);
+  }
+  return Math.min(h, 13.5);
+}
+
+/** Sanitize wooden height outliers for polygon footprints using ring bounding dimensions. */
+export function sanitizePolyBuildingHeight(h: number, ring: ArrayLike<number>, kind: number): number {
+  if (!Number.isFinite(h) || h <= 11.5) return h;
+  if ((kind & 3) !== CLASS.wooden) return h;
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (let i = 0; i < ring.length; i += 2) {
+    const x = ring[i], z = ring[i + 1];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  const w = Math.max(1, maxX - minX);
+  const d = Math.max(1, maxZ - minZ);
+  return sanitizeBuildingHeight(h, w, d, kind);
+}
+
 /** Bit flags for packed box inputs. */
 export const BOX_FLAG_DRESSED = 1 << 0;
 export const BOX_FLAG_REPLACEABLE = 1 << 1;
@@ -806,10 +843,10 @@ export function packVoxelCityBuffers(
     const z = boxGeom[o6 + 1];
     const w = boxGeom[o6 + 2];
     const d = boxGeom[o6 + 3];
-    const h = boxGeom[o6 + 4];
+    const kind = boxKind[k];
+    const h = sanitizeBuildingHeight(boxGeom[o6 + 4], w, d, kind);
     const ground = boxGeom[o6 + 5];
     const angle = boxAngle[k];
-    const kind = boxKind[k];
     const flags = boxFlags[k];
     const origIndex = boxOrigIndex[k];
     const isDressed = (flags & BOX_FLAG_DRESSED) !== 0;
@@ -857,9 +894,9 @@ export function packVoxelCityBuffers(
     const ring = polyRingCoords.subarray(start, end);
     const cx = ring[0];
     const cz = ring[1];
-    const h = polyH[i];
-    const ground = polyGround[i];
     const kind = polyKind[i];
+    const h = sanitizePolyBuildingHeight(polyH[i], ring, kind);
+    const ground = polyGround[i];
     const flags = polyFlags[i];
     const isDressed = (flags & POLY_FLAG_DRESSED) !== 0;
     const isReplaceable = (flags & POLY_FLAG_REPLACEABLE) !== 0;

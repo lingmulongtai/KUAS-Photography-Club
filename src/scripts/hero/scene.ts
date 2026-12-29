@@ -4045,6 +4045,7 @@ export function createHero(
     schedulePostOpenUpgrade(async () => {
       if (adaptiveQuality.tier > 0 && city.deferredMaterials.length) {
         await prepareCityMaterials(city.deferredMaterials, prepare);
+        kyotoDetailMatReady = true;
         if (!pageHidden && !birdFlying) city.enableFadeMaterials();
       }
       if (!isOpeningDark) {
@@ -5105,6 +5106,7 @@ export function createHero(
   let lastSunAltDeg = 0;
   let lastKelvin: number | null = null;
   let lastTelemetryMs = 0;
+  let kyotoDetailMatReady = false;
   const panVel = { vx: 0, vz: 0 };
   let grabState: GrabPanState | null = null;
   let orbitState: OrbitPivotState | null = null;
@@ -8977,7 +8979,7 @@ export function createHero(
       if (s.group.parent && !s.group.parent.visible) continue;
       roofsChanged = s.updateLod(camera.position, lodOptions) || roofsChanged;
     }
-    if (!flight && !birdFlying) detailPick.build?.();
+    if (!flight && (!birdFlying || (flightVehicle === 'cat' && kyotoDetailMatReady && (lodOptions.tier ?? 0) > 0))) detailPick.build?.();
     if (roofsChanged) shadow.invalidate(false);
 
     const audioGround = lodGroundY;
