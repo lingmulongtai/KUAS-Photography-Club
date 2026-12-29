@@ -50,6 +50,10 @@ const kuasGalleryHref =
       })();
     </script>
     <canvas aria-label={en ? 'Explore Kyoto, Kansai, and destinations across Japan using real terrain and building data. Drag to look around or select a place to fly there.' : '京都・関西をはじめ日本全国の地形と街並みを巡る3D風景。ドラッグで見回し、地点を選ぶと移動できます。'}></canvas>
+    <div class="flight-touch-stick" data-flight-touch-stick aria-hidden="true">
+      <span class="flight-touch-stick__deadzone"></span>
+      <span class="flight-touch-stick__knob" data-flight-touch-knob></span>
+    </div>
   </div>
   <div class="hero-controls">
     <nav class="views" data-custom-scroll="x" data-custom-scroll-always="true" aria-label={en ? 'Scenic viewpoints' : '展望地点'}>
@@ -5399,6 +5403,63 @@ const kuasGalleryHref =
     .hero.is-flying.is-airliner .bird-exit { padding: 0 5px; font-size: 9.5px; }
   }
 
+  /* ── Mobile Touch Steering Thumb-Stick Ring (compositor-only, zero reflow) ── */
+  .flight-touch-stick {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 88px;
+    height: 88px;
+    margin-left: -44px;
+    margin-top: -44px;
+    border-radius: 999px;
+    border: 1.5px solid rgba(255, 255, 255, 0.44);
+    background: rgba(16, 28, 38, 0.24);
+    box-shadow: 0 2px 10px rgba(8, 16, 24, 0.22);
+    pointer-events: none;
+    z-index: 6;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.14s ease, visibility 0s linear 0.14s;
+  }
+  .hero.is-flying .flight-touch-stick.is-active {
+    opacity: 1;
+    visibility: visible;
+    will-change: transform, opacity;
+    transition: opacity 0.1s ease, visibility 0s linear 0s;
+  }
+  .flight-touch-stick__deadzone {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 18px;
+    height: 18px;
+    margin-left: -9px;
+    margin-top: -9px;
+    border-radius: 999px;
+    border: 1px dashed rgba(255, 255, 255, 0.48);
+  }
+  .flight-touch-stick__knob {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 28px;
+    height: 28px;
+    margin-left: -14px;
+    margin-top: -14px;
+    border-radius: 999px;
+    border: 2px solid #64bec6;
+    background: rgba(247, 250, 252, 0.88);
+    box-shadow: 0 2px 6px rgba(10, 22, 32, 0.34);
+  }
+  .hero.is-flying .flight-touch-stick.is-active .flight-touch-stick__knob {
+    will-change: transform;
+  }
+  .no-3d .flight-touch-stick,
+  :global(html.screenshot-preview) .flight-touch-stick {
+    display: none !important;
+  }
+
   /* ── Interactive Minimap & Expandable Japan Atlas ─────────────────────── */
   .hero.is-atlas-open {
     z-index: 55;
@@ -6129,10 +6190,84 @@ const kuasGalleryHref =
     }
   }
 
+  /* ── Landscape Phone Flight Ergonomics (placed AFTER max-height: 500px for clean cascade) ── */
+  @media (max-height: 480px) and (min-width: 540px) {
+    .hero.is-flying .spot-nav,
+    .hero.is-flying .flight-cam-hint {
+      display: none;
+    }
+    .hero.is-flying .views {
+      top: max(6px, env(safe-area-inset-top, 0px) + 4px);
+      left: max(12px, env(safe-area-inset-left, 0px) + 6px);
+      right: auto;
+      max-width: calc(100vw - min(296px, 44vw) - max(36px, env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px) + 24px));
+      overflow-x: auto;
+      padding: 3px 6px;
+      transform: none;
+    }
+    .hero.is-flying .flight-approach-hud {
+      top: max(6px, env(safe-area-inset-top, 0px) + 4px);
+      right: max(12px, env(safe-area-inset-right, 0px) + 6px);
+      left: auto;
+      transform: rotate(var(--sketch-tilt));
+      padding: 4px 8px 4px;
+      gap: 2px;
+      min-width: 0;
+      width: min(290px, 43vw);
+    }
+    .hero.is-flying .flight-inst-item strong { font-size: 11px; }
+    .hero.is-flying .flight-inst-row,
+    .hero.is-flying .flight-ils-row,
+    .hero.is-flying .flight-nav-row { font-size: 10px; gap: 4px 6px; }
+    /* Reserve left 86px gutter for Boost/Brake thumb buttons so bottom flight HUD never collides */
+    .hero.is-flying .bird-hud,
+    .hero.is-flying.is-airliner .bird-hud {
+      left: auto;
+      right: max(12px, env(safe-area-inset-right, 0px) + 6px);
+      bottom: max(8px, env(safe-area-inset-bottom, 0px) + 4px);
+      transform: none;
+      width: auto;
+      max-width: calc(100vw - max(24px, env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px)) - 86px);
+      padding: 5px 7px;
+      gap: 4px;
+    }
+    .hero.is-flying.is-airliner .bird-hud {
+      width: min(440px, calc(100vw - max(24px, env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px)) - 86px));
+    }
+    .hero.is-flying:not(.is-minimal) .sky-toggle {
+      right: max(12px, env(safe-area-inset-right, 0px) + 6px);
+      bottom: calc(max(8px, env(safe-area-inset-bottom, 0px) + 4px) + var(--flight-hud-h, 54px) + 8px);
+      z-index: 8;
+      pointer-events: auto;
+    }
+    /* Anchor compact minimap top-left below .views and well clear of bottom-left Boost/Brake & HUD */
+    .hero.is-flying .hero-minimap:not(.is-atlas-open) {
+      top: max(50px, env(safe-area-inset-top, 0px) + 46px);
+      bottom: auto;
+      left: max(12px, env(safe-area-inset-left, 0px) + 6px);
+      transform: scale(0.72);
+      transform-origin: top left;
+    }
+    .hero.is-flying .flight-pfd-hud {
+      top: 44%;
+      width: min(260px, calc((100dvh - 165px) * 1.4375));
+    }
+    .hero.is-flying .flight-touchdown-card {
+      bottom: calc(max(8px, env(safe-area-inset-bottom, 0px) + 4px) + var(--flight-hud-h, 54px) + 8px);
+      max-width: min(320px, calc(100vw - 110px));
+    }
+  }
+  @media (max-height: 480px) and (min-width: 540px) and (max-width: 760px) {
+    .hero.is-flying .hero-controls {
+      max-width: calc(100vw - min(290px, 43vw) - 24px);
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .hero-minimap,
     .hero-minimap.is-visible,
-    .minimap-pad {
+    .minimap-pad,
+    .flight-touch-stick {
       transition: none;
     }
     .hero-minimap:not(.is-atlas-open),
@@ -6210,7 +6345,8 @@ const kuasGalleryHref =
   .hero.is-camera .flight-cam-hint,
   .hero.is-camera .flight-cam-popover,
   .hero.is-camera .flight-touchdown-card,
-  .hero.is-camera .flight-replay-bar {
+  .hero.is-camera .flight-replay-bar,
+  .hero.is-camera .flight-touch-stick {
     opacity: 0 !important;
     pointer-events: none !important;
     visibility: hidden !important;

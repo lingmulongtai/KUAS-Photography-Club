@@ -157,8 +157,16 @@ import { BIRD_SPEED_DEFAULT, clampBirdSpeed } from './flight-prefs';
 import {
   classifyFlightTouchZone,
   computeFlightOrbitSensitivity,
+  computeFlightSteerVector,
   computePinchZoomRatio,
+  createFlightOrbitInertia,
   isFlightDoubleTap,
+  recordFlightOrbitSample,
+  releaseFlightOrbitInertia,
+  resetFlightOrbitInertia,
+  resolveFlightLookZoneRatio,
+  stepFlightOrbitInertia,
+  type FlightOrbitInertiaStep,
   type FlightTouchTap,
 } from './flight-touch';
 import type {
@@ -5190,6 +5198,30 @@ export function createHero(
   let flightPinching = false;
   let lastFlightUpperTap: FlightTouchTap | null = null;
   let lastFlightTouchEndMs = -10000;
+  const flightOrbitInertia = createFlightOrbitInertia();
+  const flightOrbitInertiaOut: FlightOrbitInertiaStep = { dx: 0, dy: 0, active: false };
+  const touchStickEl = el.querySelector<HTMLElement>('[data-flight-touch-stick]');
+  const touchStickKnobEl = touchStickEl?.querySelector<HTMLElement>('[data-flight-touch-knob]') ?? null;
+  let touchStickVisible = false;
+  const showTouchStick = (stageX: number, stageY: number) => {
+    if (!touchStickEl) return;
+    touchStickEl.style.transform = `translate3d(${stageX.toFixed(1)}px, ${stageY.toFixed(1)}px, 0)`;
+    if (touchStickKnobEl) touchStickKnobEl.style.transform = 'translate3d(0px, 0px, 0)';
+    if (!touchStickVisible) {
+      touchStickVisible = true;
+      touchStickEl.classList.add('is-active');
+    }
+  };
+  const moveTouchStickKnob = (knobX: number, knobY: number) => {
+    if (!touchStickVisible || !touchStickKnobEl) return;
+    touchStickKnobEl.style.transform = `translate3d(${knobX.toFixed(1)}px, ${knobY.toFixed(1)}px, 0)`;
+  };
+  const hideTouchStick = () => {
+    if (!touchStickEl || !touchStickVisible) return;
+    touchStickVisible = false;
+    touchStickEl.classList.remove('is-active');
+    if (touchStickKnobEl) touchStickKnobEl.style.transform = 'translate3d(0px, 0px, 0)';
+  };
   let cockpitHoverPointer = false;
   const pickSavedCamPos = new THREE.Vector3();
   const pickSavedCamQuat = new THREE.Quaternion();
@@ -5379,6 +5411,8 @@ export function createHero(
     flightTouches.clear();
     flightPinching = false;
     lastFlightUpperTap = null;
+    resetFlightOrbitInertia(flightOrbitInertia);
+    hideTouchStick();
     el.classList.remove('is-dragging');
     setCockpitHoverCursor(false);
     if (resetOpticalZoom && cameraFocalMm === null && zoom.scale !== 1) {
@@ -6363,6 +6397,7 @@ export function createHero(
   registerTelemetryHook();
   const onPageHide = () => {
     pageHidden = true;
+    clearFlightPointerState(false);
     flushPendingCaptures(null);
     pendingBirdStartGen++;
     cancelPostOpenUpgrades();
@@ -6484,9 +6519,7 @@ export function createHero(
           emitFlightHud(true);
           mustPaint = true;
         } else if (e.code === 'Home' && birdChase && birdFlightMod) {
-          birdFlightMod.resetBirdChaseOrbit(birdChase);
-          if (cameraFocalMm === null && zoom.scale !== 1) { zoom.reset(); updateZoom(); }
-          mustPaint = true;
+          resetActiveFlightCameraOrbit();
           return;
         } else if (e.code === 'KeyA' || e.code === 'ArrowLeft' || e.code === 'KeyD' || e.code === 'ArrowRight') {
           const tapDir: -1 | 1 = e.code === 'KeyA' || e.code === 'ArrowLeft' ? -1 : 1;
@@ -6515,9 +6548,7 @@ export function createHero(
           return;
         }
         if (e.code === 'Home' && airlinerChase) {
-          airlinerMod.resetAirlinerChaseOrbit(airlinerChase);
-          if (cameraFocalMm === null && zoom.scale !== 1) { zoom.reset(); updateZoom(); }
-          mustPaint = true;
+          resetActiveFlightCameraOrbit();
           return;
         }
         const camDigitIdx =
@@ -6556,9 +6587,7 @@ export function createHero(
           emitFlightHud(true);
           mustPaint = true;
         } else if (e.code === 'Home' && catChase && catMod) {
-          catMod.resetCatChaseOrbit(catChase);
-          if (cameraFocalMm === null && zoom.scale !== 1) { zoom.reset(); updateZoom(); }
-          mustPaint = true;
+          resetActiveFlightCameraOrbit();
           return;
         } else if (e.code === 'Space') {
           birdTakeoffQueued = true;
@@ -6571,10 +6600,8 @@ export function createHero(
   window.addEventListener('keyup',e=>keys.delete(e.code));
   // Pointer steering & camera orbit/zoom while in flight mode:
   // - Desktop mouse: left-drag steers; right-drag / middle-drag / Alt+drag orbits (left-drag in Replay); wheel zooms.
-  // - Mobile touch: upper half (`relY < 0.48`) drags camera orbit/look (double-tap resets); lower half steers as before;
-  //   two-finger pinch anywhere smoothly zooms in/out.
-  const birdDeadzone = (delta: number, dz: number) =>
-    Math.abs(delta) <= dz ? 0 : Math.sign(delta) * (Math.abs(delta) - dz);
+  // - Mobile touch: upper region drags camera orbit/look with smooth flick inertia (double-tap resets);
+  //   lower region steers with circular radial deadzone + floating thumb-stick ring; two-finger pinch zooms smoothly.
   const flightTouchDistance = () => {
     if (flightTouches.size < 2) return 0;
     let first: { x: number; y: number } | null = null;
@@ -6654,6 +6681,7 @@ export function createHero(
   };
   const resetActiveFlightCameraOrbit = () => {
     if (!birdFlying) return;
+    resetFlightOrbitInertia(flightOrbitInertia);
     let changed = false;
     if (flightVehicle === 'airliner' && airlinerChase && airlinerMod) {
       airlinerMod.resetAirlinerChaseOrbit(airlinerChase);
@@ -6740,14 +6768,19 @@ export function createHero(
         birdPointerSteer = null;
         flightOrbitDrag = null;
         lastFlightUpperTap = null;
+        resetFlightOrbitInertia(flightOrbitInertia);
+        hideTouchStick();
         el.classList.remove('is-dragging');
         return;
       }
       if (flightPinching) return;
       const rect = el.getBoundingClientRect();
-      const zone = classifyFlightTouchZone(e.clientY, rect.top, rect.height);
+      const lookRatio = resolveFlightLookZoneRatio(rect.width, rect.height);
+      const zone = classifyFlightTouchZone(e.clientY, rect.top, rect.height, lookRatio);
       if (zone === 'look' || airlinerReplayActive) {
         if (flightOrbitDrag && e.pointerId !== flightOrbitDrag.id) return;
+        resetFlightOrbitInertia(flightOrbitInertia);
+        recordFlightOrbitSample(flightOrbitInertia, 0, 0, performance.now());
         flightOrbitDrag = {
           id: e.pointerId,
           pointerType: e.pointerType,
@@ -6762,7 +6795,9 @@ export function createHero(
         return;
       }
       if (birdPointerSteer && e.pointerId !== birdPointerSteer.id) return;
+      resetFlightOrbitInertia(flightOrbitInertia);
       birdPointerSteer = { id: e.pointerId, pointerType: e.pointerType, originX: e.clientX, originY: e.clientY, steerX: 0, steerY: 0, moved: false };
+      if (cameraFocalMm === null) showTouchStick(e.clientX - rect.left, e.clientY - rect.top);
       el.classList.add('is-dragging');
       return;
     }
@@ -6859,7 +6894,11 @@ export function createHero(
         if (!flightOrbitDrag.moved && Math.hypot(e.clientX - flightOrbitDrag.startX, e.clientY - flightOrbitDrag.startY) >= 6) {
           flightOrbitDrag.moved = true;
         }
-        applyFlightCameraOrbitDelta(dx, dy, flightOrbitDrag.pointerType !== 'mouse');
+        const isTouchOrbit = flightOrbitDrag.pointerType !== 'mouse';
+        if (isTouchOrbit) {
+          recordFlightOrbitSample(flightOrbitInertia, dx, dy, performance.now());
+        }
+        applyFlightCameraOrbitDelta(dx, dy, isTouchOrbit);
       }
       return;
     }
@@ -6869,11 +6908,13 @@ export function createHero(
       if (!birdPointerSteer.moved && Math.hypot(rawDx, rawDy) >= 6) {
         birdPointerSteer.moved = true;
       }
-      const radius = Math.min(140, Math.max(70, Math.min(width, height) * 0.22));
-      const dx = birdDeadzone(rawDx, 8);
-      const dy = birdDeadzone(rawDy, 8);
-      birdPointerSteer.steerX = THREE.MathUtils.clamp(dx / radius, -1, 1);
-      birdPointerSteer.steerY = THREE.MathUtils.clamp(-dy / radius, -1, 1);
+      const radius = Math.min(136, Math.max(64, Math.min(width, height) * 0.22));
+      const steer = computeFlightSteerVector(rawDx, rawDy, radius);
+      birdPointerSteer.steerX = steer.steerX;
+      birdPointerSteer.steerY = steer.steerY;
+      if (birdPointerSteer.pointerType !== 'mouse') {
+        moveTouchStickKnob(steer.knobX, steer.knobY);
+      }
       return;
     }
     if (
@@ -6934,11 +6975,19 @@ export function createHero(
         }
       } else if (prevOrbit.moved) {
         lastFlightUpperTap = null;
+        if (e.type === 'pointerup' && prevOrbit.pointerType !== 'mouse' && birdFlying) {
+          releaseFlightOrbitInertia(flightOrbitInertia, performance.now(), Boolean(opts.reducedMotion));
+        } else {
+          resetFlightOrbitInertia(flightOrbitInertia);
+        }
+      } else {
+        resetFlightOrbitInertia(flightOrbitInertia);
       }
     }
     if (!birdPointerSteer || e.pointerId !== birdPointerSteer.id) return;
     const prevSteer = birdPointerSteer;
     birdPointerSteer = null;
+    hideTouchStick();
     el.classList.remove('is-dragging');
     if (
       e.type === 'pointerup' &&
@@ -8050,6 +8099,14 @@ export function createHero(
     }
     if (!birdFlying && env.uWaterWakeActive.value > 0) {
       waterWake.reset();
+    }
+    if (!birdFlying && flightOrbitInertia.active) {
+      resetFlightOrbitInertia(flightOrbitInertia);
+    } else if (birdFlying && !flightOrbitDrag && !flightPinching && flightOrbitInertia.active) {
+      stepFlightOrbitInertia(flightOrbitInertia, inputDt, Boolean(opts.reducedMotion), flightOrbitInertiaOut);
+      if (Math.abs(flightOrbitInertiaOut.dx) > 1e-4 || Math.abs(flightOrbitInertiaOut.dy) > 1e-4) {
+        applyFlightCameraOrbitDelta(flightOrbitInertiaOut.dx, flightOrbitInertiaOut.dy, true);
+      }
     }
     if (rideCtrl?.active && rideSession) {
       orbitLift = null;
@@ -9680,6 +9737,7 @@ export function createHero(
       mustPaint = true;
     },
     setCameraFocalLength(mm) {
+      if (mm !== null) clearFlightPointerState(false);
       cameraFocalMm = mm !== null && Number.isFinite(mm) && mm > 0 ? mm : null;
       updateZoom();
       mustPaint = true;
@@ -11085,6 +11143,7 @@ export function createHero(
     },
     onContextLost() {
       contextLost = true;
+      clearFlightPointerState(false);
       flushPendingCaptures(null);
       clearUploadedTextures(renderer);
       waterReflection.invalidate();
