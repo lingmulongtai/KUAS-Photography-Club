@@ -471,7 +471,9 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
           float orthoMin = min(hi01, hi23);
           float skyContrast = max(0.0, metric - orthoMin * 1.15 - 0.07);
           float skyField = max(0.0, metric - outerLum * 1.18 - 0.05);
-          gate = smoothstep(0.05, 0.30, skyContrast) * smoothstep(0.05, 0.32, skyField);
+          // Stars only emerge after civil twilight ends (uSunDir.y < -0.04); keep sunset clouds & tree gaps burst-free.
+          float starSkyMask = 1.0 - smoothstep(-0.10, -0.04, uSunDir.y);
+          gate = smoothstep(0.05, 0.30, skyContrast) * smoothstep(0.05, 0.32, skyField) * starSkyMask;
           distFade = 1.0;
         } else {
           // Exact 2nd-brightest of 4 cardinal neighbors rejects wide windows & dense horizon glow

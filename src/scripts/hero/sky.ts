@@ -70,6 +70,17 @@ export function buildSkyDome(env: Env) {
 
         vec3 c = skyBackground(dir);
 
+        // High-altitude aviation stratosphere deepening (above 1,400 m ASL — zero change at ground/Kyoto views):
+        // zenith shifts toward deep cobalt while the distant curved horizon retains a luminous pale atmospheric limb.
+        float altStrat = smoothstep(1400., 9500., cameraPosition.y) * smoothstep(.00, .14, uSunDir.y) * (1. - uReflectPass);
+        if (altStrat > .001) {
+          float zenFactor = smoothstep(.06, .68, max(dir.y, 0.));
+          c *= mix(vec3(1.0), vec3(.58, .74, 1.06), altStrat * zenFactor * .58);
+          float horLuma = clamp(dot(uHorizon, vec3(.2126, .7152, .0722)) * 1.4, 0., 1.);
+          float limbBand = smoothstep(-.06, .01, dir.y) * (1. - smoothstep(.01, .13, dir.y));
+          c += mix(uHorizon, vec3(.72, .88, 1.04) * horLuma, .45) * (limbBand * altStrat * .18);
+        }
+
         // High-altitude cruising jet contrails (飛行機雲) & tropopause fibrous cirrus streaks (0 extra draw calls)
         c = addHighSkyContrailsAndCirrus(c, dir, skyKm, shellPx);
 
