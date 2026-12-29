@@ -2093,6 +2093,7 @@ export interface AirlinerCockpitContext {
 export interface PlayerAirlinerRig {
   group: THREE.Group;
   setVisible(visible: boolean): void;
+  loadPhotorealGlb?(url?: string): Promise<boolean>;
   hitTestCockpitPanel?(ndcX: number, ndcY: number, camera: THREE.Camera): CockpitPanelId | null;
   update(
     state: AirlinerFlightState,
@@ -2105,6 +2106,75 @@ export interface PlayerAirlinerRig {
   ): void;
   dispose(): void;
 }
+
+/**
+ * Tiny 6x32x32 procedural aviation sky-horizon-ground reflection CubeTexture (DataTexture faces)
+ * so MeshStandardMaterial chrome intake lips, 4-pane cockpit glass, and glossy composite paint catch
+ * clean neutral sky/horizon reflections even when scene.environment is null for terrain performance.
+ * Note: Three.js PMREMGenerator compiles this cubemap on first use and frees its CubeUV RT on dispose().
+ */
+export function createAirlinerSkyReflectionCube(): THREE.CubeTexture {
+  const size = 32;
+  const faceDirs: readonly [
+    readonly [number, number, number],
+    readonly [number, number, number],
+    readonly [number, number, number],
+  ][] = [
+    [[1, 0, 0], [0, 0, -1], [0, -1, 0]],  // +X
+    [[-1, 0, 0], [0, 0, 1], [0, -1, 0]],  // -X
+    [[0, 1, 0], [1, 0, 0], [0, 0, 1]],    // +Y
+    [[0, -1, 0], [1, 0, 0], [0, 0, -1]],  // -Y
+    [[0, 0, 1], [1, 0, 0], [0, -1, 0]],   // +Z
+    [[0, 0, -1], [-1, 0, 0], [0, -1, 0]], // -Z
+  ];
+  const faces: THREE.DataTexture[] = [];
+  for (let f = 0; f < 6; f++) {
+    const [fwd, right, down] = faceDirs[f];
+    const data = new Uint8Array(size * size * 4);
+    for (let y = 0; y < size; y++) {
+      const v = ((y + 0.5) / size) * 2 - 1;
+      for (let x = 0; x < size; x++) {
+        const u = ((x + 0.5) / size) * 2 - 1;
+        let dx = fwd[0] + right[0] * u + down[0] * v;
+        let dy = fwd[1] + right[1] * u + down[1] * v;
+        let dz = fwd[2] + right[2] * u + down[2] * v;
+        const len = Math.hypot(dx, dy, dz) || 1;
+        dx /= len; dy /= len; dz /= len;
+        let r: number, g: number, b: number;
+        if (dy >= 0) {
+          // Neutral luminous aviation sky dome (no hardcoded midday sun hotspot that clashes at sunset/night)
+          const t = Math.pow(dy, 0.55);
+          r = 216 + (112 - 216) * t;
+          g = 226 + (154 - 226) * t;
+          b = 238 + (208 - 238) * t;
+        } else {
+          const t = Math.pow(-dy, 0.58);
+          r = 186 + (46 - 186) * t;
+          g = 196 + (56 - 196) * t;
+          b = 208 + (68 - 208) * t;
+        }
+        const idx = (y * size + x) * 4;
+        data[idx] = clamp(Math.round(r), 0, 255);
+        data[idx + 1] = clamp(Math.round(g), 0, 255);
+        data[idx + 2] = clamp(Math.round(b), 0, 255);
+        data[idx + 3] = 255;
+      }
+    }
+    const faceTex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
+    faceTex.colorSpace = THREE.SRGBColorSpace;
+    faceTex.needsUpdate = true;
+    faces.push(faceTex);
+  }
+  const cube = new THREE.CubeTexture(faces as unknown as HTMLImageElement[]);
+  cube.colorSpace = THREE.SRGBColorSpace;
+  cube.generateMipmaps = true;
+  cube.minFilter = THREE.LinearMipmapLinearFilter;
+  cube.magFilter = THREE.LinearFilter;
+  cube.needsUpdate = true;
+  return cube;
+}
+
+const RUDDER_HINGE_AXIS = new THREE.Vector3(0, 0.78, 0.625).normalize();
 
 /**
  * Build the lazy-loaded player Boeing 787-8 Dreamliner rig (under 20k triangles, 16 batches):
@@ -2441,7 +2511,87 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
   let nextPuff = 0;
 
   const localVec = new THREE.Vector3();
-  const lightLocalCoords: readonly [number, number, number, boolean][] = [
+  const proceduralExteriorMeshes: THREE.Object3D[] = [
+    airframeMesh,
+    ...fans.map((f) => f.mesh),
+    ...reversers.map((r) => r.mesh),
+    flapsMesh,
+    spoilersMesh,
+    aileronsMesh,
+    tailCtrlMesh,
+    gearDoorsMesh,
+  ];
+  let glbGroup: THREE.Group | null = null;
+  const glbFanLNodes: THREE.Object3D[] = [];
+  const glbFanRNodes: THREE.Object3D[] = [];
+  const glbRudderNodes: THREE.Object3D[] = [];
+  let glbFuselageMat: THREE.MeshStandardMaterial | null = null;
+  let glbSkyCube: THREE.CubeTexture | null = null;
+  const glbMaterials: THREE.MeshStandardMaterial[] = [];
+  const glbGeometries: THREE.BufferGeometry[] = [];
+  const glbTextures: THREE.Texture[] = [];
+  let glbAbort: AbortController | null = null;
+  let glbLoadPromise: Promise<boolean> | null = null;
+  let glbReady = false;
+  let glbCockpitLayerHidden = false;
+  let disposed = false;
+
+  const closeTextureImage = (tex: THREE.Texture) => {
+    const img = tex.image as { close?: () => void } | null | undefined;
+    if (img && typeof img.close === 'function') {
+      try { img.close(); } catch { /* ignore already-closed ImageBitmap */ }
+    }
+  };
+
+  const disposeGlbResources = (sceneObj?: THREE.Object3D | null) => {
+    const geos = new Set<THREE.BufferGeometry>(glbGeometries);
+    const mats = new Set<THREE.Material>(glbMaterials);
+    const texs = new Set<THREE.Texture>(glbTextures);
+    if (sceneObj) {
+      sceneObj.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          if (obj.geometry) geos.add(obj.geometry);
+          const list = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of list) {
+            if (!m) continue;
+            mats.add(m);
+            for (const val of Object.values(m)) {
+              if (val instanceof THREE.Texture && val !== glbSkyCube) texs.add(val);
+            }
+          }
+        }
+      });
+    }
+    for (const g of geos) g.dispose();
+    for (const t of texs) {
+      closeTextureImage(t);
+      t.dispose();
+    }
+    for (const m of mats) m.dispose();
+    glbGeometries.length = 0;
+    glbTextures.length = 0;
+    glbMaterials.length = 0;
+    glbFanLNodes.length = 0;
+    glbFanRNodes.length = 0;
+    glbRudderNodes.length = 0;
+    glbFuselageMat = null;
+    if (glbGroup && glbGroup.parent) glbGroup.parent.remove(glbGroup);
+    glbGroup = null;
+    glbReady = false;
+    glbCockpitLayerHidden = false;
+    if (glbSkyCube) {
+      const imgs = glbSkyCube.image as unknown as THREE.DataTexture[] | undefined;
+      if (Array.isArray(imgs)) {
+        for (const f of imgs) {
+          if (f && typeof f.dispose === 'function') f.dispose();
+        }
+      }
+      glbSkyCube.dispose();
+      glbSkyCube = null;
+    }
+  };
+
+  const lightLocalCoordsProcedural: readonly [number, number, number, boolean][] = [
     [-30.0, 3.25, 9.7, true],   // 0: Port red wingtip (flex-synced)
     [30.0, 3.25, 9.7, true],    // 1: Starboard green wingtip (flex-synced)
     [-30.05, 3.30, 10.2, true],  // 2: Port strobe (flex-synced)
@@ -2452,6 +2602,19 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
     [0, 1.35, 28.4, false],     // 7: Tail white strobe/nav
     [-4.2, -1.15, -6.9, true],  // 8: Port wing-root landing light (flex-synced)
     [4.2, -1.15, -6.9, true],   // 9: Starboard wing-root landing light (flex-synced)
+  ];
+  // Exact world-measured coordinates matching public/models/b787-8-kpc.glb (60.12 m wingspan)
+  const lightLocalCoordsGlb: readonly [number, number, number, boolean][] = [
+    [-30.04, 2.93, 12.05, false], // 0: Port red wingtip
+    [30.04, 2.93, 12.05, false],  // 1: Starboard green wingtip
+    [-30.08, 2.96, 12.25, false], // 2: Port strobe
+    [30.08, 2.96, 12.25, false],  // 3: Starboard strobe
+    [0, 2.74, -22.28, false],     // 4: Top red beacon
+    [0, -2.96, -7.47, false],     // 5: Belly red beacon
+    [0, -3.05, -21.4, false],     // 6: Nose gear landing light
+    [0, 0.92, 29.65, false],      // 7: Tail white strobe/nav
+    [-3.35, -1.18, -8.50, false], // 8: Port wing-root landing light
+    [3.35, -1.18, -8.50, false],  // 9: Starboard wing-root landing light
   ];
 
   let elapsed = 0;
@@ -2565,6 +2728,110 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
         contrails.reset();
       }
     },
+    loadPhotorealGlb(url = '/models/b787-8-kpc.glb') {
+      if (glbReady) return Promise.resolve(true);
+      if (disposed || typeof fetch !== 'function') return Promise.resolve(false);
+      glbLoadPromise ??= (async () => {
+        const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        glbAbort = ac;
+        try {
+          const [{ GLTFLoader }, { MeshoptDecoder }] = await Promise.all([
+            import('three/addons/loaders/GLTFLoader.js'),
+            import('three/addons/libs/meshopt_decoder.module.js'),
+          ]);
+          if (disposed || ac?.signal.aborted) return false;
+          const resp = await fetch(url, ac ? { signal: ac.signal } : undefined);
+          if (!resp.ok) throw new Error(`HTTP ${resp.status} for ${url}`);
+          const bytes = await resp.arrayBuffer();
+          if (disposed || ac?.signal.aborted) return false;
+          const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+          const gltf = await loader.parseAsync(bytes, THREE.LoaderUtils.extractUrlBase(url));
+          if (disposed || ac?.signal.aborted) {
+            disposeGlbResources(gltf.scene);
+            return false;
+          }
+
+          const skyCube = createAirlinerSkyReflectionCube();
+          glbSkyCube = skyCube;
+          const seenMats = new Set<THREE.MeshStandardMaterial>();
+          const seenGeos = new Set<THREE.BufferGeometry>();
+          const seenTex = new Set<THREE.Texture>();
+          const brightPaintMats = new Set(['KPC_Fuselage', 'KPC_WhitePaint', 'KPC_BellyFairing', 'KPC_WingComposite']);
+
+          const container = new THREE.Group();
+          container.name = 'airliner-glb-kpc';
+          container.add(gltf.scene);
+
+          const hasAncestorPrefix = (obj: THREE.Object3D, prefix: string): boolean => {
+            let p = obj.parent;
+            while (p && p !== container) {
+              if (p.name.startsWith(prefix)) return true;
+              p = p.parent;
+            }
+            return false;
+          };
+
+          const hideInCockpit = cockpitGroup.visible;
+          container.traverse((obj) => {
+            if (obj.name.startsWith('EngineFanL') && !hasAncestorPrefix(obj, 'EngineFanL')) glbFanLNodes.push(obj);
+            else if (obj.name.startsWith('EngineFanR') && !hasAncestorPrefix(obj, 'EngineFanR')) glbFanRNodes.push(obj);
+            else if (obj.name.startsWith('TailRudder') && !hasAncestorPrefix(obj, 'TailRudder')) glbRudderNodes.push(obj);
+
+            if (obj instanceof THREE.Mesh) {
+              obj.frustumCulled = false;
+              obj.castShadow = true;
+              obj.receiveShadow = true;
+              obj.layers.enable(SHADOW_LAYER);
+              if (hideInCockpit) obj.layers.disable(0);
+              if (obj.geometry && !seenGeos.has(obj.geometry)) {
+                seenGeos.add(obj.geometry);
+                glbGeometries.push(obj.geometry);
+              }
+              const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+              for (const m of mats) {
+                if (m instanceof THREE.MeshStandardMaterial && !seenMats.has(m)) {
+                  seenMats.add(m);
+                  // Calibrate bright composite paint albedo & roughness to landmarkLights (sun=2.6, sky=1.65)
+                  // so midday white fuselage stays crisp below post.bloom.threshold (1.05 HDR) with zero white halo.
+                  if (brightPaintMats.has(m.name)) {
+                    m.color.multiplyScalar(0.66);
+                    m.roughness = Math.max(m.roughness, 0.30);
+                  }
+                  m.envMap = skyCube;
+                  const isReflective = m.name === 'KPC_PolishedMetal' || m.name === 'KPC_CockpitGlass' || m.name === 'KPC_Exhaust';
+                  m.envMapIntensity = isReflective ? 0.88 : 0.24;
+                  m.needsUpdate = true;
+                  glbMaterials.push(m);
+                  if (m.name === 'KPC_Fuselage') glbFuselageMat = m;
+                  for (const val of Object.values(m)) {
+                    if (val instanceof THREE.Texture && val !== skyCube && !seenTex.has(val)) {
+                      seenTex.add(val);
+                      glbTextures.push(val);
+                    }
+                  }
+                }
+              }
+            }
+          });
+
+          glbGroup = container;
+          glbCockpitLayerHidden = hideInCockpit;
+          glbReady = true;
+          glbAbort = null;
+          planeRoot.add(container);
+          for (const pm of proceduralExteriorMeshes) pm.visible = false;
+          return true;
+        } catch (err) {
+          glbAbort = null;
+          glbLoadPromise = null;
+          if (!disposed) {
+            console.warn('Photoreal B787-8 GLB unavailable, keeping procedural exterior', err);
+          }
+          return false;
+        }
+      })();
+      return glbLoadPromise;
+    },
     hitTestCockpitPanel(ndcX: number, ndcY: number, camera: THREE.Camera): CockpitPanelId | null {
       if (!root.visible || !cockpitGroup.visible) return null;
       if (!Number.isFinite(ndcX) || !Number.isFinite(ndcY)) return null;
@@ -2653,17 +2920,38 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
       uniforms.uLandingGlow.value = landingLightAmt;
 
       // Sync turbofans & translating chevron thrust-reverser sleeves along flexing wings
-      const engFlexY = wingFlexDisp(ENGINE_X, flex);
-      const engFlexSlope = wingFlexSlope(ENGINE_X, flex);
-      for (let i = 0; i < fans.length; i++) {
-        const fItem = fans[i];
-        fItem.mesh.position.y = fItem.baseY + engFlexY;
-        fItem.mesh.rotation.z = reducedMotion ? 0 : state.fanPhase;
+      const engFlexY = glbReady ? 0 : wingFlexDisp(ENGINE_X, flex);
+      const engFlexSlope = glbReady ? 0 : wingFlexSlope(ENGINE_X, flex);
+      if (glbReady) {
+        const fanAngle = reducedMotion ? 0 : state.fanPhase;
+        for (let i = 0; i < glbFanLNodes.length; i++) glbFanLNodes[i].rotation.z = fanAngle;
+        for (let i = 0; i < glbFanRNodes.length; i++) glbFanRNodes[i].rotation.z = fanAngle;
+        const rudderAngle = clamp(state.rudder, -1, 1) * 0.28;
+        for (let i = 0; i < glbRudderNodes.length; i++) {
+          glbRudderNodes[i].quaternion.setFromAxisAngle(RUDDER_HINGE_AXIS, rudderAngle);
+        }
+        const sunAlt = clamp(env.uSunDir.value.y, -1, 1);
+        const skyRefl = 0.04 + 0.96 * smooth01(sunAlt, -0.06, 0.22);
+        for (let i = 0; i < glbMaterials.length; i++) {
+          const m = glbMaterials[i];
+          const isReflective = m.name === 'KPC_PolishedMetal' || m.name === 'KPC_CockpitGlass' || m.name === 'KPC_Exhaust';
+          m.envMapIntensity = skyRefl * (isReflective ? 0.88 : 0.24);
+        }
+        if (glbFuselageMat) {
+          const cabinGlow = smooth01(env.uCity.value, 0.08, 0.62) * 0.78;
+          glbFuselageMat.emissive.setRGB(cabinGlow, cabinGlow * 0.9, cabinGlow * 0.72);
+        }
+      } else {
+        for (let i = 0; i < fans.length; i++) {
+          const fItem = fans[i];
+          fItem.mesh.position.y = fItem.baseY + engFlexY;
+          fItem.mesh.rotation.z = reducedMotion ? 0 : state.fanPhase;
 
-        const rItem = reversers[i];
-        rItem.mesh.position.y = rItem.baseY + engFlexY;
-        rItem.mesh.position.z = rItem.baseZ + state.reverser * 0.92;
-        rItem.mesh.rotation.z = rItem.side * engFlexSlope;
+          const rItem = reversers[i];
+          rItem.mesh.position.y = rItem.baseY + engFlexY;
+          rItem.mesh.position.z = rItem.baseZ + state.reverser * 0.92;
+          rItem.mesh.rotation.z = rItem.side * engFlexSlope;
+        }
       }
 
       // Sync swept flexing Fowler flaps, 6-panel segmented spoilers (inboard ground + outboard roll-mixed), ailerons & tail
@@ -2709,6 +2997,15 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
         airframeMesh.layers.disable(0);
       } else {
         airframeMesh.layers.enable(0);
+      }
+      if (glbGroup && glbCockpitLayerHidden !== isCockpit) {
+        glbCockpitLayerHidden = isCockpit;
+        glbGroup.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            if (isCockpit) obj.layers.disable(0);
+            else obj.layers.enable(0);
+          }
+        });
       }
       if (isCockpit) {
         // Position always follows planeRoot.quaternion (exact banked pilot-eye anchor in both quat and Euler modes)
@@ -2785,6 +3082,7 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
         wingLandOn,
         wingLandOn,
       ];
+      const lightLocalCoords = glbReady ? lightLocalCoordsGlb : lightLocalCoordsProcedural;
       for (let i = 0; i < LIGHT_COUNT; i++) {
         const c = lightLocalCoords[i];
         const dyFlex = c[3] ? wingFlexDisp(Math.abs(c[0]), flex) : 0;
@@ -2849,9 +3147,9 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
                 state,
                 sx,
                 sy,
-                side * ENGINE_X,
-                ENGINE_Y + engFlexY - 0.25,
-                ENGINE_Z + 1.05,
+                side * (glbReady ? 9.25 : ENGINE_X),
+                (glbReady ? -2.04 : ENGINE_Y + engFlexY) - 0.25,
+                glbReady ? -4.2 : ENGINE_Z + 1.05,
                 rightX * outSpd + fwdX * fwdSpd,
                 -0.65,
                 rightZ * outSpd + fwdZ * fwdSpd,
@@ -2917,9 +3215,9 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
           state.y,
           state.z,
           planeRoot.matrix,
-          ENGINE_X,
-          ENGINE_Y + engFlexY,
-          ENGINE_Z,
+          glbReady ? 9.25 : ENGINE_X,
+          glbReady ? -2.04 : ENGINE_Y + engFlexY,
+          glbReady ? -4.2 : ENGINE_Z,
           contrailStr,
           dt,
           sx,
@@ -2928,6 +3226,10 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
       }
     },
     dispose() {
+      disposed = true;
+      glbAbort?.abort();
+      glbAbort = null;
+      disposeGlbResources(null);
       for (const g of geometries) g.dispose();
       liveryTex.dispose();
       cockpitPlaceholderTex.dispose();
