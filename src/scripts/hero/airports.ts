@@ -1026,6 +1026,8 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
     // Broad luminous apron wash along KIX T1 Main Building & both 1.7 km wings + KIX Station concourse
     pushApronGlow(b, fA, 0, -640, 1850, 380, [0.34, 0.28, 0.18], 0.65);
     pushApronGlow(b, fA, 40, -760, 620, 240, [0.28, 0.35, 0.44], 0.72);
+    // KIX Terminal 1 SE Airside widebody gate stands (11 stands) + ramp GSE fleets (0 extra draw calls!)
+    pushKansaiApronGateRow(b, fA, -750, 750, 11, -492, -396, -1, 101);
     // SW & NE International Cargo aprons on Island 1
     for (const s of [-1380, -1160, 1120, 1340, 1520]) {
       pushApronFloodlight(b, fA, s, -540, 24, kixWarm, 105);
@@ -1037,6 +1039,8 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
       pushApronFloodlight(b, fB, s, 610, 23, kixWarm, 90);
     }
     pushApronGlow(b, fB, 240, 520, 1520, 290, [0.32, 0.27, 0.19], 0.65);
+    // KIX Terminal 2 LCC airside apron gate stands (7 stands) + ramp GSE
+    pushKansaiApronGateRow(b, fB, -320, 640, 7, 438, 364, 1, 207);
 
     // 3.75 km Sky Gate Bridge R (関西国際空港連絡橋) — aligned to exact GSI RailCL / orthophoto span
     pushAccessBridge(b, [34.4376, 135.2636], [34.4138, 135.2948], 0, 30, 29, 28, true);
@@ -1073,6 +1077,8 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
       pushWorldApronLight(b, lat, lon, ground, 22, 0, col, 105);
     }
     pushApronGlow(b, f32R, 40, 290, 1180, 260, [0.46, 0.42, 0.34], 0.6);
+    // Itami (ITM) Terminal airside gate stands (9 stands) + ramp GSE fleets cleanly between taxilane (+135) & PLATEAU terminal (+275+)
+    pushKansaiApronGateRow(b, f32R, -420, 460, 9, 248, 162, 1, 313);
   }
   yield;
 
@@ -1099,6 +1105,8 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
       pushWorldApronLight(b, lat, lon, ground, 21, 0.5, col, 105);
     }
     pushApronGlow(b, fK, 320, -320, 880, 220, [0.44, 0.44, 0.38], 0.6);
+    // Kobe Airport (UKB) airside gate stands (6 stands) + ramp GSE fleets between taxilane (-250) & terminal (-345+)
+    pushKansaiApronGateRow(b, fK, 60, 560, 6, -318, -268, -1, 419);
 
     // 1.2 km Kobe Sky Bridge (神戸スカイブリッジ) — curved cleanly along the real Port Island -> Airport span
     pushAccessBridge(b, [34.6396, 135.2328], [34.6514, 135.2279], 0, 24, 24, 14, false, [34.6458, 135.2320]);
@@ -1555,6 +1563,118 @@ function pushOffshoreApronDeck(
 }
 
 /**
+ * Merge low-poly airport ramp Ground Support Equipment (GSE) directly into the airport's shared
+ * MeshBuilder (0 extra draw calls): yellow towbarless pushback tug + glowing amber rooftop beacon,
+ * yellow mobile GPU cart, and alternating high-lift catering truck or baggage tractor + twin dollies.
+ */
+function pushGateSupportEquipment(
+  b: MeshBuilder,
+  f: LocalFrame,
+  standAlong: number,
+  dockAcross: number,
+  taxiSide: 1 | -1,
+  seed: number,
+) {
+  const gseYellow: RGB = [0.90, 0.68, 0.08];
+  const gseAmber: RGB = [1.0, 0.72, 0.14];
+  const gseDark: RGB = [0.14, 0.16, 0.19];
+  const gseWhite: RGB = [0.86, 0.88, 0.90];
+  const gseTeal: RGB = [0.10, 0.42, 0.52];
+  const gseAlloy: RGB = [0.64, 0.68, 0.72];
+
+  // 1. Yellow towbarless pushback tug + smoked cab + rooftop amber beacon (grounded flush at yBottom = 0)
+  const tugAlong = standAlong + 5.8;
+  const tugAcross = dockAcross - taxiSide * 5.2;
+  pushBox(b, f, tugAlong, tugAcross, 0.0, 5.4, 2.5, 1.25, gseYellow, { skipBottom: true });
+  pushBox(b, f, tugAlong - 0.9, tugAcross, 1.25, 2.2, 2.1, 0.65, gseDark, { skipBottom: true });
+  pushBox(b, f, tugAlong - 0.9, tugAcross, 1.90, 0.48, 0.48, 0.36, gseAmber, { emit: 0.95, skipBottom: true });
+
+  // 2. Compact yellow GPU / air-start cart tucked near the opposite nose quadrant (grounded flush at yBottom = 0)
+  const gpuAlong = standAlong - 5.2;
+  const gpuAcross = dockAcross - taxiSide * 6.0;
+  pushBox(b, f, gpuAlong, gpuAcross, 0.0, 2.3, 1.35, 1.35, gseYellow, { skipBottom: true });
+  pushBox(b, f, gpuAlong, gpuAcross, 0.35, 2.38, 0.95, 0.55, gseDark, { skipBottom: true });
+
+  // 3. Alternate high-lift catering van vs. baggage tractor + twin covered dollies across adjacent gates
+  if ((Math.abs(seed) & 1) === 0) {
+    const catAlong = standAlong - 9.8;
+    const catAcross = dockAcross - taxiSide * 13.5;
+    // Grounded dark chassis + wheels under high-lift catering body so truck never floats from low cockpit angles
+    pushBox(b, f, catAlong, catAcross + taxiSide * 0.7, 0.0, 2.15, 7.9, 0.55, gseDark, { skipBottom: true });
+    pushBox(b, f, catAlong, catAcross, 0.55, 2.4, 6.8, 2.65, gseWhite, { skipBottom: true });
+    pushBox(b, f, catAlong, catAcross, 1.65, 2.48, 6.84, 0.45, gseTeal, { skipBottom: true });
+    pushBox(b, f, catAlong, catAcross + taxiSide * 4.3, 0.35, 2.25, 1.9, 2.2, gseWhite, { skipBottom: true });
+    pushBox(b, f, catAlong, catAcross + taxiSide * 4.5, 1.35, 2.30, 1.55, 0.72, gseDark, { skipBottom: true });
+  } else {
+    const bagAlong = standAlong + 10.8;
+    const bagAcross = dockAcross - taxiSide * 15.5;
+    // Grounded baggage tractor + proud teal upper cab (rises cleanly above white chassis!)
+    pushBox(b, f, bagAlong, bagAcross + taxiSide * 4.2, 0.0, 1.65, 2.8, 1.25, gseWhite, { skipBottom: true });
+    pushBox(b, f, bagAlong, bagAcross + taxiSide * 4.35, 1.25, 1.58, 1.45, 0.72, gseTeal, { skipBottom: true });
+    // Twin tandem covered baggage dollies grounded cleanly on dark wheel skirts
+    for (let d = 0; d < 2; d++) {
+      const dAcross = bagAcross - taxiSide * (d * 3.4);
+      pushBox(b, f, bagAlong, dAcross, 0.0, 1.35, 2.25, 0.30, gseDark, { skipBottom: true });
+      pushBox(b, f, bagAlong, dAcross, 0.30, 1.55, 2.55, 1.30, gseAlloy, { topRgb: gseWhite, skipBottom: true });
+    }
+  }
+}
+
+/**
+ * Paint airside gate stand lead-in centerlines, triple nosewheel stop bars, red ERA clearance boxes,
+ * and ramp GSE fleets along Kansai airports (ITM, KIX T1/T2, UKB) where terminals come from PLATEAU.
+ * Zero extra draw calls — merges directly into the shared Kansai airport MeshBuilder.
+ */
+function pushKansaiApronGateRow(
+  b: MeshBuilder,
+  f: LocalFrame,
+  startAlong: number,
+  endAlong: number,
+  count: number,
+  dockAcross: number,
+  taxilaneAcross: number,
+  taxiSide: 1 | -1,
+  seedOffset: number,
+) {
+  // Kansai aprons sit directly on real GSI orthophoto terrain (`ground + 0.0 m`) without a 0.45 m raised runway slab,
+  // so use a grounded apron LocalFrame (`cy = 0.02`) so markings & GSE vehicles sit flush on the pavement!
+  const apronF: LocalFrame = { ...f, cy: 0.02 };
+  const apronYellow: RGB = [0.84, 0.68, 0.15];
+  const apronWhite: RGB = [0.88, 0.89, 0.90];
+  const apronRed: RGB = [0.72, 0.18, 0.14];
+  const lineContrast: RGB = [0.16, 0.17, 0.19];
+
+  const n = Math.max(1, count);
+  const leadStartAcross = dockAcross - taxiSide * 3.5;
+  const rawSpan = Math.abs(leadStartAcross - taxilaneAcross);
+  const leadLen = Math.max(22, rawSpan);
+  const leadMidAcross = (leadStartAcross + taxilaneAcross) * 0.5;
+  const eraDepth = Math.min(36, Math.max(20, leadLen - 4));
+  const eraMidAcross = leadStartAcross - taxiSide * (eraDepth * 0.5);
+  const eraHalfAlong = 18;
+  const eraHalfAcross = eraDepth * 0.5;
+
+  for (let i = 0; i < n; i++) {
+    const frac = n === 1 ? 0.5 : i / (n - 1);
+    const standAlong = startAlong + (endAlong - startAlong) * frac;
+
+    pushStripTop(b, apronF, standAlong, leadMidAcross, 0.115, 1.05, leadLen, lineContrast);
+    pushStripTop(b, apronF, standAlong, leadMidAcross, 0.145, 0.55, leadLen, apronYellow);
+    for (let sb = 0; sb < 3; sb++) {
+      const stopAcross = dockAcross - taxiSide * (6.5 + sb * 3.5);
+      pushStripTop(b, apronF, standAlong, stopAcross, 0.155, 4.0, 0.45, sb === 1 ? apronWhite : apronYellow);
+    }
+    // Red ERA safety box sits 13 mm below yellow centerline to eliminate any Z-fighting where they cross
+    pushStripTop(b, apronF, standAlong - eraHalfAlong, eraMidAcross, 0.132, 0.38, eraDepth, apronRed);
+    pushStripTop(b, apronF, standAlong + eraHalfAlong, eraMidAcross, 0.132, 0.38, eraDepth, apronRed);
+    pushStripTop(b, apronF, standAlong, eraMidAcross + eraHalfAcross, 0.132, eraHalfAlong * 2, 0.38, apronRed);
+    pushStripTop(b, apronF, standAlong, eraMidAcross - eraHalfAcross, 0.132, eraHalfAlong * 2, 0.38, apronRed);
+
+    pushGateSupportEquipment(b, apronF, standAlong, dockAcross, taxiSide, seedOffset + i);
+  }
+}
+
+/**
  * Merge sculpted low-draw-call airport terminal concourse, glazed jetbridge fingers,
  * and flanking corrugated steel maintenance hangars directly into the airport's single
  * batched MeshBuilder (0 extra draw calls!).
@@ -1827,24 +1947,25 @@ function pushProceduralTerminalComplex(
     const leadStartAcross = dockAcross - taxiSide * 4.5;
     const leadLen = Math.max(24, Math.abs(leadStartAcross - taxilaneAcross));
     const leadMidAcross = (leadStartAcross + taxilaneAcross) * 0.5;
-    pushStripTop(b, f, standAlong, leadMidAcross, 0.12, 1.05, leadLen, lineContrast);
-    pushStripTop(b, f, standAlong, leadMidAcross, 0.14, 0.55, leadLen, apronYellow);
+    pushStripTop(b, f, standAlong, leadMidAcross, 0.115, 1.05, leadLen, lineContrast);
+    pushStripTop(b, f, standAlong, leadMidAcross, 0.145, 0.55, leadLen, apronYellow);
     for (let sb = 0; sb < 3; sb++) {
       const stopAcross = dockAcross - taxiSide * (7.5 + sb * 3.5);
-      pushStripTop(b, f, standAlong, stopAcross, 0.15, 4.0, 0.45, sb === 1 ? apronWhite : apronYellow);
+      pushStripTop(b, f, standAlong, stopAcross, 0.155, 4.0, 0.45, sb === 1 ? apronWhite : apronYellow);
     }
     const eraDepth = Math.min(38, Math.max(24, leadLen - 4));
     const eraMidAcross = leadStartAcross - taxiSide * (eraDepth * 0.5);
     const eraHalfAlong = 18;
     const eraHalfAcross = eraDepth * 0.5;
-    pushStripTop(b, f, standAlong - eraHalfAlong, eraMidAcross, 0.14, 0.38, eraDepth, apronRed);
-    pushStripTop(b, f, standAlong + eraHalfAlong, eraMidAcross, 0.14, 0.38, eraDepth, apronRed);
-    pushStripTop(b, f, standAlong, eraMidAcross + eraHalfAcross, 0.14, eraHalfAlong * 2, 0.38, apronRed);
-    pushStripTop(b, f, standAlong, eraMidAcross - eraHalfAcross, 0.14, eraHalfAlong * 2, 0.38, apronRed);
+    pushStripTop(b, f, standAlong - eraHalfAlong, eraMidAcross, 0.132, 0.38, eraDepth, apronRed);
+    pushStripTop(b, f, standAlong + eraHalfAlong, eraMidAcross, 0.132, 0.38, eraDepth, apronRed);
+    pushStripTop(b, f, standAlong, eraMidAcross + eraHalfAcross, 0.132, eraHalfAlong * 2, 0.38, apronRed);
+    pushStripTop(b, f, standAlong, eraMidAcross - eraHalfAcross, 0.132, eraHalfAlong * 2, 0.38, apronRed);
 
-    // Warm stand guidance light right at the jetbridge nose
+    // Warm stand guidance light right at the jetbridge nose + ramp GSE support vehicles (0 extra draw calls!)
     const standAnchorY = baseYAt(f, along, dockAcross);
     addLight(b, toWorldFixedY(f, along, dockAcross - taxiSide * 2.5, standAnchorY + 8.6), [1.0, 0.88, 0.64], 4.2, 0);
+    pushGateSupportEquipment(b, f, standAlong, dockAcross, taxiSide, i + Math.round(alongOffset));
   }
 
   // 3. Flanking corrugated-steel maintenance hangars with structural truss ribs, recessed bay jambs & airline fascia stripe
