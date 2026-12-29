@@ -168,6 +168,8 @@ export interface AirlinerAudioInput {
   rolloutRumble?: number;
   /** Optional replay playback speed multiplier (0 = paused, 0.25..1 = slow-mo/normal; omit for live 1.0). */
   replaySpeed?: number;
+  /** Optional live atmospheric wind turbulence severity in [0, 1] modulating airframe wind shear. */
+  windTurbulence?: number;
 }
 
 export interface AirlinerAudioParams {
@@ -189,6 +191,8 @@ export interface AirlinerAudioParams {
   brakeGain: number;
   brakeFreq: number;
   brakeQ: number;
+  cabinPackGain: number;
+  cabinPackFreq: number;
   runwayJointGain: number;
   runwayJointIntervalSec: number;
   pan: number;
@@ -215,6 +219,8 @@ export function computeAirlinerAudioParams(input: AirlinerAudioInput, out?: Airl
       out.brakeGain = 0;
       out.brakeFreq = 360;
       out.brakeQ = 1.3;
+      out.cabinPackGain = 0;
+      out.cabinPackFreq = 680;
       out.runwayJointGain = 0;
       out.runwayJointIntervalSec = 0;
       out.pan = 0;
@@ -239,6 +245,8 @@ export function computeAirlinerAudioParams(input: AirlinerAudioInput, out?: Airl
       brakeGain: 0,
       brakeFreq: 360,
       brakeQ: 1.3,
+      cabinPackGain: 0,
+      cabinPackFreq: 680,
       runwayJointGain: 0,
       runwayJointIntervalSec: 0,
       pan: 0,
@@ -352,19 +360,22 @@ export function computeAirlinerAudioParams(input: AirlinerAudioInput, out?: Airl
     : clamp(crackleThrust * 0.068 * crackleViewScale * gainScale * airAbsorb, 0, 0.115);
   const crackleFreq = clamp((540 + n1 * 560 + reverser * 240) * pitchMult * airAbsorb, 320, 1650);
 
-  // 6. Fuselage boundary-layer slipstream + cloud immersion + high-G wing buffet
+  // 6. Fuselage boundary-layer slipstream + cloud immersion + high-G wing buffet + weather wind shear
+  const windTurb = input.windTurbulence !== undefined && Number.isFinite(input.windTurbulence)
+    ? clamp(input.windTurbulence, 0, 1)
+    : 0;
   const airViewScale = cockpit ? 0.56 : wing ? 0.68 : external ? 0.62 * airAbsorb : 1.0;
   const airGain = stopped
     ? 0
     : clamp(
-        (0.016 + Math.pow(speedNorm, 1.25) * 0.148 + cloud * 0.048 + gearCavity * 0.024 + gBuffet * 0.068) *
+        (0.016 + Math.pow(speedNorm, 1.25) * 0.148 + cloud * 0.048 + gearCavity * 0.024 + gBuffet * 0.068 + windTurb * 0.028 * speedNorm) *
           airViewScale *
           gainScale,
         0,
         0.25,
       );
   const airFreq = clamp(
-    (260 + speedNorm * 820 - gearCavity * 80 - gBuffet * 95) * (cockpit ? 0.74 : wing ? 0.80 : 1.0) * doppler * airAbsorb,
+    (260 + speedNorm * 820 - gearCavity * 80 - gBuffet * 95 + windTurb * 90) * (cockpit ? 0.74 : wing ? 0.80 : 1.0) * doppler * airAbsorb,
     160,
     1460,
   );
@@ -373,12 +384,21 @@ export function computeAirlinerAudioParams(input: AirlinerAudioInput, out?: Airl
   const hissGain = stopped
     ? 0
     : clamp(
-        (Math.pow(speedNorm, 1.75) * (cockpit ? 0.044 : wing ? 0.032 : external ? 0.020 * airAbsorb : 0.028) + cloud * 0.014) *
+        (Math.pow(speedNorm, 1.75) * (cockpit ? 0.044 : wing ? 0.032 : external ? 0.020 * airAbsorb : 0.028) + cloud * 0.014 + windTurb * 0.012 * speedNorm) *
           gainScale,
         0,
-        0.062,
+        0.066,
       );
   const hissFreq = clamp((1650 + speedNorm * 1650 * (cockpit ? 0.88 : 1.0)) * doppler * airAbsorb, 1100, 3800);
+
+  // 8b. Boeing 787 flight-deck avionics cooling & electric ECS air-conditioning pack hush (cockpit & wing cabin only, 0 oscillators)
+  const cabinPackGain =
+    cockpit
+      ? clamp(0.022 * replayGainScale, 0, 0.032)
+      : wing
+        ? clamp(0.017 * replayGainScale, 0, 0.026)
+        : 0;
+  const cabinPackFreq = cockpit ? 690 : 560;
 
   // 8. Turbulent reverse-thrust cascade roar + speedbrake buffet + gear cavity + high-G shudder
   const brakeSpeed = smooth01(input.speed, 10, 85);
@@ -426,6 +446,8 @@ export function computeAirlinerAudioParams(input: AirlinerAudioInput, out?: Airl
     out.brakeGain = brakeGain;
     out.brakeFreq = brakeFreq;
     out.brakeQ = brakeQ;
+    out.cabinPackGain = cabinPackGain;
+    out.cabinPackFreq = cabinPackFreq;
     out.runwayJointGain = runwayJointGain;
     out.runwayJointIntervalSec = runwayJointIntervalSec;
     out.pan = pan;
@@ -450,6 +472,8 @@ export function computeAirlinerAudioParams(input: AirlinerAudioInput, out?: Airl
     brakeGain,
     brakeFreq,
     brakeQ,
+    cabinPackGain,
+    cabinPackFreq,
     runwayJointGain,
     runwayJointIntervalSec,
     pan,
@@ -1436,6 +1460,7 @@ const _airlinerInputScratch: AirlinerAudioInput = {
   exhaustCone: undefined,
   rolloutRumble: undefined,
   replaySpeed: undefined,
+  windTurbulence: undefined,
 };
 const _airlinerParamsScratch: AirlinerAudioParams = {
   humFreq: 52,
@@ -1456,6 +1481,8 @@ const _airlinerParamsScratch: AirlinerAudioParams = {
   brakeGain: 0,
   brakeFreq: 360,
   brakeQ: 1.3,
+  cabinPackGain: 0,
+  cabinPackFreq: 680,
   runwayJointGain: 0,
   runwayJointIntervalSec: 0,
   pan: 0,
@@ -1520,6 +1547,7 @@ export interface HeroAudioFrame {
     exhaustCone?: number;
     rolloutRumble?: number;
     replaySpeed?: number;
+    windTurbulence?: number;
   };
 }
 
@@ -1750,6 +1778,8 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
   let planeHissGain: GainNode | null = null;
   let planeBrakeFilter: BiquadFilterNode | null = null;
   let planeBrakeGain: GainNode | null = null;
+  let planeCabinPackFilter: BiquadFilterNode | null = null;
+  let planeCabinPackGain: GainNode | null = null;
   let planePanner: StereoPannerNode | null = null;
 
   // Event & timer tracking
@@ -2028,6 +2058,18 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
     pbSrc.connect(planeBrakeFilter);
     planeBrakeFilter.connect(planeBrakeGain);
     planeBrakeGain.connect(planeOut);
+
+    // 8. Flight-deck avionics cooling & Boeing 787 electric ECS cabin air-conditioning packs (0 oscillators)
+    const packSrc = makeLoopedNoise(ac, pinkBuffer);
+    planeCabinPackFilter = ac.createBiquadFilter();
+    planeCabinPackFilter.type = 'bandpass';
+    planeCabinPackFilter.frequency.value = 690;
+    planeCabinPackFilter.Q.value = 1.45;
+    planeCabinPackGain = ac.createGain();
+    planeCabinPackGain.gain.value = 0;
+    packSrc.connect(planeCabinPackFilter);
+    planeCabinPackFilter.connect(planeCabinPackGain);
+    planeCabinPackGain.connect(planeOut);
   };
 
   /** Lazily construct the passing-traffic swoosh branch only when real vehicle pass-bys occur. */
@@ -3363,6 +3405,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
           _airlinerInputScratch.exhaustCone = frame.airliner.exhaustCone;
           _airlinerInputScratch.rolloutRumble = frame.airliner.rolloutRumble;
           _airlinerInputScratch.replaySpeed = frame.airliner.replaySpeed;
+          _airlinerInputScratch.windTurbulence = frame.airliner.windTurbulence;
         } else {
           _airlinerInputScratch.active = false;
           _airlinerInputScratch.phase = 'flying';
@@ -3380,6 +3423,7 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
           _airlinerInputScratch.exhaustCone = undefined;
           _airlinerInputScratch.rolloutRumble = undefined;
           _airlinerInputScratch.replaySpeed = undefined;
+          _airlinerInputScratch.windTurbulence = undefined;
         }
         const ap = computeAirlinerAudioParams(_airlinerInputScratch, _airlinerParamsScratch);
         // Subtle organic exhaust-plume & airflow turbulence modulation so continuous jet roar breathes naturally
@@ -3413,6 +3457,8 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
         planeBrakeFilter?.frequency.setTargetAtTime(ap.brakeFreq, now, tau);
         planeBrakeFilter?.Q.setTargetAtTime(ap.brakeQ, now, tau);
         planeBrakeGain?.gain.setTargetAtTime(clamp(ap.brakeGain * aeroTurb, 0, 0.28), now, tau);
+        planeCabinPackFilter?.frequency.setTargetAtTime(ap.cabinPackFreq, now, tau);
+        planeCabinPackGain?.gain.setTargetAtTime(ap.cabinPackGain, now, tau);
         planePanner?.pan.setTargetAtTime(ap.pan, now, 0.08);
 
         // Rhythmic concrete runway expansion-joint bogie thumps during takeoff roll & rollout
@@ -3570,20 +3616,33 @@ export function createHeroAudio(initialMode: SoundMode = 'on'): HeroAudioControl
       // 1. Sink-scaled main-bogie dual-wheel tire chirp + hydraulic oleo strut thump
       if (gearWasDown) {
         if (grade === 'butter') {
-          // Silky soft main-bogie tire whisper + gentle cushioned oleo thump
+          // Silky twin-bogie main-tire chirp (staggered 28 ms left/right kiss) + warm cushioned oleo thump
           playNoiseBurst({
             pink: false,
-            dur: 0.068 + sinkNorm * 0.025,
-            gain: 0.065 + sinkNorm * 0.035,
+            dur: 0.072 + sinkNorm * 0.025,
+            gain: 0.078 + sinkNorm * 0.038,
             filterType: 'bandpass',
-            startFreq: 1720 + sinkNorm * 160,
+            startFreq: 1840 + sinkNorm * 180,
             endFreq: 960,
-            q: 2.2,
-            attack: 0.012,
+            q: 2.8,
+            attack: 0.010,
             dest,
             priority: 'sfx',
           });
-          playTone(96 + sinkNorm * 10, 0, 0.13 + sinkNorm * 0.03, 0.06 + sinkNorm * 0.035, 'sine', 44, {
+          playNoiseBurst({
+            pink: false,
+            delay: 0.028,
+            dur: 0.058 + sinkNorm * 0.020,
+            gain: 0.052 + sinkNorm * 0.025,
+            filterType: 'bandpass',
+            startFreq: 1720 + sinkNorm * 150,
+            endFreq: 900,
+            q: 2.5,
+            attack: 0.010,
+            dest,
+            priority: 'sfx',
+          });
+          playTone(96 + sinkNorm * 10, 0, 0.145 + sinkNorm * 0.03, 0.072 + sinkNorm * 0.038, 'sine', 40, {
             dest,
             priority: 'sfx',
             attackSec: 0.008,
