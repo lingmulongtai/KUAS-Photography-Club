@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { ENV_GLSL } from './env.ts';
-import { CLOUD_DEPTH_GLSL, HIGH_CLOUD_GLSL } from './high-clouds.ts';
+import { CLOUD_DEPTH_GLSL, HIGH_CLOUD_GLSL, HIGH_CLOUD_V2_GLSL } from './high-clouds.ts';
 import { hasGuaranteedHalfFloatFbo, WEATHER_SCALE } from './cloud-columns.ts';
 import {
   applySubpixelProjectionOffset,
@@ -51,6 +51,7 @@ export function createCloudBlur(
   quality = 1,
 ) {
   const original = clouds.material as THREE.ShaderMaterial;
+  const isV2 = Boolean(original.defines?.CLOUDS_V2);
   let marchTarget: THREE.WebGLRenderTarget | null = null;
   const historyTargets: [THREE.WebGLRenderTarget | null, THREE.WebGLRenderTarget | null] = [null, null];
 
@@ -384,7 +385,7 @@ export function createCloudBlur(
       ${ENV_GLSL}
       ${CLOUD_DEPTH_GLSL}
       const float K = ${WEATHER_SCALE};
-      ${HIGH_CLOUD_GLSL}
+      ${isV2 ? HIGH_CLOUD_V2_GLSL : HIGH_CLOUD_GLSL}
       uniform bool uFullResHigh;
       varying vec3 vWorld;
 
@@ -466,16 +467,18 @@ export function createCloudBlur(
         float slabVis = uUseDepth ? smoothstep(t0, t0 + 40., sceneDist) : 1.;
         vec4 c;
         if (uFullResHigh || dot(uStep, uStep) < 1e-12) {
-          c = slabVis > 1e-4 ? bilateralCloudLookup(uv, sceneDist, rawDepth) * slabVis : vec4(0.);
+          float vis = uFullResHigh ? slabVis : (sceneDist >= 1e8 ? 1. : slabVis);
+          c = vis > 1e-4 ? bilateralCloudLookup(uv, sceneDist, rawDepth) * vis : vec4(0.);
           if (uFullResHigh) {
             vec4 high = highClouds(cameraPosition, rd, sceneDist);
-            c += (1.-c.a)*high;
+            ${isV2 ? 'c = compositeHighClouds(c, high, cameraPosition.y, rd.y);' : 'c += (1. - clamp(c.a, 0., 1.)) * high;'}
           }
         } else {
-          c = slabVis > 1e-4
+          float vis = sceneDist >= 1e8 ? 1. : slabVis;
+          c = vis > 1e-4
             ? (texture2D(uCloud, uv) * .375
               + (texture2D(uCloud, uv + uStep) + texture2D(uCloud, uv - uStep)) * .25
-              + (texture2D(uCloud, uv + 2. * uStep) + texture2D(uCloud, uv - 2. * uStep)) * .0625) * slabVis
+              + (texture2D(uCloud, uv + 2. * uStep) + texture2D(uCloud, uv - 2. * uStep)) * .0625) * vis
             : vec4(0.);
         }
         vec3 rgb = c.a > .0005 ? c.rgb / c.a : vec3(0.);

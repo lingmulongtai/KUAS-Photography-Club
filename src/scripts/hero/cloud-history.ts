@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { ENV_GLSL } from './env.ts';
-import { CLOUD_DEPTH_GLSL, HIGH_CLOUD_GLSL } from './high-clouds.ts';
+import { CLOUD_DEPTH_GLSL, HIGH_CLOUD_GLSL, HIGH_CLOUD_V2_GLSL } from './high-clouds.ts';
 import { hasGuaranteedHalfFloatFbo, WEATHER_SCALE } from './cloud-columns.ts';
 
 // Update vertical strips so every frame gets a similar share of the expensive sky rays.
@@ -22,6 +22,7 @@ type SkyImage = ReturnType<typeof skyImage>;
 /** Reproject two fully sampled cloud images about a fixed eye. Foreground depth and MSAA stay live. */
 export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera, mesh: THREE.Mesh) {
   const original = mesh.material as THREE.ShaderMaterial;
+  const isV2 = Boolean(original.defines?.CLOUDS_V2);
   const frozen = original.clone();
   const scene = new THREE.Scene();
   const proxy = new THREE.Mesh(mesh.geometry, frozen);
@@ -77,7 +78,7 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
         return length(vp.xyz) / max(abs(vp.w), 1e-6);
       }
       const float K = ${WEATHER_SCALE};
-      ${HIGH_CLOUD_GLSL}
+      ${isV2 ? HIGH_CLOUD_V2_GLSL : HIGH_CLOUD_GLSL}
       void main(){
         vec3 rd = normalize(vRay);
         float sceneDist = cloudSceneDistJittered();
@@ -91,7 +92,7 @@ export function createCloudHistory(renderer: THREE.WebGLRenderer, camera: THREE.
         vec4 b = presOk ? texture2D(uCloudPresent, .5 + .5 * pres) : vec4(0.);
         float edge = pastOk ? smoothstep(.96, .995, max(abs(past.x), abs(past.y))) : 1.;
         vec4 c = mix(a, b, max(uCloudMix, edge)) * slabVis;
-        c += (1. - clamp(c.a, 0., 1.)) * highClouds(cameraPosition, rd, sceneDist);
+        ${isV2 ? 'c = compositeHighClouds(c, highClouds(cameraPosition, rd, sceneDist), cameraPosition.y, rd.y);' : 'c += (1. - clamp(c.a, 0., 1.)) * highClouds(cameraPosition, rd, sceneDist);'}
         vec3 rgb = c.a > .00001 ? c.rgb / c.a : vec3(0.);
         bool ok = rgb.r < 1e20 && rgb.g < 1e20 && rgb.b < 1e20 && rgb.r > -1e20 && rgb.g > -1e20 && rgb.b > -1e20 && c.a >= 0. && c.a <= 1.001;
         gl_FragColor = ok && !any(isnan(rgb)) && !isnan(c.a) ? vec4(clamp(rgb, 0., 2000.), clamp(c.a, 0., 1.)) : vec4(0.);
