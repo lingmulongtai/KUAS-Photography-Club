@@ -407,7 +407,15 @@ export function createSlicedShaderWarmup(
           geo.setDrawRange(start, minimalDrawCount(entry));
         }
         if (instGeo) {
-          instGeo.instanceCount = Math.min(origInstances, 1);
+          let maxCap = origInstances;
+          if (maxCap <= 0) {
+            for (const attr of Object.values(instGeo.attributes)) {
+              if (attr instanceof THREE.InstancedBufferAttribute && attr.count > 0) {
+                maxCap = maxCap > 0 ? Math.min(maxCap, attr.count) : attr.count;
+              }
+            }
+          }
+          instGeo.instanceCount = maxCap > 0 ? 1 : 0;
         }
         renderer.autoClear = false;
         renderer.setRenderTarget(rt);
