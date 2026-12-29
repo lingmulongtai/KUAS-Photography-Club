@@ -28,7 +28,9 @@ export const STREET_LAMPS_GLSL = /* glsl */ `
 
   vec3 evalStreetLampsPeriodic(vec2 p, vec2 dpx, vec2 dpy, float period, float urbanMask, float roadBoost) {
     if (urbanMask <= 0.005) return vec3(0.0);
-    float fp = max(length(dpx), length(dpy));
+    float fpMin = min(length(dpx), length(dpy));
+    float fpMax = max(length(dpx), length(dpy));
+    float fp = mix(fpMin, fpMax, 0.28);
     float detailFade = 1.0 - smoothstep(14.0, 85.0, fp);
 
     // Smooth continuous domain-warped organic corridors & warm neighborhood pools (ZERO grid dots).

@@ -158,6 +158,13 @@ test('all streetlamps and regional/terrain night lights glow naturally from suns
   assert.doesNotMatch(voxelTerrainSrc, /p \/ 58\./);
   // Must NOT gate overview night lights on aerial orthophoto blue-cast (caused sharp sheet-edge seams)
   assert.doesNotMatch(voxelTerrainSrc, /float nonWater = 1\. - smoothstep\(\.014/);
+  // Anisotropic grazing-aware footprint + energy-conserving dual-scale night tapestry prevent dark mid-bands
+  assert.match(voxelTerrainSrc, /float fpAniso = mix\(min\(length\(dx\), length\(dy\)\), fwWorld, \.28\);/);
+  assert.match(voxelTerrainSrc, /float roadRetain = mix\(max\(resolved, \.62\), resolved, hasOverview\);/);
+  assert.match(voxelTerrainSrc, /float baseFill = mix\(\.15, \.055,/);
+  assert.match(terrainSrc, /float fpAniso = mix\(min\(length\(dx\), length\(dy\)\), fp, \.28\);/);
+  assert.match(terrainSrc, /float roadRetain = mix\(max\(resolved, \.62\), resolved, hasOverview\);/);
+  assert.match(terrainSrc, /float baseFill = mix\(\.15, \.055,/);
   const homeSrc = fs.readFileSync(path.resolve('src/scripts/hero/home.ts'), 'utf8');
   assert.match(homeSrc, /is-strat-travel/);
   assert.match(homeSrc, /!stratActive/);
