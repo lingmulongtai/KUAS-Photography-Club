@@ -6263,6 +6263,7 @@ export function createHero(
   };
   const currentBirdFov = () => {
     if (opts.reducedMotion) return 0;
+    if (activeStratArc) return stratFovBoostDeg;
     if (!birdFlying) return birdFovResidual;
     if (flightVehicle === 'airliner' && airlinerChase) return airlinerChase.fovOffset;
     if (flightVehicle === 'cat' && catChase) return catChase.fovOffset;
@@ -6281,7 +6282,7 @@ export function createHero(
   const desiredCameraFov = () =>
     cameraFocalMm !== null
       ? focalLengthToVerticalFovDeg(cameraFocalMm)
-      : THREE.MathUtils.clamp(zoom.fov(Math.max(15, baseFov + currentBirdFov() + stratFovBoostDeg)), 12, 105);
+      : THREE.MathUtils.clamp(zoom.fov(Math.max(15, baseFov + currentBirdFov())), 12, 105);
   const updateZoom = () => { camera.fov = desiredCameraFov(); camera.updateProjectionMatrix(); updatePointScale(); };
   const lookDrag = rotation.state;
   // Lift applied to an orbiting eye this frame, eased so terrain and tree crowns crossing the
@@ -11913,8 +11914,8 @@ export function createHero(
         worldJumpView = jumpView;
 
         if (!exploring) {
-          settledAtDest = true;
           settleWorldJumpView(jumpView);
+          settledAtDest = true;
           notifyDestinationVisible(pointOpts?.label ?? 'world-point');
           return true;
         }
