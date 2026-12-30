@@ -2210,10 +2210,12 @@ export async function buildJapaneseStreetKitAsync(
     }
   }
 
+  const bounds = options?.bounds;
+  const includePylons = options?.includeSkylinePylons ?? !bounds;
   let activeTier = initialTier;
   let highAltHidden = false;
   let outOfBasinStreetHidden = false;
-  let outOfBasinPylonHidden = false;
+  let outOfBasinPylonHidden = !includePylons;
   let lastCamX = NaN;
   let lastCamY = NaN;
   let lastCamZ = NaN;
@@ -2222,7 +2224,7 @@ export async function buildJapaneseStreetKitAsync(
   const syncChildVisibility = () => {
     const b = japaneseStreetBudgetForTier(activeTier);
     streetGroup.visible = !disposed && b.cullRadius > 0 && !highAltHidden && !outOfBasinStreetHidden;
-    pylonGroup.visible = !disposed && b.maxPylons > 0 && !outOfBasinPylonHidden;
+    pylonGroup.visible = !disposed && includePylons && b.maxPylons > 0 && !outOfBasinPylonHidden;
   };
 
   const applyTier = (tier: number) => {
@@ -2281,10 +2283,20 @@ export async function buildJapaneseStreetKitAsync(
       lastCamY = camPos.y;
       lastCamZ = camPos.z;
 
-      // Hide Kyoto street kit when camera flies far into Osaka/Kobe/Nara/Biwa while still inKansai
-      const basinR2 = camPos.x * camPos.x + camPos.z * camPos.z;
-      outOfBasinStreetHidden = basinR2 > 14_500 * 14_500;
-      outOfBasinPylonHidden = basinR2 > 22_000 * 22_000;
+      if (bounds) {
+        const pad = japaneseStreetBudgetForTier(activeTier).cullRadius + 200;
+        outOfBasinStreetHidden =
+          camPos.x < bounds[0] - pad ||
+          camPos.x > bounds[2] + pad ||
+          camPos.z < bounds[1] - pad ||
+          camPos.z > bounds[3] + pad;
+        outOfBasinPylonHidden = !includePylons || outOfBasinStreetHidden;
+      } else {
+        // Hide Kyoto street kit when camera flies far into Osaka/Kobe/Nara/Biwa while still inKansai
+        const basinR2 = camPos.x * camPos.x + camPos.z * camPos.z;
+        outOfBasinStreetHidden = basinR2 > 14_500 * 14_500;
+        outOfBasinPylonHidden = !includePylons || basinR2 > 22_000 * 22_000;
+      }
 
       if (!outOfBasinStreetHidden) {
         const gY = hf.height(camPos.x, camPos.z);
