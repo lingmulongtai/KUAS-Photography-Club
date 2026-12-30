@@ -19,6 +19,8 @@ const TIER_BUDGETS: readonly SeasonalIlluminationBudget[] = [
   { ledMaxDist: 920, ledFraction: 1.0, uplightBoxes: true, festoons: true },
 ];
 
+export const ILLUM_TIME_PERIOD = 10000;
+
 export function seasonalIlluminationBudgetForTier(tier: QualityTier | number): SeasonalIlluminationBudget {
   const idx = Math.max(0, Math.min(TIER_BUDGETS.length - 1, Math.round(Number.isFinite(tier) ? tier : 0)));
   return { ...TIER_BUDGETS[idx] };
@@ -30,45 +32,41 @@ export interface SeasonalIlluminationResult {
   uplightCount: number;
   festoonCount: number;
   update(camPos: THREE.Vector3, dt: number): void;
+  setPixelRatio(dpr: number): void;
   setQualityTier(tier: QualityTier | number): void;
   setUserVisible(visible: boolean): void;
   dispose(): void;
 }
 
 /**
- * Curated Kyoto tree-illumination avenues (local metres, Shijo-Karasuma origin):
- *   mode 0 = Downtown champagne-gold tree LEDs (Rohm Gojo-dori / Shijo-Kawaramachi / Kyoto Station)
- *   mode 1 = Seasonal sakura/momiji waterside promenade (Kamo River / Kiyamachi / Philosopher's Path / Maruyama)
+ * Curated Kyoto downtown tree-illumination avenues (local metres, Shijo-Karasuma origin):
+ *   mode 0 = Downtown champagne-gold tree LEDs (real Gojo-dori z=876 Rohm / Shijo / Kawaramachi / Kyoto Station)
+ *   mode 1 = Seasonal sakura/momiji waterside walks (Kiyamachi / Gion Shirakawa, plus real `cherryTrees` when supplied)
  */
 interface TreeAvenueSpec {
   pts: readonly [number, number][];
   spacing: number;
   sideOffset: number;
+  sides: 'both' | 'east' | 'west';
   mode: 0 | 1;
 }
 
 const TREE_AVENUES: readonly TreeAvenueSpec[] = [
-  // Gojo-dori Rohm Illumination avenue (right beside KUAS Uzumasa / Nishioji-Gojo)
-  { pts: [[-2760, 675], [-2150, 675]], spacing: 18, sideOffset: 8.5, mode: 0 },
-  // Shijo-dori downtown illumination (Karasuma -> Kawaramachi)
-  { pts: [[0, 0], [980, 0]], spacing: 22, sideOffset: 9.0, mode: 0 },
-  // Kawaramachi-dori (Shijo -> Sanjo)
-  { pts: [[870, 80], [870, -640]], spacing: 22, sideOffset: 8.5, mode: 0 },
+  // Gojo-dori Rohm Illumination avenue (real Gojo-dori z≈876, sideOffset 13.5 m outside 12 m road half-width)
+  { pts: [[-2760, 876], [-2150, 876]], spacing: 20, sideOffset: 13.5, sides: 'both', mode: 0 },
+  // Shijo-dori downtown illumination (Karasuma -> Kawaramachi, outside 8 m road half-width)
+  { pts: [[0, 0], [960, 0]], spacing: 24, sideOffset: 9.2, sides: 'both', mode: 0 },
+  // Kawaramachi-dori (Shijo -> Sanjo, outside 8 m road half-width)
+  { pts: [[870, 80], [870, -640]], spacing: 24, sideOffset: 9.2, sides: 'both', mode: 0 },
   // Kyoto Station Karasuma plaza trees
-  { pts: [[-110, 1890], [190, 1890]], spacing: 20, sideOffset: 6.5, mode: 0 },
-  // Kamo River west promenade cherry trees (Gojo -> Marutamachi)
-  { pts: [[1025, 620], [1030, 0], [1038, -680], [1048, -1480]], spacing: 16, sideOffset: 4.5, mode: 1 },
-  // Kamo River east promenade cherry trees (Shijo -> Sanjo -> Demachiyanagi approach)
-  { pts: [[1145, 420], [1148, -120], [1155, -820], [1162, -1480]], spacing: 18, sideOffset: 4.5, mode: 1 },
-  // Kiyamachi canal cherry & seasonal stroll
-  { pts: [[972, 220], [976, -560]], spacing: 16, sideOffset: 3.0, mode: 1 },
-  // Gion Shirakawa cherry waterside walk
-  { pts: [[1240, -145], [1470, -195]], spacing: 14, sideOffset: 3.2, mode: 1 },
-  // Philosopher's Path southern cherry canal
-  { pts: [[3201, -1689], [3288, -1567], [3339, -1527], [3308, -1315]], spacing: 17, sideOffset: 4.5, mode: 1 },
+  { pts: [[-110, 1890], [190, 1890]], spacing: 20, sideOffset: 7.5, sides: 'both', mode: 0 },
+  // Kiyamachi canal cherry & seasonal stroll (single-sided along canal edge)
+  { pts: [[972, 200], [976, -540]], spacing: 18, sideOffset: 3.0, sides: 'east', mode: 1 },
+  // Gion Shirakawa cherry waterside walk (single-sided along north stone embankment)
+  { pts: [[1240, -145], [1470, -195]], spacing: 16, sideOffset: 3.2, sides: 'west', mode: 1 },
 ];
 
-/** Overhead shopping-street festoon / lantern arches (Hanamikoji, Kiyamachi, Pontocho, Shinkyogoku). */
+/** Overhead shopping-street festoon / lantern arches (Hanamikoji, Pontocho, Teramachi). */
 interface FestoonCorridor {
   ax: number;
   az: number;
@@ -88,17 +86,17 @@ const FESTOON_CORRIDORS: readonly FestoonCorridor[] = [
   { ax: 695, az: -20, bx: 695, bz: -420, spanWidth: 7.4, interval: 24, height: 6.2 },
 ];
 
-const LED_POINTS_VS = /* glsl */ `
+export const LED_POINTS_VS = /* glsl */ `
   attribute float aMode;   // 0 = downtown LED, 1 = waterside seasonal LED, 2 = overhead festoon bulb
   attribute float aPhase;  // twinkle & subtle color variation seed
 
-  uniform float uIllumTime;
   uniform float uIllumMaxDist;
   uniform float uDpr;
 
   varying float vMode;
   varying float vPhase;
   varying float vFade;
+  varying float vDistAtten;
   varying vec3 vWorld;
 
   void main() {
@@ -111,20 +109,25 @@ const LED_POINTS_VS = /* glsl */ `
       vMode = aMode;
       vPhase = aPhase;
       vFade = 0.0;
+      vDistAtten = 0.0;
       return;
     }
     vMode = aMode;
     vPhase = aPhase;
     vFade = 1.0 - smoothstep(uIllumMaxDist * 0.55, uIllumMaxDist, d);
+    // Energy conservation for AdditiveBlending: overlapping trunk diodes attenuate smoothly with distance
+    // so distant tree rows stay crisp golden/sakura threads instead of stacking into HDR whiteout blobs.
+    vDistAtten = mix(1.0, 0.22, smoothstep(32.0, 220.0, d));
     vec4 mv = viewMatrix * wp;
     gl_Position = projectionMatrix * mv;
-    float basePx = aMode > 1.5 ? 210.0 : 125.0;
-    float sz = (basePx / max(-mv.z, 3.0)) * max(uDpr, 1.0);
-    gl_PointSize = clamp(sz, 1.6, aMode > 1.5 ? 11.0 : 7.5);
+    float dpr = max(uDpr, 1.0);
+    float basePx = aMode > 1.5 ? 190.0 : 110.0;
+    float sz = (basePx / max(-mv.z, 3.0)) * dpr;
+    gl_PointSize = clamp(sz, 1.25 * dpr, (aMode > 1.5 ? 10.0 : 6.5) * dpr);
   }
 `;
 
-const LED_POINTS_FS = /* glsl */ `
+export const LED_POINTS_FS = /* glsl */ `
   ${ENV_GLSL}
   ${VALLEY_MIST_GLSL}
 
@@ -133,6 +136,7 @@ const LED_POINTS_FS = /* glsl */ `
   varying float vMode;
   varying float vPhase;
   varying float vFade;
+  varying float vDistAtten;
   varying vec3 vWorld;
 
   void main() {
@@ -147,40 +151,44 @@ const LED_POINTS_FS = /* glsl */ `
     float autumnW = smoothstep(0.08, 0.72, uAutumn);
     float winterW = clamp(1.0 - max(springW, max(uSummer, autumnW)) + uSnow * 0.6, 0.0, 1.0);
 
-    // Subtle sparkle modulation (frozen cleanly when uIllumTime pauses under World Freeze)
-    float twinkle = 0.84 + 0.16 * sin(uIllumTime * (1.8 + fract(vPhase * 7.1) * 2.2) + vPhase * 6.28318);
+    // Quantized integer angular frequency over ILLUM_TIME_PERIOD = 10000 s (zero wrap discontinuity)
+    float freq = 6.2831853 * floor(2800.0 + fract(vPhase * 7.1) * 3200.0) / 10000.0;
+    float twinkle = 0.86 + 0.14 * sin(uIllumTime * freq + vPhase * 6.2831853);
 
     vec3 col;
     float modeVis = 1.0;
     if (vMode < 0.5) {
       // Downtown tree trunk/branch fairy LEDs (champagne gold year-round, brighter in winter illumination season)
-      vec3 champ = mix(vec3(1.00, 0.84, 0.52), vec3(1.00, 0.92, 0.76), fract(vPhase * 13.3));
-      col = champ;
+      col = mix(vec3(1.00, 0.82, 0.48), vec3(1.00, 0.90, 0.72), fract(vPhase * 13.3));
       modeVis = mix(0.68, 1.0, winterW);
     } else if (vMode < 1.5) {
       // Waterside seasonal tree LEDs: blush sakura-pink in spring, amber momiji in autumn, warm gold in winter/summer
-      vec3 baseWarm = vec3(0.98, 0.80, 0.50);
-      vec3 sakuraLed = mix(vec3(1.00, 0.62, 0.74), vec3(1.00, 0.86, 0.90), fract(vPhase * 9.7));
-      vec3 momijiLed = mix(vec3(1.00, 0.54, 0.22), vec3(1.00, 0.74, 0.34), fract(vPhase * 11.3));
+      vec3 baseWarm = vec3(0.96, 0.78, 0.48);
+      vec3 sakuraLed = mix(vec3(1.00, 0.58, 0.72), vec3(1.00, 0.84, 0.88), fract(vPhase * 9.7));
+      vec3 momijiLed = mix(vec3(1.00, 0.52, 0.20), vec3(1.00, 0.72, 0.32), fract(vPhase * 11.3));
       col = mix(baseWarm, sakuraLed, springW);
       col = mix(col, momijiLed, autumnW * (1.0 - springW));
       modeVis = mix(0.45, 1.0, max(springW, max(autumnW, winterW * 0.85)));
     } else {
       // Overhead Kyoto shopping-street festoons & Gion lanterns (warm incandescent lantern glow)
-      col = mix(vec3(1.00, 0.68, 0.34), vec3(1.00, 0.52, 0.24), fract(vPhase * 5.9));
+      col = mix(vec3(1.00, 0.66, 0.32), vec3(1.00, 0.50, 0.22), fract(vPhase * 5.9));
       modeVis = 0.95;
     }
 
-    // Crisp pearl core + soft warm halo, capped below harsh bloom blowout
-    float core = exp(-r2 * 26.0);
-    float halo = exp(-r2 * 8.5) * 0.35;
-    float alpha = clamp((core + halo) * nightVis * modeVis * twinkle, 0.0, 0.95);
-    vec3 outCol = col * (0.72 + 0.24 * core) * hazeTransmittance(vWorld) * valleyMistTransmittance(vWorld);
+    // Restrained single-diode additive radiance keeps night bloom crisp without whiteout blobs
+    float core = exp(-r2 * 28.0);
+    float halo = exp(-r2 * 9.0) * 0.28;
+    float gain = aModeGain(vMode);
+    float alpha = clamp((core + halo) * nightVis * modeVis * twinkle * vDistAtten * gain, 0.0, 0.55);
+    vec3 outCol = col * (0.48 + 0.16 * core) * hazeTransmittance(vWorld) * valleyMistTransmittance(vWorld);
     gl_FragColor = vec4(outCol, alpha);
   }
-`;
+`.replace(
+  'float gain = aModeGain(vMode);',
+  'float gain = vMode > 1.5 ? 0.56 : 0.36;',
+);
 
-const UPLIGHT_BOX_VS = /* glsl */ `
+export const UPLIGHT_BOX_VS = /* glsl */ `
   attribute vec3 aBoxPos;
   attribute float aBoxSeed;
 
@@ -192,25 +200,26 @@ const UPLIGHT_BOX_VS = /* glsl */ `
   varying vec3 vWorld;
 
   void main() {
-    float d = length(aBoxPos - cameraPosition);
+    vec3 boxWorld = (modelMatrix * vec4(aBoxPos, 1.0)).xyz;
+    float d = length(boxWorld - cameraPosition);
     if (d > uIllumMaxDist * 0.55) {
       gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
       vSeed = aBoxSeed;
       vTop = 0.0;
       vFade = 0.0;
-      vWorld = aBoxPos;
+      vWorld = boxWorld;
       return;
     }
-    vec3 wp = aBoxPos + position;
-    vWorld = wp;
+    vec4 wp = modelMatrix * vec4(aBoxPos + position, 1.0);
+    vWorld = wp.xyz;
     vSeed = aBoxSeed;
     vTop = smoothstep(0.10, 0.85, normal.y);
     vFade = 1.0 - smoothstep(uIllumMaxDist * 0.30, uIllumMaxDist * 0.55, d);
-    gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+    gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
 
-const UPLIGHT_BOX_FS = /* glsl */ `
+export const UPLIGHT_BOX_FS = /* glsl */ `
   ${ENV_GLSL}
   ${VALLEY_MIST_GLSL}
 
@@ -223,16 +232,18 @@ const UPLIGHT_BOX_FS = /* glsl */ `
     float nightVis = smoothstep(0.08, 0.45, uCity) * vFade;
     float springW = smoothstep(0.08, 0.72, uSpring);
     float autumnW = smoothstep(0.08, 0.72, uAutumn);
-    vec3 emitCol = mix(vec3(0.95, 0.76, 0.48), vec3(1.00, 0.48, 0.64), springW);
-    emitCol = mix(emitCol, vec3(1.00, 0.56, 0.24), autumnW * (1.0 - springW));
-    vec3 housing = vec3(0.09, 0.09, 0.10);
-    // Illuminated frosted top lens + soft warm side spill (restrained below bloom whiteout)
-    vec3 lit = mix(housing + emitCol * 0.18 * nightVis, emitCol * (0.68 + 0.20 * fract(vSeed * 11.7)) * nightVis, vTop);
-    lit = applyHaze(lit, vWorld);
-    lit = applyValleyMist(lit, vWorld);
-    gl_FragColor = vec4(lit, 1.0);
+    vec3 emitCol = mix(vec3(0.95, 0.74, 0.46), vec3(1.00, 0.46, 0.62), springW);
+    emitCol = mix(emitCol, vec3(1.00, 0.54, 0.22), autumnW * (1.0 - springW));
+    vec3 housingLit = vec3(0.08, 0.08, 0.09) * (0.4 + 0.6 * vTop);
+    // Frosted top lens emission kept well calibrated against night bloom threshold
+    vec3 emit = emitCol * mix(0.14, 0.58 + 0.16 * fract(vSeed * 11.7), vTop) * nightVis;
+    vec3 col = applyHaze(housingLit, emit, vWorld);
+    col = applyValleyMistEmit(col, emit, vWorld);
+    gl_FragColor = vec4(col, 1.0);
   }
 `;
+
+const LEDS_PER_TREE = 24;
 
 /**
  * Build Kyoto's seasonal night tree LED illuminations, sakura/momiji ground uplight boxes,
@@ -241,9 +252,15 @@ const UPLIGHT_BOX_FS = /* glsl */ `
 export function buildSeasonalIllumination(
   env: Env,
   hf: { height(x: number, z: number): number },
-  options?: { tier?: QualityTier | number },
+  options?: {
+    tier?: QualityTier | number;
+    cherryTrees?: readonly { x: number; y: number; z: number }[];
+    isBlocked?: (x: number, z: number) => boolean;
+  },
 ): SeasonalIlluminationResult {
   const initialTier = options?.tier ?? 2;
+  const cherryTrees = options?.cherryTrees;
+  const isBlocked = options?.isBlocked;
   const group = new THREE.Group();
   group.name = 'kyoto-seasonal-illumination';
 
@@ -253,9 +270,11 @@ export function buildSeasonalIllumination(
   const ledPhase: number[] = [];
   const boxPos: number[] = [];
   const boxSeed: number[] = [];
+  // Prefix count of how many uplight boxes belong to trees 0..k so Tier 1/2 match lit trees 1:1
+  const boxCountAtTree: number[] = [];
   let festoonCount = 0;
 
-  // 1. Overhead catenary festoon light arches FIRST so even Tier 1 draw-range budgets preserve Gion/Pontocho lanterns
+  // 1. Overhead catenary festoon light arches FIRST so drawRange start/count can toggle them cleanly
   for (const cor of FESTOON_CORRIDORS) {
     const dx = cor.bx - cor.ax;
     const dz = cor.bz - cor.az;
@@ -287,18 +306,18 @@ export function buildSeasonalIllumination(
     }
   }
 
-  // 2. Collect candidate trees across all avenues, then interleave them deterministically so Tier 1/2 keep balanced coverage
+  // 2. Collect candidate illuminated trees: downtown avenues + real Kamo/Philosopher cherry trees (never in water!)
   interface CandidateTree {
     tx: number;
     ty: number;
     tz: number;
-    nx: number;
-    nz: number;
-    side: number;
+    boxOffX: number;
+    boxOffZ: number;
     mode: 0 | 1;
     sortKey: number;
   }
   const treeCandidates: CandidateTree[] = [];
+
   for (const ave of TREE_AVENUES) {
     for (let i = 0; i + 1 < ave.pts.length; i++) {
       const [ax, az] = ave.pts[i];
@@ -310,26 +329,54 @@ export function buildSeasonalIllumination(
       const nx = -dz / len;
       const nz = dx / len;
       const trees = Math.max(1, Math.floor(len / ave.spacing));
+      const sideList = ave.sides === 'both' ? [-1, 1] : ave.sides === 'east' ? [1] : [-1];
 
       for (let t = 0; t < trees; t++) {
         const u = (t + 0.5) / trees;
-        for (const side of [-1, 1]) {
-          // Single-sided along narrow waterside walks (Kiyamachi / Gion Shirakawa)
-          if (ave.mode === 1 && side < 0 && ave.sideOffset < 4.0) continue;
-          const tx = ax + dx * u + nx * ave.sideOffset * side + (random() - 0.5) * 1.2;
-          const tz = az + dz * u + nz * ave.sideOffset * side + (random() - 0.5) * 1.2;
+        for (const side of sideList) {
+          const tx = ax + dx * u + nx * ave.sideOffset * side + (random() - 0.5) * 0.9;
+          const tz = az + dz * u + nz * ave.sideOffset * side + (random() - 0.5) * 0.9;
+          if (isBlocked?.(tx, tz)) continue;
           const ty = hf.height(tx, tz);
           if (!Number.isFinite(ty)) continue;
-          treeCandidates.push({ tx, ty, tz, nx, nz, side, mode: ave.mode, sortKey: random() });
+          treeCandidates.push({
+            tx,
+            ty,
+            tz,
+            boxOffX: -nx * side * 0.58,
+            boxOffZ: -nz * side * 0.58,
+            mode: ave.mode,
+            sortKey: random(),
+          });
         }
       }
     }
   }
+
+  // Real surveyed Kamo River & Philosopher's Path cherry trees (guaranteed dry promenade placements!)
+  if (cherryTrees && cherryTrees.length > 0) {
+    // Subsample gracefully (max ~140 illuminated riverbank cherries) so GPU stays razor-fast
+    const stride = Math.max(1, Math.ceil(cherryTrees.length / 140));
+    for (let i = 0; i < cherryTrees.length; i += stride) {
+      const ct = cherryTrees[i];
+      if (!Number.isFinite(ct.x) || !Number.isFinite(ct.y) || !Number.isFinite(ct.z)) continue;
+      treeCandidates.push({
+        tx: ct.x,
+        ty: ct.y,
+        tz: ct.z,
+        boxOffX: 0.55,
+        boxOffZ: 0.0,
+        mode: 1,
+        sortKey: random(),
+      });
+    }
+  }
+
   treeCandidates.sort((a, b) => a.sortKey - b.sortKey);
 
-  // 3. Spiralling trunk & branch fairy LEDs + ground uplight floodlight boxes
+  // 3. Spiralling trunk & branch fairy LEDs + 1:1 ground uplight floodlight boxes
   for (const tree of treeCandidates) {
-    const { tx, ty, tz, nx, nz, side, mode } = tree;
+    const { tx, ty, tz, boxOffX, boxOffZ, mode } = tree;
     // Trunk spiral LEDs (14 diodes climbing 0.65..3.4 m) + forked canopy twigs (10 diodes at 3.45..5.3 m)
     const trunkLights = 14;
     for (let k = 0; k < trunkLights; k++) {
@@ -350,18 +397,20 @@ export function buildSeasonalIllumination(
       ledPhase.push(random());
     }
 
-    // Ground uplight box at base of seasonal cherry/momiji trees (DayCity Walk 00:12)
     if (mode === 1) {
-      boxPos.push(tx - nx * side * 0.62, ty + 0.07, tz - nz * side * 0.62);
+      boxPos.push(tx + boxOffX, ty + 0.07, tz + boxOffZ);
       boxSeed.push(random());
     }
+    boxCountAtTree.push(boxSeed.length);
   }
 
+  const totalTreeCount = treeCandidates.length;
   const totalLedCount = ledMode.length;
   const uplightCount = boxSeed.length;
 
   const uIllumTime = { value: 0 };
   const uIllumMaxDist = { value: seasonalIlluminationBudgetForTier(initialTier).ledMaxDist };
+  const uDpr = { value: 1 };
 
   const ledGeo = new THREE.BufferGeometry();
   ledGeo.setAttribute('position', new THREE.Float32BufferAttribute(ledPos, 3));
@@ -373,6 +422,7 @@ export function buildSeasonalIllumination(
       ...env,
       uIllumTime,
       uIllumMaxDist,
+      uDpr,
     },
     vertexShader: LED_POINTS_VS,
     fragmentShader: LED_POINTS_FS,
@@ -380,7 +430,7 @@ export function buildSeasonalIllumination(
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
-  ledMat.customProgramCacheKey = () => 'kyoto-seasonal-illumination-leds-v1';
+  ledMat.customProgramCacheKey = () => 'kyoto-seasonal-illumination-leds-v2';
 
   const ledPoints = new THREE.Points(ledGeo, ledMat);
   ledPoints.name = 'kyoto-seasonal-illumination-leds';
@@ -405,7 +455,7 @@ export function buildSeasonalIllumination(
     vertexShader: UPLIGHT_BOX_VS,
     fragmentShader: UPLIGHT_BOX_FS,
   });
-  boxMat.customProgramCacheKey = () => 'kyoto-seasonal-illumination-boxes-v1';
+  boxMat.customProgramCacheKey = () => 'kyoto-seasonal-illumination-boxes-v2';
 
   const boxMesh = new THREE.Mesh(boxInstGeo, boxMat);
   boxMesh.name = 'kyoto-seasonal-illumination-uplights';
@@ -419,10 +469,17 @@ export function buildSeasonalIllumination(
     const budget = seasonalIlluminationBudgetForTier(activeTier);
     const isNight = env.uCity.value > 0.015;
     uIllumMaxDist.value = budget.ledMaxDist;
-    const drawLedCount = Math.floor(totalLedCount * budget.ledFraction);
-    ledGeo.setDrawRange(0, drawLedCount);
-    ledPoints.visible = userVisible && isNight && drawLedCount > 0;
-    boxMesh.visible = userVisible && isNight && budget.uplightBoxes && uplightCount > 0;
+
+    const activeTrees = Math.floor(totalTreeCount * budget.ledFraction);
+    const drawStart = budget.festoons ? 0 : festoonCount;
+    const drawEnd = festoonCount + activeTrees * LEDS_PER_TREE;
+    const drawCount = Math.max(0, drawEnd - drawStart);
+    ledGeo.setDrawRange(drawStart, drawCount);
+    ledPoints.visible = userVisible && isNight && drawCount > 0;
+
+    const activeBoxes = activeTrees > 0 ? boxCountAtTree[activeTrees - 1] : 0;
+    boxInstGeo.instanceCount = activeBoxes;
+    boxMesh.visible = userVisible && isNight && budget.uplightBoxes && activeBoxes > 0;
   };
   syncVisibility();
 
@@ -435,7 +492,10 @@ export function buildSeasonalIllumination(
       syncVisibility();
       if (!ledPoints.visible) return;
       const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(0.25, dt) : 0;
-      uIllumTime.value = (uIllumTime.value + safeDt) % 10000;
+      uIllumTime.value = (uIllumTime.value + safeDt) % ILLUM_TIME_PERIOD;
+    },
+    setPixelRatio(dpr: number) {
+      if (Number.isFinite(dpr) && dpr > 0) uDpr.value = dpr;
     },
     setQualityTier(tier: QualityTier | number) {
       activeTier = tier;

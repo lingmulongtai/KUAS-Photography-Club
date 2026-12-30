@@ -925,6 +925,8 @@ export async function startHome(driver?: SceneDriver) {
   let activeEvComp = 0;
   let exifFrameEnabled = false;
   let worldFrozen = false;
+  let frozenClockSnapshot: Date | null = null;
+  let timelapsePausedByFreeze = false;
   let cameraToastTimer: number | null = null;
   const smToggle = hero.querySelector<HTMLButtonElement>('[data-sm-toggle]');
   const smPanel = hero.querySelector<HTMLElement>('[data-sm-panel]');
@@ -3452,9 +3454,13 @@ export async function startHome(driver?: SceneDriver) {
     setSkyOpen(false);
     hero.classList.remove('is-exploring', 'is-flying', 'is-airliner', 'is-camera');
     cameraActive = false;
+    worldFrozen = false;
+    frozenClockSnapshot = null;
+    timelapsePausedByFreeze = false;
     if (cameraViewfinder) cameraViewfinder.hidden = true;
     cameraToggle?.setAttribute('aria-pressed', 'false');
     dockCameraBtn?.setAttribute('aria-pressed', 'false');
+    cameraFreezeBtn?.setAttribute('aria-pressed', 'false');
     birdActive = false;
     if (birdHud) birdHud.hidden = true;
     if (birdBoostBtn) birdBoostBtn.hidden = true;
@@ -3493,6 +3499,9 @@ export async function startHome(driver?: SceneDriver) {
         previousOpening, requestedOpening:new URLSearchParams(location.search).get('view'),
         initialShare,
         now: () => {
+          if (worldFrozen && frozenClockSnapshot && sky.live && !sky.transitioning && !sky.playing && !selectedYmd) {
+            return frozenClockSnapshot;
+          }
           if (sky.live && !sky.transitioning && !sky.playing && !selectedYmd) return new Date();
           const { year, month, day } = activeYmd();
           return jstDateFromYMD(year, month, day, wrapDay(shown()));
@@ -4635,6 +4644,7 @@ export async function startHome(driver?: SceneDriver) {
       return;
     }
     if (cameraActive && !e.shiftKey && e.code === 'KeyP') {
+      if (e.repeat) return;
       if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input, textarea, select'))) return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -5200,7 +5210,7 @@ export async function startHome(driver?: SceneDriver) {
     if (cameraEvUpBtn) cameraEvUpBtn.disabled = activeEvComp >= EV_COMP_MAX;
     cameraFrameBtn?.setAttribute('aria-pressed', String(exifFrameEnabled));
     cameraFreezeBtn?.setAttribute('aria-pressed', String(worldFrozen));
-    if (cameraFreezeBtn) cameraFreezeBtn.textContent = worldFrozen ? (en ? 'Resume' : '再開') : (en ? 'Freeze' : '停止');
+    if (cameraFreezeBtn) cameraFreezeBtn.textContent = en ? 'Freeze' : '停止';
   };
   const syncCameraUiLabels = () => {
     const filmLbl = hero.querySelector<HTMLElement>('.sky-film-label');
@@ -5271,6 +5281,18 @@ export async function startHome(driver?: SceneDriver) {
   const applyWorldFrozen = (frozen: boolean, toast = false) => {
     const next = Boolean(frozen);
     worldFrozen = next;
+    if (next) {
+      frozenClockSnapshot = currentCaptureDate();
+      if (sky.playing) {
+        timelapsePausedByFreeze = true;
+        stopTimelapse();
+      }
+    } else {
+      frozenClockSnapshot = null;
+      if (timelapsePausedByFreeze) {
+        timelapsePausedByFreeze = false;
+      }
+    }
     demo?.setWorldFrozen(next);
     syncCameraReadout();
     if (toast && cameraActive) {
