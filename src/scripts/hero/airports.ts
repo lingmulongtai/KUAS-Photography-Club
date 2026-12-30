@@ -843,7 +843,7 @@ function pushTaxiway(
     ribbonW: number,
     yOff: number,
     rgb: RGB,
-    surf = SURF.plain,
+    surf: number = SURF.solid,
   ) => {
     const da = a1 - a0;
     const dc = c1 - c0;
@@ -855,7 +855,7 @@ function pushTaxiway(
     const p1 = toWorld(f, a0 - na, c0 - nc, yOff);
     const p2 = toWorld(f, a1 - na, c1 - nc, yOff);
     const p3 = toWorld(f, a1 + na, c1 + nc, yOff);
-    pushQuad(b, p0, p1, p2, p3, rgb, 0, 0, surf);
+    pushTopQuad(b, p0, p1, p2, p3, rgb, 0, 0, surf);
   };
   const pushTaxiFilletCurves = (
     connAlong: number,
@@ -873,7 +873,7 @@ function pushTaxiway(
         const p1 = toWorld(f, connAlong + alongDir * (11.5 + r * 0.88), junctionAcross, y + 0.078);
         const p2 = toWorld(f, connAlong + alongDir * (11.5 + r * 0.38), junctionAcross + enterDirAcross * (r * 0.44), y + 0.078);
         const p3 = toWorld(f, connAlong + alongDir * 11.5, junctionAcross + enterDirAcross * (r * 0.92), y + 0.078);
-        pushQuad(b, p0, p1, p2, p3, taxiAsphalt, 0, 0, SURF.asphalt);
+        pushTopQuad(b, p0, p1, p2, p3, taxiAsphalt, 0, 0, SURF.asphalt);
       }
       // Smooth 4-segment quadratic Bezier yellow lead-in / lead-out taxiway arc
       const pStartA = connAlong;
