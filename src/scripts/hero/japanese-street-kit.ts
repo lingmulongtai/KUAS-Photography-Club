@@ -10,7 +10,7 @@ import { hash1 } from './util.ts';
 import { SURFACE_WEATHER_GLSL, VALLEY_MIST_GLSL } from './valley-mist-glsl.ts';
 import {
   VOXEL_ROAD_WIDTH,
-  detectRoadIntersections,
+  detectRoadIntersectionsAsync,
   isHistoricCobbleZone,
   type HeightfieldRoadLike,
   type RoadHeightFn,
@@ -76,6 +76,10 @@ export interface PowerWireSpan {
   readonly by: number;
   readonly bz: number;
   readonly sag: number;
+  /** Index of the second endpoint pole/pylon so lower quality tiers trim wires cleanly with zero floating spans. */
+  readonly endIndex: number;
+  /** Optional pylon height (m) for exact insulator-tip conductor offsets. */
+  readonly towerHeight?: number;
 }
 
 export interface MirrorPlacement {
@@ -321,6 +325,26 @@ function safeGroundY(
   return { y: base, elevated: false };
 }
 
+function maxStencilGroundY(
+  hf: HeightfieldRoadLike,
+  roadHeight: RoadHeightFn | undefined,
+  cx: number,
+  cz: number,
+  ux: number,
+  uz: number,
+  hw: number,
+  hl: number,
+): number {
+  const rx = uz;
+  const rz = -ux;
+  const s0 = safeGroundY(hf, roadHeight, cx, cz, ux, uz).y;
+  const s1 = safeGroundY(hf, roadHeight, cx - rx * hw - ux * hl, cz - rz * hw - uz * hl, ux, uz).y;
+  const s2 = safeGroundY(hf, roadHeight, cx - rx * hw + ux * hl, cz - rz * hw + uz * hl, ux, uz).y;
+  const s3 = safeGroundY(hf, roadHeight, cx + rx * hw + ux * hl, cz + rz * hw + uz * hl, ux, uz).y;
+  const s4 = safeGroundY(hf, roadHeight, cx + rx * hw - ux * hl, cz + rz * hw - uz * hl, ux, uz).y;
+  return Math.max(s0, s1, s2, s3, s4);
+}
+
 function pickBlueSignCell(x: number, z: number, approachUx: number, approachUz: number): number {
   // Region-aware destination board selection in Kyoto local coordinates (origin Shijo-Karasuma; +X East, +Z South)
   if (x < -2200) return 1; // Uzumasa / Arashiyama / Route 9
@@ -376,9 +400,9 @@ export async function planJapaneseStreetKitAsync(
     return Math.abs(x) <= BASIN_LIMIT_M && Math.abs(z) <= BASIN_LIMIT_M;
   };
 
-  // Reuse detected intersections when available, otherwise detect cleanly
+  // Reuse detected intersections when available, otherwise detect cooperatively (<= 3 ms slices)
   const intersections: readonly RoadIntersection[] =
-    options?.intersections ?? detectRoadIntersections(lines, hf, roadHeight);
+    options?.intersections ?? (await detectRoadIntersectionsAsync(lines, hf, roadHeight, yieldSlice)).intersections;
 
   // Spatial lookup grid for intersection clearance
   const jCell = 32;
@@ -517,14 +541,15 @@ export async function planJapaneseStreetKitAsync(
             const px = j.x + arm.ux * stopAhead + lx * latOff;
             const pz = j.z + arm.uz * stopAhead + lz * latOff;
             const stk = cellHashKey(Math.floor(px / 3), Math.floor(pz / 3));
-            if (stencilCells.has(stk) || nearIntersection(px, pz, -2.5)) continue;
+            if (stencilCells.has(stk) || nearIntersection(px, pz, -2.5) || isHistoricCobbleZone(px, pz)) continue;
             const surf = safeGroundY(hf, roadHeight, px, pz, arm.ux, arm.uz);
             if (surf.elevated) continue;
             stencilCells.add(stk);
+            const gMax = maxStencilGroundY(hf, roadHeight, px, pz, arm.ux, arm.uz, 0.85, 2.2);
             stencils.push({
               cellIndex: cellIdx,
               x: px,
-              y: surf.y + DECK_TOP_OFFSET + 0.018,
+              y: gMax + DECK_TOP_OFFSET + 0.06,
               z: pz,
               yaw: faceApproachYaw,
               width: 1.55,
@@ -537,14 +562,15 @@ export async function planJapaneseStreetKitAsync(
           const tomareX = j.x + arm.ux * (arm.setback + 5.2) + lx * latOff;
           const tomareZ = j.z + arm.uz * (arm.setback + 5.2) + lz * latOff;
           const tk = cellHashKey(Math.floor(tomareX / 4), Math.floor(tomareZ / 4));
-          if (!stencilCells.has(tk)) {
+          if (!stencilCells.has(tk) && !isHistoricCobbleZone(tomareX, tomareZ)) {
             const surf = safeGroundY(hf, roadHeight, tomareX, tomareZ, arm.ux, arm.uz);
             if (!surf.elevated) {
               stencilCells.add(tk);
+              const gMaxT = maxStencilGroundY(hf, roadHeight, tomareX, tomareZ, arm.ux, arm.uz, 0.95, 1.7);
               stencils.push({
                 cellIndex: 0, // `止まれ`
                 x: tomareX,
-                y: surf.y + DECK_TOP_OFFSET + 0.018,
+                y: gMaxT + DECK_TOP_OFFSET + 0.06,
                 z: tomareZ,
                 yaw: faceApproachYaw,
                 width: 1.75,
@@ -556,14 +582,15 @@ export async function planJapaneseStreetKitAsync(
             const s40X = j.x + arm.ux * (arm.setback + 12.2) + lx * latOff;
             const s40Z = j.z + arm.uz * (arm.setback + 12.2) + lz * latOff;
             const sk40 = cellHashKey(Math.floor(s40X / 5), Math.floor(s40Z / 5));
-            if (!stencilCells.has(sk40) && !nearIntersection(s40X, s40Z, 1.0)) {
+            if (!stencilCells.has(sk40) && !nearIntersection(s40X, s40Z, 1.0) && !isHistoricCobbleZone(s40X, s40Z)) {
               const surf40 = safeGroundY(hf, roadHeight, s40X, s40Z, arm.ux, arm.uz);
               if (!surf40.elevated) {
                 stencilCells.add(sk40);
+                const gMax40 = maxStencilGroundY(hf, roadHeight, s40X, s40Z, arm.ux, arm.uz, 0.9, 1.8);
                 stencils.push({
                   cellIndex: 1, // `40`
                   x: s40X,
-                  y: surf40.y + DECK_TOP_OFFSET + 0.018,
+                  y: gMax40 + DECK_TOP_OFFSET + 0.06,
                   z: s40Z,
                   yaw: faceApproachYaw,
                   width: 1.65,
@@ -711,6 +738,7 @@ export async function planJapaneseStreetKitAsync(
                       by: placed.y,
                       bz: placed.z,
                       sag,
+                      endIndex: poles.length - 1,
                     });
                   }
                 }
@@ -785,11 +813,24 @@ export async function planJapaneseStreetKitAsync(
           const t = k / steps;
           const px = a.x + dx * t;
           const pz = a.z + dz * t;
-          const gy = hf.height(px, pz);
-          if (!Number.isFinite(gy)) continue;
+          // Sample 4 base footprint corners (+/- 5.2 m) so downhill legs stay rooted on steep Nishiyama/Yamashina ridges
+          const g0 = hf.height(px, pz);
+          if (!Number.isFinite(g0)) continue;
+          const footR = corridor.heightM * 0.12;
+          const corners = [
+            hf.height(px - footR, pz - footR),
+            hf.height(px + footR, pz - footR),
+            hf.height(px + footR, pz + footR),
+            hf.height(px - footR, pz + footR),
+          ];
+          let minCornerY = g0;
+          for (let ci = 0; ci < 4; ci++) {
+            if (Number.isFinite(corners[ci]) && corners[ci] < minCornerY) minCornerY = corners[ci];
+          }
+          const baseY = Math.min(g0, minCornerY + 0.6);
           const placed: SkylinePylonPlacement = {
             x: px,
-            y: gy,
+            y: baseY,
             z: pz,
             yaw,
             height: corridor.heightM,
@@ -802,12 +843,14 @@ export async function planJapaneseStreetKitAsync(
             if (spanD >= 150 && spanD <= 900) {
               pylonWireSpans.push({
                 ax: prevPylon.x,
-                ay: prevPylon.y + prevPylon.height * 0.78,
+                ay: prevPylon.y,
                 az: prevPylon.z,
                 bx: placed.x,
-                by: placed.y + placed.height * 0.78,
+                by: placed.y,
                 bz: placed.z,
                 sag: Math.min(11, spanD * 0.017),
+                endIndex: pylons.length - 1,
+                towerHeight: corridor.heightM,
               });
             }
           }
@@ -867,26 +910,46 @@ function createUtilityPoleGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const concrete: [number, number, number] = [0.46, 0.47, 0.46];
   const darkWrap: [number, number, number] = [0.05, 0.055, 0.06];
-  const yellowReflect: [number, number, number] = [0.88, 0.72, 0.06];
+  const yellowReflect: [number, number, number] = [0.78, 0.62, 0.05];
   const steel: [number, number, number] = [0.34, 0.37, 0.40];
-  const ceramic: [number, number, number] = [0.82, 0.84, 0.86];
+  const ceramic: [number, number, number] = [0.76, 0.78, 0.80];
 
-  // Tapered concrete pole shaft (9.6 m tall, radius 0.16 m base -> 0.105 m top)
-  parts.push(paintGeo(new THREE.CylinderGeometry(0.105, 0.165, 9.6, 7, 1), concrete, 0, 4.8, 0));
-  // Iconic Japanese black-and-yellow reflector hazard wrap (`電柱注意帯`) at eye level 0.85..2.05 m
-  parts.push(paintGeo(new THREE.CylinderGeometry(0.156, 0.164, 0.24, 7, 1), yellowReflect, 0, 1.0, 0, 0, 0, 0, 0.35));
-  parts.push(paintGeo(new THREE.CylinderGeometry(0.154, 0.157, 0.24, 7, 1), darkWrap, 0, 1.24, 0));
-  parts.push(paintGeo(new THREE.CylinderGeometry(0.151, 0.154, 0.24, 7, 1), yellowReflect, 0, 1.48, 0, 0, 0, 0, 0.35));
-  parts.push(paintGeo(new THREE.CylinderGeometry(0.148, 0.151, 0.24, 7, 1), darkWrap, 0, 1.72, 0));
-  parts.push(paintGeo(new THREE.CylinderGeometry(0.145, 0.148, 0.22, 7, 1), yellowReflect, 0, 1.95, 0, 0, 0, 0, 0.35));
+  // Tapered concrete pole shaft (9.6 m tall, radius 0.165 m base -> 0.105 m top; r(y) = 0.165 - 0.00625 * y)
+  parts.push(paintGeo(new THREE.CylinderGeometry(0.105, 0.165, 9.6, 5, 1, false), concrete, 0, 4.8, 0));
+
+  // Iconic Japanese black-and-yellow reflector hazard wrap (`電柱注意帯`) strictly outside r(y) by +0.014 m (openEnded sleeves)
+  const poleR = (y: number) => 0.165 - 0.00625 * y + 0.014;
+  const wrapBands: readonly [number, number, boolean][] = [
+    [0.88, 1.12, true],
+    [1.12, 1.36, false],
+    [1.36, 1.60, true],
+    [1.60, 1.84, false],
+    [1.84, 2.06, true],
+  ];
+  for (let i = 0; i < wrapBands.length; i++) {
+    const [y0, y1, isYellow] = wrapBands[i];
+    parts.push(
+      paintGeo(
+        new THREE.CylinderGeometry(poleR(y1), poleR(y0), y1 - y0, 5, 1, true),
+        isYellow ? yellowReflect : darkWrap,
+        0,
+        (y0 + y1) * 0.5,
+        0,
+        0,
+        0,
+        0,
+        isYellow ? 0.35 : 0,
+      ),
+    );
+  }
 
   // Two galvanized steel horizontal cross-arms (`腕金`) + white ceramic insulators
   for (const armY of [8.25, 9.05]) {
     parts.push(paintGeo(new THREE.BoxGeometry(1.68, 0.085, 0.09), steel, 0, armY, 0));
-    parts.push(paintGeo(new THREE.BoxGeometry(0.055, 0.62, 0.055), steel, -0.42, armY - 0.26, 0, 0, 0, -0.78));
-    parts.push(paintGeo(new THREE.BoxGeometry(0.055, 0.62, 0.055), steel, 0.42, armY - 0.26, 0, 0, 0, 0.78));
-    for (const ix of [-0.72, 0.0, 0.72]) {
-      parts.push(paintGeo(new THREE.CylinderGeometry(0.045, 0.052, 0.15, 6, 1), ceramic, ix, armY + 0.11, 0));
+    parts.push(paintGeo(new THREE.BoxGeometry(0.055, 0.58, 0.055), steel, -0.40, armY - 0.25, 0, 0, 0, -0.78));
+    parts.push(paintGeo(new THREE.BoxGeometry(0.055, 0.58, 0.055), steel, 0.40, armY - 0.25, 0, 0, 0, 0.78));
+    for (const ix of [-0.72, 0.72]) {
+      parts.push(paintGeo(new THREE.BoxGeometry(0.09, 0.14, 0.09), ceramic, ix, armY + 0.10, 0));
     }
   }
   // Lower telecom bracket at 6.5 m
@@ -930,18 +993,16 @@ function createConvexMirrorGeometry(): THREE.BufferGeometry {
 
 function createGuardrailGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const beamWhite: [number, number, number] = [0.84, 0.85, 0.86];
-  const postGrey: [number, number, number] = [0.58, 0.60, 0.63];
-  const reflectorAmber: [number, number, number] = [0.92, 0.52, 0.05];
+  const beamWhite: [number, number, number] = [0.76, 0.77, 0.78];
+  const postGrey: [number, number, number] = [0.54, 0.56, 0.59];
+  const reflectorAmber: [number, number, number] = [0.84, 0.48, 0.05];
 
   // Unit 4.0 m guardrail segment centered at origin along +Z (-2..+2), height 0.78 m
-  // W-beam dual-rib profile (meta = 0.5 lets instance tint switch white <-> Kyoto bronze!)
+  // Posts extend -0.32 m below local y=0 so they always remain grounded on sloped road shoulders
   parts.push(paintGeo(new THREE.BoxGeometry(0.09, 0.15, 3.96), beamWhite, 0, 0.66, 0, 0, 0, 0, 0.5));
   parts.push(paintGeo(new THREE.BoxGeometry(0.07, 0.12, 3.96), beamWhite, 0, 0.48, 0, 0, 0, 0, 0.5));
-  // 2 vertical steel support posts
-  parts.push(paintGeo(new THREE.CylinderGeometry(0.048, 0.052, 0.78, 6, 1), postGrey, 0, 0.39, -1.35, 0, 0, 0, 0.5));
-  parts.push(paintGeo(new THREE.CylinderGeometry(0.048, 0.052, 0.78, 6, 1), postGrey, 0, 0.39, 1.35, 0, 0, 0, 0.5));
-  // Amber roadside delineator button on top of post
+  parts.push(paintGeo(new THREE.CylinderGeometry(0.048, 0.052, 1.10, 5, 1, true), postGrey, 0, 0.23, -1.35, 0, 0, 0, 0.5));
+  parts.push(paintGeo(new THREE.CylinderGeometry(0.048, 0.052, 1.10, 5, 1, true), postGrey, 0, 0.23, 1.35, 0, 0, 0, 0.5));
   parts.push(paintGeo(new THREE.BoxGeometry(0.07, 0.07, 0.07), reflectorAmber, 0, 0.81, 0, 0, 0, 0, 0.35));
 
   const merged = mergeGeometries(parts, false);
@@ -992,16 +1053,17 @@ function createSkylinePylonGeometry(): THREE.BufferGeometry {
   };
 
   // Normalized tower height = 1.0 (scaled by ~42 m -> base width ~10 m, top width ~1.8 m)
+  // Legs extend down to -0.10 (-4.2 m) so downhill corners stay rooted cleanly on steep ridge slopes
   const tiers: readonly [number, number][] = [
+    [-0.10, 0.135],
     [0.0, 0.12],
-    [0.24, 0.082],
-    [0.48, 0.056],
-    [0.70, 0.038],
-    [0.90, 0.025],
+    [0.28, 0.078],
+    [0.56, 0.048],
+    [0.82, 0.029],
     [1.0, 0.008],
   ];
 
-  // 4 corner legs + horizontal rings + X-bracing diagonals on all 4 faces
+  // 4 corner legs + horizontal rings + single alternating lattice diagonal per face (crisp & lean)
   for (let t = 0; t < tiers.length - 1; t++) {
     const [y0, r0] = tiers[t];
     const [y1, r1] = tiers[t + 1];
@@ -1010,11 +1072,15 @@ function createSkylinePylonGeometry(): THREE.BufferGeometry {
     const c1: readonly [number, number][] = [[-r1, -r1], [r1, -r1], [r1, r1], [-r1, r1]];
     for (let k = 0; k < 4; k++) {
       const kn = (k + 1) & 3;
-      addStrut(c0[k][0], y0, c0[k][1], c1[k][0], y1, c1[k][1], 0.012, galvSteel, bandMeta);
-      addStrut(c1[k][0], y1, c1[k][1], c1[kn][0], y1, c1[kn][1], 0.008, darkSteel, bandMeta);
-      // X-brace on face
-      addStrut(c0[k][0], y0, c0[k][1], c1[kn][0], y1, c1[kn][1], 0.007, darkSteel, bandMeta);
-      addStrut(c0[kn][0], y0, c0[kn][1], c1[k][0], y1, c1[k][1], 0.007, darkSteel, bandMeta);
+      addStrut(c0[k][0], y0, c0[k][1], c1[k][0], y1, c1[k][1], 0.013, galvSteel, bandMeta);
+      if (t >= 1) {
+        addStrut(c1[k][0], y1, c1[k][1], c1[kn][0], y1, c1[kn][1], 0.008, darkSteel, bandMeta);
+        if (((t + k) & 1) === 0) {
+          addStrut(c0[k][0], y0, c0[k][1], c1[kn][0], y1, c1[kn][1], 0.008, darkSteel, bandMeta);
+        } else {
+          addStrut(c0[kn][0], y0, c0[kn][1], c1[k][0], y1, c1[k][1], 0.008, darkSteel, bandMeta);
+        }
+      }
     }
   }
 
@@ -1042,30 +1108,45 @@ function createSkylinePylonGeometry(): THREE.BufferGeometry {
   return merged!;
 }
 
-/** Build thin double-sided ribbon catenary wire geometry for a list of wire spans (ANGLE D3D11 safe!). */
+/** Build thin double-sided ribbon catenary wire geometry + endpoint prefix index table for tier draw-range trimming. */
 function buildCatenaryWireGeometry(
   spans: readonly PowerWireSpan[],
-  strands: readonly { readonly dy: number; readonly lat: number; readonly halfWidth: number }[],
+  strands: readonly { readonly dy: number; readonly lat: number; readonly halfWidth: number; readonly scaleWithTower?: boolean }[],
+  endpointCount: number,
   segmentsPerSpan = 6,
-): THREE.BufferGeometry {
+): { geometry: THREE.BufferGeometry; indexPrefixByEndpoint: Uint32Array } {
   const quadCount = spans.length * strands.length * segmentsPerSpan;
   const positions = new Float32Array(quadCount * 4 * 3);
   const indices = new Uint32Array(quadCount * 6);
+  const indexPrefixByEndpoint = new Uint32Array(endpointCount + 1);
   let vOff = 0;
   let iOff = 0;
   let vBase = 0;
+  let lastEp = 0;
 
   for (let s = 0; s < spans.length; s++) {
     const sp = spans[s];
+    const ep = Math.max(lastEp, Math.min(endpointCount - 1, sp.endIndex));
+    while (lastEp <= ep) {
+      indexPrefixByEndpoint[lastEp] = iOff;
+      lastEp++;
+    }
     const dx = sp.bx - sp.ax;
     const dz = sp.bz - sp.az;
     const hLen = Math.hypot(dx, dz);
-    if (hLen < 1e-3) continue;
+    if (hLen < 1e-3) {
+      indexPrefixByEndpoint[ep + 1] = iOff;
+      continue;
+    }
     const rx = dz / hLen;
     const rz = -dx / hLen;
+    const hScale = sp.towerHeight ?? 1.0;
 
     for (let st = 0; st < strands.length; st++) {
-      const { dy, lat, halfWidth } = strands[st];
+      const strand = strands[st];
+      const dy = strand.scaleWithTower ? strand.dy * hScale : strand.dy;
+      const lat = strand.scaleWithTower ? strand.lat * hScale : strand.lat;
+      const halfWidth = strand.halfWidth;
       const ox = rx * lat;
       const oz = rz * lat;
       for (let k = 0; k < segmentsPerSpan; k++) {
@@ -1082,7 +1163,6 @@ function buildCatenaryWireGeometry(
         const p1y = sp.ay + (sp.by - sp.ay) * t1 + dy - sag1;
         const p1z = sp.az + dz * t1 + oz;
 
-        // Vertical ribbon quad (readable from street level AND elevated angles)
         positions[vOff++] = p0x; positions[vOff++] = p0y - halfWidth; positions[vOff++] = p0z;
         positions[vOff++] = p1x; positions[vOff++] = p1y - halfWidth; positions[vOff++] = p1z;
         positions[vOff++] = p1x; positions[vOff++] = p1y + halfWidth; positions[vOff++] = p1z;
@@ -1097,13 +1177,17 @@ function buildCatenaryWireGeometry(
         vBase += 4;
       }
     }
+    indexPrefixByEndpoint[ep + 1] = iOff;
+  }
+  while (lastEp <= endpointCount) {
+    indexPrefixByEndpoint[lastEp++] = iOff;
   }
 
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions.subarray(0, vOff), 3));
-  geo.setIndex(new THREE.BufferAttribute(indices.subarray(0, iOff), 1));
-  geo.computeBoundingSphere();
-  return geo;
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions.subarray(0, vOff), 3));
+  geometry.setIndex(new THREE.BufferAttribute(indices.subarray(0, iOff), 1));
+  geometry.computeBoundingSphere();
+  return { geometry, indexPrefixByEndpoint };
 }
 
 /* ---------- Procedural High-DPI Japanese Sign & Road Stencil Canvas Atlases ---------- */
@@ -1505,13 +1589,20 @@ function createInstancedPropMaterial(env: Env, cullUniform: { value: number }, m
         vec3 lit = shade(alb, n, vWorldPos, sh);
         lit = applySurfaceRainWeather(lit, alb, n, vWorldPos, sh, snowCov);
 
-        // Convex road mirror silver dish Fresnel sky reflection (vMeta > 0.9)
+        // Convex road mirror silver dish Fresnel sky reflection (vMeta > 0.9), capped below daytime bloom
         if (vMeta > 0.9) {
           vec3 toCam = cameraPosition - vWorldPos;
           vec3 vDir = toCam * inversesqrt(max(dot(toCam, toCam), 1e-6));
           vec3 reflDir = reflect(-vDir, n);
-          vec3 skyEnv = skyColor(vec3(reflDir.x, max(reflDir.y, 0.04), reflDir.z));
-          lit = mix(lit, skyEnv * 1.15, 0.68);
+          vec3 skyEnv = min(skyColor(vec3(reflDir.x, max(reflDir.y, 0.04), reflDir.z)), vec3(0.95));
+          lit = mix(lit, skyEnv, 0.65);
+        }
+
+        // AgX-safe diffuse highlight compression (knee 0.90 -> asymptote 1.02, strictly below 1.05 bloom threshold)
+        float litPeak = max(max(lit.r, lit.g), lit.b);
+        if (litPeak > 0.90) {
+          float compressed = 0.90 + 0.12 * (1.0 - exp(-(litPeak - 0.90) * 2.4));
+          lit *= compressed / litPeak;
         }
 
         // Subtle retro-reflective night sheen on hazard wraps & delineators (zero daytime bloom)
@@ -1539,7 +1630,6 @@ function createSignFaceMaterial(env: Env, atlas: THREE.Texture, cullUniform: { v
       varying vec3 vNormal;
       varying vec2 vUv;
       varying vec4 vAtlasRect;
-      varying float vFront;
       varying float vDist;
       void main() {
         vec3 instPos = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
@@ -1551,7 +1641,6 @@ function createSignFaceMaterial(env: Env, atlas: THREE.Texture, cullUniform: { v
           vNormal = vec3(0.0, 1.0, 0.0);
           vUv = uv;
           vAtlasRect = aAtlasRect;
-          vFront = 0.0;
           vDist = cullR;
           gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
           return;
@@ -1563,7 +1652,6 @@ function createSignFaceMaterial(env: Env, atlas: THREE.Texture, cullUniform: { v
         vNormal = normalize(mat3(modelMatrix) * (mat3(instanceMatrix) * normal));
         vUv = uv;
         vAtlasRect = aAtlasRect;
-        vFront = step(0.5, normal.z);
         vDist = dist;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
@@ -1577,21 +1665,26 @@ function createSignFaceMaterial(env: Env, atlas: THREE.Texture, cullUniform: { v
       varying vec3 vNormal;
       varying vec2 vUv;
       varying vec4 vAtlasRect;
-      varying float vFront;
       varying float vDist;
       void main() {
+        // Compute normal and sunShadow() in uniform control flow strictly BEFORE alpha cutout discard
+        vec3 n = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0);
+        float sh = sunShadow(vWorldPos, n);
         float inset = mix(0.015, 0.045, smoothstep(50.0, 260.0, vDist));
         vec2 uvIn = clamp(vUv, vec2(inset), vec2(1.0 - inset));
         vec2 atlasUv = vAtlasRect.xy + uvIn * vAtlasRect.zw;
         vec4 samp = texture2D(uAtlas, atlasUv);
-        if (vFront > 0.5 && samp.a < 0.35) discard;
-        vec3 n = normalize(vNormal);
-        // Back of Japanese road signs is brushed aluminum-grey
-        vec3 alb = vFront > 0.5 ? samp.rgb : vec3(0.50, 0.53, 0.56);
-        float sh = sunShadow(vWorldPos, n);
+        if (samp.a < 0.35) discard;
+        // Back of Japanese road signs is brushed aluminum-grey with identical cutout silhouette
+        vec3 alb = gl_FrontFacing ? samp.rgb * 0.86 : vec3(0.46, 0.49, 0.52);
         vec3 lit = shade(alb, n, vWorldPos, sh);
-        // Retro-reflective road sign legibility at night
-        vec3 emit = vFront > 0.5 ? alb * (0.42 * smoothstep(0.15, 0.68, uCity)) : vec3(0.0);
+        float litPeak = max(max(lit.r, lit.g), lit.b);
+        if (litPeak > 0.90) {
+          float compressed = 0.90 + 0.12 * (1.0 - exp(-(litPeak - 0.90) * 2.4));
+          lit *= compressed / litPeak;
+        }
+        // Retro-reflective road sign legibility at night (zero daytime bloom)
+        vec3 emit = gl_FrontFacing ? alb * (0.42 * smoothstep(0.15, 0.68, uCity)) : vec3(0.0);
         vec3 col = applyHaze(lit, emit, vWorldPos);
         col = applyValleyMistEmit(col, emit, vWorldPos);
         gl_FragColor = vec4(col, 1.0);
@@ -1615,6 +1708,7 @@ function createRoadStencilMaterial(env: Env, atlas: THREE.Texture, cullUniform: 
       varying vec2 vUv;
       varying vec4 vAtlasRect;
       varying float vFade;
+      varying float vDist;
       void main() {
         vec3 instPos = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
         vec2 dCamXZ = instPos.xz - cameraPosition.xz;
@@ -1625,11 +1719,13 @@ function createRoadStencilMaterial(env: Env, atlas: THREE.Texture, cullUniform: 
           vUv = uv;
           vAtlasRect = aAtlasRect;
           vFade = 0.0;
+          vDist = cullR;
           gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
           return;
         }
         float dist = sqrt(camDist2);
         vFade = 1.0 - smoothstep(cullR * 0.65, cullR, dist);
+        vDist = dist;
         vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
         vWorldPos = wp.xyz;
         vUv = uv;
@@ -1646,18 +1742,28 @@ function createRoadStencilMaterial(env: Env, atlas: THREE.Texture, cullUniform: 
       varying vec2 vUv;
       varying vec4 vAtlasRect;
       varying float vFade;
+      varying float vDist;
       void main() {
-        vec2 atlasUv = vAtlasRect.xy + vUv * vAtlasRect.zw;
-        vec4 samp = texture2D(uAtlas, atlasUv);
-        // Subtle weathered asphalt paint grain breakup
-        float wear = 0.80 + 0.20 * vnoise(vWorldPos.xz * 2.2);
-        float alpha = samp.a * vFade * wear * (1.0 - smoothstep(0.28, 0.68, uSnow * uSnowLatScale));
-        if (alpha < 0.04) discard;
+        // Compute sunShadow() in uniform control flow strictly BEFORE alpha discard
         vec3 n = vec3(0.0, 1.0, 0.0);
         float sh = sunShadow(vWorldPos, n);
-        vec3 lit = shade(samp.rgb * 0.82, n, vWorldPos, sh);
-        // Gentle streetlamp bounce on white road paint at night
-        vec3 emit = samp.rgb * (0.06 * smoothstep(0.2, 0.7, uCity));
+        float inset = mix(0.018, 0.055, smoothstep(40.0, 240.0, vDist));
+        vec2 uvIn = clamp(vUv, vec2(inset), vec2(1.0 - inset));
+        vec2 atlasUv = vAtlasRect.xy + uvIn * vAtlasRect.zw;
+        float maskA = texture2D(uAtlas, atlasUv).a;
+        // Subtle weathered asphalt paint grain breakup
+        float wear = 0.80 + 0.20 * vnoise(vWorldPos.xz * 2.2);
+        float alpha = maskA * vFade * wear * (1.0 - smoothstep(0.28, 0.68, uSnow * uSnowLatScale));
+        if (alpha < 0.04) discard;
+        // Constant weathered traffic-white RGB modulated by alpha avoids dark premultiplication fringes
+        vec3 paintRgb = vec3(0.64, 0.65, 0.62);
+        vec3 lit = shade(paintRgb, n, vWorldPos, sh);
+        float litPeak = max(max(lit.r, lit.g), lit.b);
+        if (litPeak > 0.90) {
+          float compressed = 0.90 + 0.12 * (1.0 - exp(-(litPeak - 0.90) * 2.4));
+          lit *= compressed / litPeak;
+        }
+        vec3 emit = paintRgb * (0.06 * smoothstep(0.2, 0.7, uCity));
         vec3 col = applyHaze(lit, emit, vWorldPos);
         col = applyValleyMistEmit(col, emit, vWorldPos);
         gl_FragColor = vec4(col, alpha);
@@ -1678,7 +1784,13 @@ function createWireMaterial(env: Env, cullUniform: { value: number }): THREE.Sha
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vWorldPos = wp.xyz;
         float dist = length(wp.xz - cameraPosition.xz);
-        vVis = 1.0 - smoothstep(uCullDist * 0.78, uCullDist, dist);
+        float cullR = max(uCullDist, 1.0);
+        if (dist > cullR * 1.08) {
+          vVis = 0.0;
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          return;
+        }
+        vVis = 1.0 - smoothstep(cullR * 0.78, cullR, dist);
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
@@ -1708,7 +1820,7 @@ export async function buildJapaneseStreetKitAsync(
   options?: JapaneseStreetKitOptions,
 ): Promise<JapaneseStreetKitResult> {
   const initialTier = options?.tier ?? 4;
-  const plan = await planJapaneseStreetKitAsync(hf, lines, roadHeight, { ...options, tier: Math.max(initialTier, 4) });
+  const yieldSlice = options?.yieldSlice ?? (() => yieldFrameWork(3));
 
   const group = new THREE.Group();
   group.name = 'japanese-street-kit';
@@ -1719,9 +1831,26 @@ export async function buildJapaneseStreetKitAsync(
   pylonGroup.name = 'japanese-street-kit-pylons';
   group.add(streetGroup, pylonGroup);
 
+  if (initialTier <= 0) {
+    streetGroup.visible = false;
+    pylonGroup.visible = false;
+    return {
+      group,
+      counts: { poles: 0, wireSpans: 0, mirrors: 0, guardrails: 0, signs: 0, stencils: 0, pylons: 0 },
+      update() {},
+      setQualityTier() {},
+      dispose() {
+        group.removeFromParent();
+      },
+    };
+  }
+
+  const plan = await planJapaneseStreetKitAsync(hf, lines, roadHeight, { ...options, tier: Math.max(initialTier, 4) });
+  await yieldSlice();
+
   const initialBudget = japaneseStreetBudgetForTier(initialTier);
   const streetCullU = { value: initialBudget.cullRadius };
-  const pylonCullU = { value: initialTier > 0 ? PYLON_CULL_DIST_M : 0 };
+  const pylonCullU = { value: PYLON_CULL_DIST_M };
 
   const disposables: { dispose(): void }[] = [];
   const dummy = new THREE.Object3D();
@@ -1737,10 +1866,13 @@ export async function buildJapaneseStreetKitAsync(
   const stencilAtlas = createRoadStencilAtlasTexture();
   const stencilMat = createRoadStencilMaterial(env, stencilAtlas, streetCullU);
   disposables.push(solidMat, guardrailMat, pylonMat, wireMat, pylonWireMat, signAtlas, signFaceMat, stencilAtlas, stencilMat);
+  await yieldSlice();
 
   let poleMesh: THREE.InstancedMesh | null = null;
   let transMesh: THREE.InstancedMesh | null = null;
   const transPrefix = new Int32Array(plan.poles.length + 1);
+  let streetWireGeo: THREE.BufferGeometry | null = null;
+  let streetWirePrefix: Uint32Array | null = null;
   let mirrorMesh: THREE.InstancedMesh | null = null;
   let guardrailMesh: THREE.InstancedMesh | null = null;
   let signPostMesh: THREE.InstancedMesh | null = null;
@@ -1748,6 +1880,8 @@ export async function buildJapaneseStreetKitAsync(
   let signFaceMesh: THREE.InstancedMesh | null = null;
   let stencilMesh: THREE.InstancedMesh | null = null;
   let pylonMesh: THREE.InstancedMesh | null = null;
+  let pylonWireGeo: THREE.BufferGeometry | null = null;
+  let pylonWirePrefix: Uint32Array | null = null;
 
   // 1. Concrete Utility Poles (`電柱`) + Pole Transformers
   if (plan.poles.length > 0) {
@@ -1757,6 +1891,7 @@ export async function buildJapaneseStreetKitAsync(
     poleMesh = new THREE.InstancedMesh(poleGeo, solidMat, plan.poles.length);
     poleMesh.name = 'jp-utility-poles';
     poleMesh.frustumCulled = false;
+    disposables.push(poleMesh);
     const transformers: UtilityPolePlacement[] = [];
     for (let i = 0; i < plan.poles.length; i++) {
       const p = plan.poles[i];
@@ -1779,6 +1914,7 @@ export async function buildJapaneseStreetKitAsync(
       transMesh = new THREE.InstancedMesh(transGeo, solidMat, transformers.length);
       transMesh.name = 'jp-pole-transformers';
       transMesh.frustumCulled = false;
+      disposables.push(transMesh);
       for (let i = 0; i < transformers.length; i++) {
         const p = transformers[i];
         dummy.position.set(p.x, p.y - 0.15, p.z);
@@ -1792,10 +1928,11 @@ export async function buildJapaneseStreetKitAsync(
       streetGroup.add(transMesh);
     }
   }
+  await yieldSlice();
 
-  // 2. Overhead Catenary Power Lines (`架空電線`)
+  // 2. Overhead Catenary Power Lines (`架空電線`) with per-pole draw-range trimming
   if (plan.wireSpans.length > 0) {
-    const wireGeo = buildCatenaryWireGeometry(
+    const builtWires = buildCatenaryWireGeometry(
       plan.wireSpans,
       [
         { dy: 9.0, lat: -0.70, halfWidth: 0.028 },
@@ -1803,15 +1940,19 @@ export async function buildJapaneseStreetKitAsync(
         { dy: 8.2, lat: 0.0, halfWidth: 0.026 },
         { dy: 6.4, lat: 0.0, halfWidth: 0.032 },
       ],
+      plan.poles.length,
       5,
     );
-    releaseGeometryOnUpload(wireGeo);
-    disposables.push(wireGeo);
-    const wireMesh = new THREE.Mesh(wireGeo, wireMat);
+    streetWireGeo = builtWires.geometry;
+    streetWirePrefix = builtWires.indexPrefixByEndpoint;
+    releaseGeometryOnUpload(streetWireGeo);
+    disposables.push(streetWireGeo);
+    const wireMesh = new THREE.Mesh(streetWireGeo, wireMat);
     wireMesh.name = 'jp-overhead-wires';
     wireMesh.frustumCulled = false;
     streetGroup.add(wireMesh);
   }
+  await yieldSlice();
 
   // 3. Orange Convex Mirrors (`カーブミラー`)
   if (plan.mirrors.length > 0) {
@@ -1821,6 +1962,7 @@ export async function buildJapaneseStreetKitAsync(
     mirrorMesh = new THREE.InstancedMesh(mirrorGeo, solidMat, plan.mirrors.length);
     mirrorMesh.name = 'jp-convex-mirrors';
     mirrorMesh.frustumCulled = false;
+    disposables.push(mirrorMesh);
     for (let i = 0; i < plan.mirrors.length; i++) {
       const m = plan.mirrors[i];
       dummy.position.set(m.x, m.y - 0.1, m.z);
@@ -1842,6 +1984,7 @@ export async function buildJapaneseStreetKitAsync(
     guardrailMesh = new THREE.InstancedMesh(railGeo, guardrailMat, plan.guardrails.length);
     guardrailMesh.name = 'jp-guardrails';
     guardrailMesh.frustumCulled = false;
+    disposables.push(guardrailMesh);
     for (let i = 0; i < plan.guardrails.length; i++) {
       const g = plan.guardrails[i];
       dummy.position.set(g.x, g.y - 0.04, g.z);
@@ -1849,7 +1992,6 @@ export async function buildJapaneseStreetKitAsync(
       dummy.scale.set(1, 1, g.length / 4.0);
       dummy.updateMatrix();
       guardrailMesh.setMatrixAt(i, dummy.matrix);
-      // 0 = crisp Japanese white W-beam, 1 = Kyoto heritage bronze/espresso guard-pipe
       if (g.style === 1) tint.setRGB(0.28, 0.22, 0.18);
       else tint.setRGB(1.0, 1.0, 1.0);
       guardrailMesh.setColorAt(i, tint);
@@ -1862,20 +2004,21 @@ export async function buildJapaneseStreetKitAsync(
     releaseAttributeOnUpload(guardrailMesh.instanceMatrix);
     streetGroup.add(guardrailMesh);
   }
+  await yieldSlice();
 
-  // 5. Blue Overhead Gantry Signs (`青看板`) & Regulatory `止まれ` / `40` Signs
+  // 5. Blue Overhead Gantry Signs (`青看板`) & Regulatory `止まれ` / `40` Signs (single PlaneGeometry with true alpha silhouette)
   if (plan.signs.length > 0) {
     const postGeo = createGantryPoleGeometry();
     releaseGeometryOnUpload(postGeo);
     disposables.push(postGeo);
-    // Each gantry uses 2 poles (vertical + horizontal arm); each regulatory sign uses 1 pole
     let postTotal = 0;
     for (let i = 0; i < plan.signs.length; i++) postTotal += plan.signs[i].kind === 'gantry' ? 2 : 1;
     signPostMesh = new THREE.InstancedMesh(postGeo, solidMat, postTotal);
     signPostMesh.name = 'jp-sign-posts';
     signPostMesh.frustumCulled = false;
+    disposables.push(signPostMesh);
 
-    const faceGeo = new THREE.BoxGeometry(1.0, 1.0, 0.06);
+    const faceGeo = new THREE.PlaneGeometry(1.0, 1.0);
     const rects = new Float32Array(plan.signs.length * 4);
     const cellU = 1 / STREET_SIGN_ATLAS_COLS;
     const cellV = 1 / STREET_SIGN_ATLAS_ROWS;
@@ -1887,6 +2030,7 @@ export async function buildJapaneseStreetKitAsync(
     signFaceMesh = new THREE.InstancedMesh(faceGeo, signFaceMat, plan.signs.length);
     signFaceMesh.name = 'jp-sign-faces';
     signFaceMesh.frustumCulled = false;
+    disposables.push(signFaceMesh);
 
     let pIdx = 0;
     for (let i = 0; i < plan.signs.length; i++) {
@@ -1905,18 +2049,17 @@ export async function buildJapaneseStreetKitAsync(
         dummy.updateMatrix();
         signPostMesh.setMatrixAt(pIdx++, dummy.matrix);
 
-        // Horizontal cantilever arm reaching over the approaching lane (+X in sign local space)
+        // Horizontal cantilever arm starting cleanly at vertical pole and reaching over approaching lane
         const rightX = Math.cos(s.yaw);
         const rightZ = -Math.sin(s.yaw);
-        const armMid = s.armLen * 0.5;
-        dummy.position.set(s.x + rightX * armMid, s.y + 5.75, s.z + rightZ * armMid);
+        dummy.position.set(s.x, s.y + 5.75, s.z);
         dummy.rotation.set(0, s.yaw, -Math.PI * 0.5);
         dummy.scale.set(0.75, s.armLen, 0.75);
         dummy.updateMatrix();
         signPostMesh.setMatrixAt(pIdx++, dummy.matrix);
 
         // Large blue directional board suspended on cantilever over lane
-        dummy.position.set(s.x + rightX * (s.armLen * 0.78), s.y + 5.72, s.z + rightZ * (s.armLen * 0.78));
+        dummy.position.set(s.x + rightX * (s.armLen * 0.76), s.y + 5.72, s.z + rightZ * (s.armLen * 0.76));
         dummy.rotation.set(0, s.yaw, 0);
         dummy.scale.set(2.35, 1.85, 1.0);
         dummy.updateMatrix();
@@ -1962,6 +2105,7 @@ export async function buildJapaneseStreetKitAsync(
     stencilMesh.name = 'jp-road-stencils';
     stencilMesh.frustumCulled = false;
     stencilMesh.renderOrder = 2;
+    disposables.push(stencilMesh);
 
     for (let i = 0; i < plan.stencils.length; i++) {
       const st = plan.stencils[i];
@@ -1983,8 +2127,9 @@ export async function buildJapaneseStreetKitAsync(
     releaseAttributeOnUpload(sRectAttr);
     streetGroup.add(stencilMesh);
   }
+  await yieldSlice();
 
-  // 7. Skyline Steel Lattice Transmission Towers (`送電鉄塔`) + Long-Span High-Voltage Conductors
+  // 7. Skyline Steel Lattice Transmission Towers (`送電鉄塔`) + Insulator-Tip Aligned Conductors
   if (plan.pylons.length > 0) {
     const pylonGeo = createSkylinePylonGeometry();
     releaseGeometryOnUpload(pylonGeo);
@@ -1992,9 +2137,10 @@ export async function buildJapaneseStreetKitAsync(
     pylonMesh = new THREE.InstancedMesh(pylonGeo, pylonMat, plan.pylons.length);
     pylonMesh.name = 'jp-skyline-pylons';
     pylonMesh.frustumCulled = false;
+    disposables.push(pylonMesh);
     for (let i = 0; i < plan.pylons.length; i++) {
       const py = plan.pylons[i];
-      dummy.position.set(py.x, py.y - 0.8, py.z);
+      dummy.position.set(py.x, py.y, py.z);
       dummy.rotation.set(0, py.yaw, 0);
       dummy.scale.set(py.height, py.height, py.height);
       dummy.updateMatrix();
@@ -2012,19 +2158,26 @@ export async function buildJapaneseStreetKitAsync(
     pylonGroup.add(pylonMesh);
 
     if (plan.pylonWireSpans.length > 0) {
-      const pWireGeo = buildCatenaryWireGeometry(
+      // Exact insulator-tip heights & lateral spans matching createSkylinePylonGeometry():
+      // lower arm 0.64 - 0.045 = 0.595 at +/-0.22; mid arm 0.77 - 0.045 = 0.725 at +/-0.25; top arm 0.89 - 0.045 = 0.845 at +/-0.19
+      const builtPylonWires = buildCatenaryWireGeometry(
         plan.pylonWireSpans,
         [
-          { dy: 4.2, lat: -8.5, halfWidth: 0.09 },
-          { dy: 4.2, lat: 8.5, halfWidth: 0.09 },
-          { dy: -1.5, lat: -10.0, halfWidth: 0.09 },
-          { dy: -1.5, lat: 10.0, halfWidth: 0.09 },
+          { dy: 0.845, lat: -0.19, halfWidth: 0.085, scaleWithTower: true },
+          { dy: 0.845, lat: 0.19, halfWidth: 0.085, scaleWithTower: true },
+          { dy: 0.725, lat: -0.25, halfWidth: 0.085, scaleWithTower: true },
+          { dy: 0.725, lat: 0.25, halfWidth: 0.085, scaleWithTower: true },
+          { dy: 0.595, lat: -0.22, halfWidth: 0.085, scaleWithTower: true },
+          { dy: 0.595, lat: 0.22, halfWidth: 0.085, scaleWithTower: true },
         ],
-        8,
+        plan.pylons.length,
+        7,
       );
-      releaseGeometryOnUpload(pWireGeo);
-      disposables.push(pWireGeo);
-      const pWireMesh = new THREE.Mesh(pWireGeo, pylonWireMat);
+      pylonWireGeo = builtPylonWires.geometry;
+      pylonWirePrefix = builtPylonWires.indexPrefixByEndpoint;
+      releaseGeometryOnUpload(pylonWireGeo);
+      disposables.push(pylonWireGeo);
+      const pWireMesh = new THREE.Mesh(pylonWireGeo, pylonWireMat);
       pWireMesh.name = 'jp-pylon-conductors';
       pWireMesh.frustumCulled = false;
       pylonGroup.add(pWireMesh);
@@ -2033,9 +2186,18 @@ export async function buildJapaneseStreetKitAsync(
 
   let activeTier = initialTier;
   let highAltHidden = false;
+  let outOfBasinStreetHidden = false;
+  let outOfBasinPylonHidden = false;
   let lastCamX = NaN;
+  let lastCamY = NaN;
   let lastCamZ = NaN;
   let disposed = false;
+
+  const syncChildVisibility = () => {
+    const b = japaneseStreetBudgetForTier(activeTier);
+    streetGroup.visible = !disposed && b.cullRadius > 0 && !highAltHidden && !outOfBasinStreetHidden;
+    pylonGroup.visible = !disposed && b.maxPylons > 0 && !outOfBasinPylonHidden;
+  };
 
   const applyTier = (tier: number) => {
     activeTier = tier;
@@ -2046,6 +2208,9 @@ export async function buildJapaneseStreetKitAsync(
       const poleCap = Math.min(plan.poles.length, b.maxPoles);
       poleMesh.count = poleCap;
       if (transMesh) transMesh.count = transPrefix[poleCap];
+      if (streetWireGeo && streetWirePrefix) {
+        streetWireGeo.setDrawRange(0, streetWirePrefix[poleCap]);
+      }
     }
     if (mirrorMesh) mirrorMesh.count = Math.min(plan.mirrors.length, b.maxMirrors);
     if (guardrailMesh) guardrailMesh.count = Math.min(plan.guardrails.length, b.maxGuardrails);
@@ -2055,10 +2220,15 @@ export async function buildJapaneseStreetKitAsync(
       if (signPostMesh) signPostMesh.count = signPostPrefix[signCap];
     }
     if (stencilMesh) stencilMesh.count = Math.min(plan.stencils.length, b.maxStencils);
-    if (pylonMesh) pylonMesh.count = Math.min(plan.pylons.length, b.maxPylons);
-    group.visible = b.cullRadius > 0;
-    streetGroup.visible = b.cullRadius > 0 && !highAltHidden;
-    pylonGroup.visible = b.maxPylons > 0;
+    if (pylonMesh) {
+      const pylonCap = Math.min(plan.pylons.length, b.maxPylons);
+      pylonMesh.count = pylonCap;
+      if (pylonWireGeo && pylonWirePrefix) {
+        pylonWireGeo.setDrawRange(0, pylonWirePrefix[pylonCap]);
+      }
+    }
+    // Never mutate `group.visible` here so `scene.ts` reflection pass hide/restore stays intact
+    syncChildVisibility();
   };
   applyTier(initialTier);
 
@@ -2076,30 +2246,27 @@ export async function buildJapaneseStreetKitAsync(
     update(camPos: THREE.Vector3) {
       if (disposed || activeTier <= 0) return;
       const dx = camPos.x - lastCamX;
+      const dy = camPos.y - lastCamY;
       const dz = camPos.z - lastCamZ;
-      if (Number.isFinite(lastCamX) && dx * dx + dz * dz < CAM_MOVE_THRESH_SQ) {
-        // Still check vertical hysteresis for instant climb/descent hiding
-        const gY = hf.height(camPos.x, camPos.z);
-        const agl = camPos.y - (Number.isFinite(gY) ? gY : 0);
-        if (!highAltHidden && agl > HIGH_ALT_HIDE_M) {
-          highAltHidden = true;
-          streetGroup.visible = false;
-        } else if (highAltHidden && agl < HIGH_ALT_SHOW_M) {
-          highAltHidden = false;
-          streetGroup.visible = true;
-        }
+      if (Number.isFinite(lastCamX) && dx * dx + dz * dz < CAM_MOVE_THRESH_SQ && Math.abs(dy) < 4) {
         return;
       }
       lastCamX = camPos.x;
+      lastCamY = camPos.y;
       lastCamZ = camPos.z;
-      const gY = hf.height(camPos.x, camPos.z);
-      const agl = camPos.y - (Number.isFinite(gY) ? gY : 0);
-      if (!highAltHidden && agl > HIGH_ALT_HIDE_M) {
-        highAltHidden = true;
-      } else if (highAltHidden && agl < HIGH_ALT_SHOW_M) {
-        highAltHidden = false;
+
+      // Hide Kyoto street kit when camera flies far into Osaka/Kobe/Nara/Biwa while still inKansai
+      const basinR2 = camPos.x * camPos.x + camPos.z * camPos.z;
+      outOfBasinStreetHidden = basinR2 > 14_500 * 14_500;
+      outOfBasinPylonHidden = basinR2 > 22_000 * 22_000;
+
+      if (!outOfBasinStreetHidden) {
+        const gY = hf.height(camPos.x, camPos.z);
+        const agl = camPos.y - (Number.isFinite(gY) ? gY : 0);
+        if (!highAltHidden && agl > HIGH_ALT_HIDE_M) highAltHidden = true;
+        else if (highAltHidden && agl < HIGH_ALT_SHOW_M) highAltHidden = false;
       }
-      streetGroup.visible = !highAltHidden;
+      syncChildVisibility();
     },
     setQualityTier(tier: number) {
       if (disposed) return;
@@ -2109,6 +2276,19 @@ export async function buildJapaneseStreetKitAsync(
       if (disposed) return;
       disposed = true;
       group.visible = false;
+      streetGroup.visible = false;
+      pylonGroup.visible = false;
+      group.removeFromParent();
+      const signImg = signAtlas.image as HTMLCanvasElement | undefined;
+      if (signImg && typeof signImg.width === 'number') {
+        signImg.width = 0;
+        signImg.height = 0;
+      }
+      const stencilImg = stencilAtlas.image as HTMLCanvasElement | undefined;
+      if (stencilImg && typeof stencilImg.width === 'number') {
+        stencilImg.width = 0;
+        stencilImg.height = 0;
+      }
       for (let i = 0; i < disposables.length; i++) {
         disposables[i].dispose();
       }

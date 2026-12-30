@@ -125,11 +125,22 @@ test('buildJapaneseStreetKitAsync builds headless meshes, scales counts by tier,
   kit.update(new THREE.Vector3(-3600, 120, -600));
   assert.equal(streetGroup.visible, true);
 
-  // Tier 0 hides entire kit cleanly
+  // Tier 0 hides child groups without clobbering root group.visible (owned by reflection pass)
   kit.setQualityTier(0);
-  assert.equal(kit.group.visible, false);
-  kit.setQualityTier(2);
+  assert.equal(streetGroup.visible, false);
+  assert.equal(pylonGroup.visible, false);
   assert.equal(kit.group.visible, true);
+  kit.setQualityTier(2);
+  assert.equal(streetGroup.visible, true);
+  assert.equal(pylonGroup.visible, true);
+
+  // Out-of-basin flight hides Kyoto street kit cleanly
+  kit.update(new THREE.Vector3(25000, 120, 25000));
+  assert.equal(streetGroup.visible, false);
+  assert.equal(pylonGroup.visible, false);
+  kit.update(new THREE.Vector3(-3600, 60, -600));
+  assert.equal(streetGroup.visible, true);
+  assert.equal(pylonGroup.visible, true);
 
   kit.dispose();
   assert.equal(kit.group.visible, false);

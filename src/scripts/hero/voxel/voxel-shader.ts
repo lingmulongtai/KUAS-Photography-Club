@@ -301,8 +301,8 @@ vec3 shadeVoxelSurfaceCore(
       float roadPatch = 1. - smoothstep(2.5, 10., worldFp);
       float patchN = vnoise(worldPos.xz * .075 + 2.3);
       float grainN = vnoise(worldPos.xz * 1.55 + 7.1);
-      float wearTrack = exp(-pow((abs(fract(voxelUv.x / 3.4) * 3.4 - 1.7) - .76) / .32, 2.));
-      albedo *= (.88 + .18 * mix(.5, patchN, roadPatch) + .12 * mix(.5, grainN, roadFine)) * (1. - .12 * wearTrack * roadFine);
+      float wearBand = vnoise(worldPos.xz * .26 + 4.8);
+      albedo *= (.88 + .18 * mix(.5, patchN, roadPatch) + .12 * mix(.5, grainN, roadFine) - .07 * smoothstep(.58, .88, wearBand) * roadFine);
     }
   }
 

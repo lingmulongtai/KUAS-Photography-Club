@@ -376,7 +376,7 @@ function finalizeClusterIntersection(
  * Cooperative async version of `detectRoadIntersections` that yields every `<= 3 ms`
  * and produces identical `RoadIntersection[]` output.
  */
-async function detectRoadIntersectionsAsync(
+export async function detectRoadIntersectionsAsync(
   lines: readonly LineFeature[],
   hf: HeightfieldRoadLike,
   roadHeight: RoadHeightFn | undefined,
@@ -1209,11 +1209,12 @@ function buildRoadTileGeometry(
         const p0z = j.z + armIn.uz * inStart + armIn.ux * inLaneLat;
         const p2x = j.x + armOut.ux * outEnd + armOut.uz * outLaneLat;
         const p2z = j.z + armOut.uz * outEnd - armOut.ux * outLaneLat;
-        // Control point pulled slightly past junction center for natural wide Japanese right-turn arc
-        const p1x = j.x + (armOut.ux - armIn.ux) * 1.1;
-        const p1z = j.z + (armOut.uz - armIn.uz) * 1.1;
+        // Control point anchored toward lane-ray intersection apex (-(armIn*outLat + armOut*inLat))
+        // so right-turn guide curves stay strictly in the turning quadrant without cutting oncoming lanes
+        const p1x = j.x - (armIn.ux * outLaneLat + armOut.ux * inLaneLat) * 0.55;
+        const p1z = j.z - (armIn.uz * outLaneLat + armOut.uz * inLaneLat) * 0.55;
 
-        const dashTs = [0.22, 0.50, 0.78];
+        const dashTs = [0.16, 0.33, 0.50, 0.67, 0.84];
         for (let di = 0; di < dashTs.length; di++) {
           const t = dashTs[di];
           const mt = 1 - t;
@@ -1225,7 +1226,7 @@ function buildRoadTileGeometry(
           if (tLen < 0.25) continue;
           const tux = txRaw / tLen;
           const tuz = tzRaw / tLen;
-          const gDash = maxFootprintGroundY(hf, roadHeight, qx, qz, tux, tuz, 0.09, 0.52);
+          const gDash = maxFootprintGroundY(hf, roadHeight, qx, qz, tux, tuz, 0.08, 0.42);
           const dashBaseY = Math.max(padDeckY, gDash + DECK_TOP_OFFSET);
           emitExtrudedBox(
             out,
@@ -1233,8 +1234,8 @@ function buildRoadTileGeometry(
             qz,
             tux,
             tuz,
-            0.09,
-            0.52,
+            0.08,
+            0.42,
             dashBaseY,
             dashBaseY + 0.052,
             VOXEL_PALETTE.laneMark,
@@ -1334,24 +1335,24 @@ function buildRoadTileGeometry(
       0.80,
     );
 
-    // Zebra hatched median island (`ゼブラゾーン / 導流帯`) behind crosswalk on wide avenues (rank >= 3)
+    // Zebra hatched median island (`ゼブラゾーン / 導流帯`) directly behind crosswalk on wide avenues (rank >= 3)
     if (arm.rank >= 3 && arm.width >= 15) {
-      const zebCenterAlong = barHalfL + 6.4;
+      const zebCenterAlong = barHalfL + 4.7;
       const zebX = arm.crosswalkX + arm.ux * zebCenterAlong;
       const zebZ = arm.crosswalkZ + arm.uz * zebCenterAlong;
-      if (!isInsideJunction(zebX, zebZ, 0.5)) {
-        const gZeb = maxFootprintGroundY(hf, roadHeight, zebX, zebZ, arm.ux, arm.uz, 0.92, 3.6);
-        const zebBaseY = Math.max(deckTopY, gZeb + DECK_TOP_OFFSET);
-        // Side border rails of zebra median
+      if (!isHistoricCobbleZone(zebX, zebZ)) {
+        const gZeb = maxFootprintGroundY(hf, roadHeight, zebX, zebZ, arm.ux, arm.uz, 0.88, 2.5);
+        const zebBaseY = gZeb + DECK_TOP_OFFSET;
+        // Side border rails of zebra median (inner edge at +/- 0.72 m)
         for (const side of [-1, 1] as const) {
           emitExtrudedBox(
             out,
-            zebX + rx * (side * 0.78),
-            zebZ + rz * (side * 0.78),
+            zebX + rx * (side * 0.80),
+            zebZ + rz * (side * 0.80),
             arm.ux,
             arm.uz,
             0.08,
-            3.4,
+            2.35,
             zebBaseY,
             zebBaseY + 0.052,
             VOXEL_PALETTE.laneMark,
@@ -1360,22 +1361,22 @@ function buildRoadTileGeometry(
             0.84,
           );
         }
-        // 4 diagonal 45-deg hatched zebra bars across the median island
+        // 3 diagonal 45-deg hatched zebra bars strictly inside +/- 0.72 m border rails (zero coplanar overlap)
         const dUx = (arm.ux + rx) * Math.SQRT1_2;
         const dUz = (arm.uz + rz) * Math.SQRT1_2;
-        for (let hi = -1.5; hi <= 1.5; hi += 1.0) {
-          const hx = zebX + arm.ux * (hi * 1.65);
-          const hz = zebZ + arm.uz * (hi * 1.65);
+        for (let hi = -1; hi <= 1; hi++) {
+          const hx = zebX + arm.ux * (hi * 1.35);
+          const hz = zebZ + arm.uz * (hi * 1.35);
           emitExtrudedBox(
             out,
             hx,
             hz,
             dUx,
             dUz,
-            0.16,
-            0.96,
+            0.14,
+            0.74,
             zebBaseY,
-            zebBaseY + 0.052,
+            zebBaseY + 0.054,
             VOXEL_PALETTE.crosswalk,
             VOXEL_PALETTE.laneMark,
             0.45,
@@ -1385,11 +1386,11 @@ function buildRoadTileGeometry(
       }
     }
 
-    // Iconic Japanese pedestrian crossing warning diamonds (`◇ 横断歩道あり`) on the approaching left lane
+    // Iconic Japanese pedestrian crossing warning diamonds (`◇ 横断歩道あり`) centered inside true travel lanes
     if (arm.rank >= 2) {
-      const diamondLaneOff = arm.rank >= 3 ? arm.width * 0.24 : arm.width * 0.24;
+      const diamondLaneOff = arm.rank >= 4 ? 5.4 : arm.rank === 3 ? 1.85 : arm.width * 0.24;
       const diamondDists = [barHalfL + 15.5, barHalfL + 22.5];
-      // Elongated diamond legs angled ~22 deg from road axis (standard 1.3 m x 3.6 m Japanese road diamond)
+      // Elongated diamond legs angled ~22 deg from road axis; non-overlapping tip-to-tip lengths
       const cosA = 0.927;
       const sinA = 0.375;
       const leg1Ux = arm.ux * cosA + rx * sinA;
@@ -1400,18 +1401,18 @@ function buildRoadTileGeometry(
         const dAlong = diamondDists[di];
         const cx = arm.crosswalkX + arm.ux * dAlong + lx * diamondLaneOff;
         const cz = arm.crosswalkZ + arm.uz * dAlong + lz * diamondLaneOff;
-        if (isInsideJunction(cx, cz, 1.5)) continue;
+        if (isInsideJunction(cx, cz, 1.5) || isHistoricCobbleZone(cx, cz)) continue;
         const surfD = evalRoadSurfaceY(hf, roadHeight, cx, cz, arm.ux, arm.uz);
         if (surfD.elevated) continue;
         const gDia = maxFootprintGroundY(hf, roadHeight, cx, cz, arm.ux, arm.uz, 0.72, 1.75);
         const diaBaseY = gDia + DECK_TOP_OFFSET;
-        const offU = 0.78;
-        const offR = 0.31;
-        // 4 diamond edges forming a sharp hollow ◇
-        emitExtrudedBox(out, cx + arm.ux * offU + rx * offR, cz + arm.uz * offU + rz * offR, leg2Ux, leg2Uz, 0.09, 0.86, diaBaseY, diaBaseY + 0.052, VOXEL_PALETTE.crosswalk, VOXEL_PALETTE.laneMark, 0.45, 0.82);
-        emitExtrudedBox(out, cx + arm.ux * offU - rx * offR, cz + arm.uz * offU - rz * offR, leg1Ux, leg1Uz, 0.09, 0.86, diaBaseY, diaBaseY + 0.052, VOXEL_PALETTE.crosswalk, VOXEL_PALETTE.laneMark, 0.45, 0.82);
-        emitExtrudedBox(out, cx - arm.ux * offU + rx * offR, cz - arm.uz * offU + rz * offR, leg1Ux, leg1Uz, 0.09, 0.86, diaBaseY, diaBaseY + 0.052, VOXEL_PALETTE.crosswalk, VOXEL_PALETTE.laneMark, 0.45, 0.82);
-        emitExtrudedBox(out, cx - arm.ux * offU - rx * offR, cz - arm.uz * offU - rz * offR, leg2Ux, leg2Uz, 0.09, 0.86, diaBaseY, diaBaseY + 0.052, VOXEL_PALETTE.crosswalk, VOXEL_PALETTE.laneMark, 0.45, 0.82);
+        const offU = 0.74;
+        const offR = 0.30;
+        // 4 non-overlapping diamond edges (leg2 raised +0.002 m over leg1 to eliminate corner coplanar z-fighting)
+        emitExtrudedBox(out, cx + arm.ux * offU + rx * offR, cz + arm.uz * offU + rz * offR, leg2Ux, leg2Uz, 0.085, 0.70, diaBaseY, diaBaseY + 0.054, VOXEL_PALETTE.crosswalk, VOXEL_PALETTE.laneMark, 0.45, 0.82);
+        emitExtrudedBox(out, cx + arm.ux * offU - rx * offR, cz + arm.uz * offU - rz * offR, leg1Ux, leg1Uz, 0.085, 0.70, diaBaseY, diaBaseY + 0.052, VOXEL_PALETTE.crosswalk, VOXEL_PALETTE.laneMark, 0.45, 0.82);
+        emitExtrudedBox(out, cx - arm.ux * offU + rx * offR, cz - arm.uz * offU + rz * offR, leg1Ux, leg1Uz, 0.085, 0.70, diaBaseY, diaBaseY + 0.052, VOXEL_PALETTE.crosswalk, VOXEL_PALETTE.laneMark, 0.45, 0.82);
+        emitExtrudedBox(out, cx - arm.ux * offU - rx * offR, cz - arm.uz * offU - rz * offR, leg2Ux, leg2Uz, 0.085, 0.70, diaBaseY, diaBaseY + 0.054, VOXEL_PALETTE.crosswalk, VOXEL_PALETTE.laneMark, 0.45, 0.82);
       }
     }
   }
@@ -1512,22 +1513,24 @@ function buildRoadTileGeometry(
       const firstDash = Math.ceil((alongStart + 1.5) / dashPeriod) * dashPeriod;
 
       if (sp.rank >= 3) {
-        // Continuous raised amber center median bar on wide 4-6 lane avenues (Shijo, Karasuma, Oike, Horikawa, Gojo)
-        emitExtrudedBox(
-          out,
-          sp.mx,
-          sp.mz,
-          sp.ux,
-          sp.uz,
-          0.11,
-          halfL * 0.96,
-          deckY,
-          deckY + 0.05,
-          LANE_AMBER_RGB,
-          LANE_AMBER_RGB,
-          0.45,
-          0.82,
-        );
+        // Continuous raised amber center median bar on wide 4-6 lane avenues (skip zebra median clearance zone!)
+        if (!isInsideJunction(sp.mx, sp.mz, 7.6)) {
+          emitExtrudedBox(
+            out,
+            sp.mx,
+            sp.mz,
+            sp.ux,
+            sp.uz,
+            0.11,
+            halfL * 0.96,
+            deckY,
+            deckY + 0.05,
+            LANE_AMBER_RGB,
+            LANE_AMBER_RGB,
+            0.45,
+            0.82,
+          );
+        }
         // Exact 8.0 m world-spaced dashed white lane dividers on both carriageways
         const laneOff = sp.rank >= 4 ? [3.6, 7.2] : [3.5];
         for (let d = firstDash; d <= alongEnd - 1.5; d += dashPeriod) {

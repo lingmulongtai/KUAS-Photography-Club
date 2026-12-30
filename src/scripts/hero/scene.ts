@@ -4517,6 +4517,7 @@ export function createHero(
     };
     let vRoadsLoaded = false;
     let vRoadsLoading = false;
+    let vRoadsPromise: Promise<void> | null = null;
     let vPropsDone = false;
     let streetlifeLoaded = false;
     let streetlifeLoading = false;
@@ -4540,7 +4541,7 @@ export function createHero(
     const ensureVoxelRoads = () => {
       if (vRoadsLoaded || vRoadsLoading || adaptiveQuality.tier === 0 || (coarse && adaptiveQuality.preset !== 'ultra') || pageHidden) return;
       vRoadsLoading = true;
-      void (async () => {
+      vRoadsPromise = (async () => {
         try {
           const roadLines = lines.length > 0 ? lines.slice() : await withoutTunnels(loadLines(waterFiles));
           await nextAnimationFrame();
@@ -4568,6 +4569,7 @@ export function createHero(
           maybeReleaseCoreLines();
         }
       })();
+      void vRoadsPromise;
     };
     let extrasDisposed = false;
     const ensureStreetlife = () => {
@@ -4660,6 +4662,9 @@ export function createHero(
       void (async () => {
         try {
           const { buildJapaneseStreetKitAsync } = await import('./japanese-street-kit');
+          if (vRoadsPromise && !vRoadsHandle) {
+            await vRoadsPromise.catch(() => undefined);
+          }
           await nextAnimationFrame();
           const buildTier = adaptiveQuality.tier;
           if (buildTier === 0 || pageHidden || extrasDisposed) return;
@@ -4685,6 +4690,8 @@ export function createHero(
             kit.dispose();
             return;
           }
+          kit.setQualityTier(adaptiveQuality.tier);
+          kit.update(camera.position);
           if (extrasInReflection) {
             jpStreetKitSavedVis = kit.group.visible;
             kit.group.visible = false;
@@ -4693,8 +4700,6 @@ export function createHero(
           jpStreetKitLoaded = true;
           addFrozen(kansaiRoot, kit.group);
           updateJpStreetKit = kit.update;
-          kit.setQualityTier(adaptiveQuality.tier);
-          kit.update(camera.position);
           mustPaint = true;
         } catch (error) {
           console.warn('Japanese street kit unavailable', error);

@@ -494,7 +494,8 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         // ground under the pixel: leave dashes and lamp pools out there
         straight *= 1. - smoothstep(1.6, 3., fwidth(s) / max(fp, .05));
         float laneLocal = fract(rd.centre / 3.4) * 3.4 - 1.7;
-        float tireRut = exp(-pow((abs(laneLocal) - .76) / .30, 2.))
+        float rutD = (abs(laneLocal) - .76) / .30;
+        float tireRut = exp(-(rutD * rutD))
           * step(.45, rd.centre) * step(rd.centre, halfW - .75)
           * straight * onAve * (1. - smoothstep(1.2, 5.5, fp));
         asphalt *= 1. - .15 * tireRut;
@@ -509,8 +510,8 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         whiteMark += 1. - smoothstep(.08 - aa, .08 + aa, abs(rd.avenue + .7));
         whiteMark = clamp(whiteMark, 0., 1.) * lineFade;
         float mark = clamp(centreMark + whiteMark, 0., 1.);
-        vec3 street = mix(asphalt, vec3(.56, .56, .53) * paintWear, whiteMark);
-        street = mix(street, vec3(.74, .42, .058) * paintWear, centreMark);
+        vec3 street = mix(asphalt, vec3(.48, .48, .46) * paintWear, whiteMark);
+        street = mix(street, vec3(.60, .35, .052) * paintWear, centreMark);
         vec3 paving = mix(vec3(.27,.26,.24),vec3(.16,.145,.12),garden);
         albedo = mix(albedo, paving * (.9 + .2 * patchy), walk * .85);
         albedo = mix(albedo, street, onRoad * .98);

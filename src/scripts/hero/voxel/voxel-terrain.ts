@@ -689,7 +689,8 @@ function buildMosaicFragmentShader(
       float s = dot(p, along);
       straight *= 1. - smoothstep(1.6, 3., fwidth(s) / max(fwWorld, .05));
       float laneLocal = fract(rd.centre / 3.4) * 3.4 - 1.7;
-      float tireRut = exp(-pow((abs(laneLocal) - .76) / .30, 2.))
+      float rutD = (abs(laneLocal) - .76) / .30;
+      float tireRut = exp(-(rutD * rutD))
         * step(.45, rd.centre) * step(rd.centre, halfW - .75)
         * straight * onAve * (1. - smoothstep(1.2, 5.5, fwWorld));
       asphalt *= 1. - .15 * tireRut;
@@ -704,8 +705,8 @@ function buildMosaicFragmentShader(
       whiteMark += 1. - smoothstep(.08 - aa, .08 + aa, abs(rd.avenue + .7));
       whiteMark = clamp(whiteMark, 0., 1.) * lineFade;
       float mark = clamp(centreMark + whiteMark, 0., 1.);
-      vec3 street = mix(asphalt, vec3(.66, .66, .62) * paintWear, whiteMark);
-      street = mix(street, vec3(.78, .44, .060) * paintWear, centreMark);
+      vec3 street = mix(asphalt, vec3(.52, .52, .49) * paintWear, whiteMark);
+      street = mix(street, vec3(.62, .36, .055) * paintWear, centreMark);
       vec3 paving = mix(vec3(.262, .238, .216), vec3(.16, .145, .12), garden);
       albedo = mix(albedo, paving * (.91 + .18 * aspPatch), walk * .85);
       albedo = mix(albedo, street, onRoad * .98);
