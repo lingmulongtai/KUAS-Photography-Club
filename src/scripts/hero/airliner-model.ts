@@ -551,7 +551,7 @@ function buildDetailedTire(
   anim: AnimVec4,
 ): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const segs = 16;
+  const segs = 14;
   const hw = width * 0.5;
   const bevelW = width * 0.34;
   const rInner = radius * 0.50;
@@ -572,12 +572,12 @@ function buildDetailedTire(
   parts.push(tread);
 
   // Recessed metallic alloy wheel hub cylinder
-  const hub = new THREE.CylinderGeometry(rInner * 1.02, rInner * 1.02, width * 0.86, 10);
+  const hub = new THREE.CylinderGeometry(rInner * 1.02, rInner * 1.02, width * 0.86, 8);
   hub.rotateZ(Math.PI / 2);
   hub.translate(cx, cy, cz);
   parts.push(tagGeo(hub, ALLOY_HUB, MAT_METAL, anim));
 
-  const bearing = new THREE.CylinderGeometry(rInner * 0.42, rInner * 0.42, width * 0.99, 8);
+  const bearing = new THREE.CylinderGeometry(rInner * 0.42, rInner * 0.42, width * 0.99, 6);
   bearing.rotateZ(Math.PI / 2).translate(cx, cy, cz);
   parts.push(tagGeo(bearing, GEAR_STRUT, MAT_METAL, anim));
 
@@ -995,21 +995,56 @@ function buildCockpitFrameGeometry(): THREE.BufferGeometry {
   const flapWhite: RGB = [0.76, 0.80, 0.84];
   const yokeCharcoal: RGB = [0.044, 0.050, 0.062];
 
-  // Contoured upper glareshield coaming deck (horizontal top lip at y = -0.320, front edge z = -1.80 so MCP below is 100% unobstructed!)
-  const centerDash = new THREE.BoxGeometry(1.56, 0.030, 0.22);
-  centerDash.translate(0, -0.335, -1.91);
+  // Contoured upper glareshield coaming deck + beveled Boeing 787 anti-glare overhang visor lip
+  // (bottom face >= -0.320 strictly above pilot ray to MCP top edge -> 0% display occlusion!)
+  const centerDash = new THREE.BoxGeometry(1.58, 0.030, 0.24);
+  centerDash.translate(0, -0.305, -1.90);
   parts.push(tagGeo(centerDash, dashCharcoal, MAT_COCKPIT, ANIM_RIGID));
+  const glareOverhang = new THREE.BoxGeometry(1.48, 0.022, 0.14);
+  glareOverhang.rotateX(0.08);
+  glareOverhang.translate(0, -0.296, -1.785);
+  parts.push(tagGeo(glareOverhang, [0.064, 0.072, 0.086], MAT_COCKPIT, ANIM_RIGID));
+  const glareLip = new THREE.BoxGeometry(1.46, 0.014, 0.026);
+  glareLip.translate(0, -0.304, -1.716);
+  parts.push(tagGeo(glareLip, [0.085, 0.094, 0.108], MAT_COCKPIT, ANIM_RIGID));
 
   // Solid matte charcoal lower instrument bulkhead sealing cleanly into centerDash lip with zero slit
   const lowerBulkhead = new THREE.BoxGeometry(4.60, 1.40, 0.08);
   lowerBulkhead.translate(0, -1.045, -1.85);
   parts.push(tagGeo(lowerBulkhead, [0.040, 0.048, 0.062], MAT_COCKPIT, ANIM_RIGID));
 
-  // Recessed Boeing 787 Mode Control Panel (MCP) fascia bezel tucked cleanly below glareshield sightline
+  // Recessed Boeing 787 Mode Control Panel (MCP) fascia bezel + flanking EFIS control wings with 3D rotary knobs
   const mcpBezel = new THREE.BoxGeometry(0.98, 0.088, 0.036);
   mcpBezel.rotateX(-0.05);
   mcpBezel.translate(0, -0.388, -1.770);
   parts.push(tagGeo(mcpBezel, [0.070, 0.084, 0.104], MAT_COCKPIT, ANIM_RIGID));
+
+  // Flanking left & right 787 EFIS control wings (|x| in [0.51..0.72], strictly outside MCP/PFD/ND/EFB ray cones!)
+  for (const side of [-1, 1] as const) {
+    const efisPlate = new THREE.BoxGeometry(0.22, 0.086, 0.030);
+    efisPlate.rotateX(-0.05);
+    efisPlate.translate(side * 0.615, -0.388, -1.768);
+    parts.push(tagGeo(efisPlate, [0.062, 0.074, 0.092], MAT_COCKPIT, ANIM_RIGID));
+    for (const kOff of [-0.055, 0.042]) {
+      const knobCap = new THREE.CylinderGeometry(0.014, 0.016, 0.024, 6);
+      knobCap.rotateX(Math.PI * 0.5 - 0.05);
+      knobCap.translate(side * (0.615 + kOff), -0.388, -1.740);
+      parts.push(tagGeo(knobCap, metalKnob, MAT_METAL, ANIM_RIGID));
+    }
+  }
+  // Left angled lower side console wing with sculpted Boeing 787 Clock & Map-Light rotary dimmer knobs (strictly below EFB & left of PFD!)
+  const leftConsoleWing = new THREE.BoxGeometry(0.36, 0.22, 0.036);
+  leftConsoleWing.rotateX(-0.08);
+  leftConsoleWing.rotateY(0.34);
+  leftConsoleWing.translate(-0.88, -0.455, -1.755);
+  parts.push(tagGeo(leftConsoleWing, [0.058, 0.066, 0.080], MAT_COCKPIT, ANIM_RIGID));
+  for (let dk = 0; dk < 2; dk++) {
+    const dial = new THREE.CylinderGeometry(0.018, 0.020, 0.018, 6);
+    dial.rotateX(Math.PI * 0.5);
+    dial.rotateY(0.34);
+    dial.translate(-0.81 - dk * 0.075, -0.405 - dk * 0.018, -1.732 + dk * 0.024);
+    parts.push(tagGeo(dial, dk === 0 ? flapWhite : metalKnob, MAT_METAL, ANIM_RIGID));
+  }
 
   // Center pedestal shoulder (top surface strictly at y = -0.705 so Modes 16-18 levers emerge cleanly into view!)
   const pedestal = new THREE.BoxGeometry(0.32, 0.16, 0.24);
@@ -1058,28 +1093,43 @@ function buildCockpitFrameGeometry(): THREE.BufferGeometry {
   flpCap.translate(0.098, flpPivotY + 0.072, flpPivotZ);
   parts.push(tagGeo(flpCap, flapWhite, MAT_COCKPIT, ANIM_FLAPS_LEVER));
 
-  // Mode 19: Sculpted Boeing 787-8 Captain Control Yoke (x = -0.35, pivot y = -0.705, z = -1.56;
+  // Mode 19: Sculpted Boeing 787-8/9 Captain Control Yoke (x = -0.35, pivot y = -0.705, z = -1.56;
   // column aAnim.w = 0 pitches fore/aft only; wheel/horns aAnim.w = 1 bank +/-26 deg + pitch fore/aft;
-  // horn tops at y = -0.614 — 4.1 cm below PFD bottom sightline -0.573, 0% occlusion & clearly visible above bottom HUD!)
+  // horn tops at y = -0.614 — strictly below PFD bottom sightline -0.573, 0% occlusion & clearly visible above bottom HUD!)
   const yokeX = -0.35;
   const yokeY = -0.705;
   const yokeZ = -1.56;
   const ANIM_YOKE_COL: AnimVec4 = [19, yokeX, yokeY, 0];
   const ANIM_YOKE_WHEEL: AnimVec4 = [19, yokeX, yokeY, 1];
-  const yokeCol = new THREE.BoxGeometry(0.040, 0.165, 0.042);
-  yokeCol.translate(yokeX, yokeY - 0.082, yokeZ);
+  const yokeCol = new THREE.CylinderGeometry(0.022, 0.028, 0.17, 6, 1, true);
+  yokeCol.translate(yokeX, yokeY - 0.085, yokeZ);
   parts.push(tagGeo(yokeCol, yokeCharcoal, MAT_COCKPIT, ANIM_YOKE_COL));
-  const yokeHub = new THREE.BoxGeometry(0.068, 0.056, 0.048);
+  // Sculpted center hub + brushed-aluminum Boeing aileron trim scale cap (-2 -1 0 1 2)
+  const yokeHub = new THREE.BoxGeometry(0.074, 0.058, 0.050);
   yokeHub.translate(yokeX, yokeY, yokeZ);
   parts.push(tagGeo(yokeHub, bezelDark, MAT_COCKPIT, ANIM_YOKE_WHEEL));
-  const yokeBar = new THREE.BoxGeometry(0.246, 0.024, 0.028);
-  yokeBar.translate(yokeX, yokeY - 0.004, yokeZ);
+  const yokeTrimPlate = new THREE.BoxGeometry(0.060, 0.016, 0.044);
+  yokeTrimPlate.translate(yokeX, yokeY + 0.033, yokeZ);
+  parts.push(tagGeo(yokeTrimPlate, [0.58, 0.62, 0.68], MAT_METAL, ANIM_YOKE_WHEEL));
+  const yokeTrimPointer = new THREE.BoxGeometry(0.010, 0.012, 0.048);
+  yokeTrimPointer.translate(yokeX, yokeY + 0.042, yokeZ);
+  parts.push(tagGeo(yokeTrimPointer, flapWhite, MAT_COCKPIT, ANIM_YOKE_WHEEL));
+  const yokeBar = new THREE.BoxGeometry(0.244, 0.026, 0.030);
+  yokeBar.translate(yokeX, yokeY - 0.005, yokeZ);
   parts.push(tagGeo(yokeBar, yokeCharcoal, MAT_COCKPIT, ANIM_YOKE_WHEEL));
   for (const s of [-1, 1] as const) {
-    const horn = new THREE.BoxGeometry(0.028, 0.096, 0.032);
-    horn.rotateZ(s * -0.10);
-    horn.translate(yokeX + s * 0.116, yokeY + 0.041, yokeZ);
+    // Lower curved elbow transition + ergonomic contoured upper horn grip + thumb trim switch boss
+    const elbow = new THREE.BoxGeometry(0.032, 0.034, 0.032);
+    elbow.rotateZ(s * 0.42);
+    elbow.translate(yokeX + s * 0.112, yokeY + 0.004, yokeZ);
+    parts.push(tagGeo(elbow, yokeCharcoal, MAT_COCKPIT, ANIM_YOKE_WHEEL));
+    const horn = new THREE.CylinderGeometry(0.014, 0.016, 0.086, 6);
+    horn.rotateZ(s * -0.11);
+    horn.translate(yokeX + s * 0.119, yokeY + 0.045, yokeZ);
     parts.push(tagGeo(horn, bezelDark, MAT_COCKPIT, ANIM_YOKE_WHEEL));
+    const thumbBoss = new THREE.BoxGeometry(0.022, 0.024, 0.026);
+    thumbBoss.translate(yokeX + s * 0.106, yokeY + 0.072, yokeZ + 0.010);
+    parts.push(tagGeo(thumbBoss, [0.16, 0.19, 0.23], MAT_COCKPIT, ANIM_YOKE_WHEEL));
   }
 
   for (const side of [-1, 1] as const) {
@@ -1116,10 +1166,28 @@ function buildCockpitFrameGeometry(): THREE.BufferGeometry {
     parts.push(tagGeo(sideBrow, dashCharcoal, MAT_COCKPIT, ANIM_RIGID));
   }
 
-  // Upper center windshield eyebrow & overhead compass mount (high at +19 deg so sky & clouds stay wide open)
-  const centerBrow = new THREE.BoxGeometry(1.16, 0.085, 0.26);
-  centerBrow.translate(0, 0.655, -1.86);
+  // Upper center windshield eyebrow, overhead panel fascia, standby compass housing & twin curved grab-handles
+  // (strictly above +19 deg so sky, clouds & runway stay 100% wide open!)
+  const centerBrow = new THREE.BoxGeometry(1.16, 0.085, 0.28);
+  centerBrow.translate(0, 0.655, -1.85);
   parts.push(tagGeo(centerBrow, dashCharcoal, MAT_COCKPIT, ANIM_RIGID));
+  const overheadFascia = new THREE.BoxGeometry(1.06, 0.046, 0.22);
+  overheadFascia.rotateX(0.32);
+  overheadFascia.translate(0, 0.635, -1.66);
+  parts.push(tagGeo(overheadFascia, [0.068, 0.078, 0.094], MAT_COCKPIT, ANIM_RIGID));
+  const compassPod = new THREE.BoxGeometry(0.11, 0.056, 0.088);
+  compassPod.translate(0, 0.600, -1.82);
+  parts.push(tagGeo(compassPod, bezelDark, MAT_COCKPIT, ANIM_RIGID));
+  for (const side of [-1, 1] as const) {
+    const grabBar = new THREE.CylinderGeometry(0.011, 0.011, 0.24, 6, 1, true);
+    grabBar.rotateZ(Math.PI * 0.5 + side * 0.12);
+    grabBar.rotateY(side * -0.18);
+    grabBar.translate(side * 0.48, 0.592, -1.78);
+    parts.push(tagGeo(grabBar, bezelDark, MAT_COCKPIT, ANIM_RIGID));
+    const grabPost = new THREE.BoxGeometry(0.018, 0.042, 0.018);
+    grabPost.translate(side * 0.58, 0.614, -1.79);
+    parts.push(tagGeo(grabPost, metalKnob, MAT_METAL, ANIM_RIGID));
+  }
 
   // Left A-pillar KPC EFB Flight Tablet rugged casing & swivel mount arm (exact Ry * Rx parity with screen quad)
   const efbMount = new THREE.BoxGeometry(0.14, 0.032, 0.032);
@@ -2054,9 +2122,15 @@ function createAirlinerMaterials(env: Env): {
           return;
         }
 
-        // MAT_COCKPIT (5): sleek anti-glare matte charcoal 787 flight deck structure (live displays drawn by cockpitScreensMesh)
+        // MAT_COCKPIT (5): sleek anti-glare matte charcoal 787 flight deck structure with warm night panel floodlighting
         vec3 lit = shade(col, n, vWorld, 1.0);
         lit += skyLight(n) * fres * 0.035 + uSunLight * pow(ndh, 28.0) * 0.035;
+        if (uCity > 0.02) {
+          float panelProx = smoothstep(-0.98, -0.34, vLocal.y) * (1.0 - smoothstep(-0.32, 0.12, vLocal.y));
+          float domeProx = smoothstep(0.32, 0.68, vLocal.y) * (1.0 - smoothstep(0.0, 0.85, abs(vLocal.x)));
+          float flood = (0.16 + 0.58 * panelProx + 0.24 * domeProx) * (0.55 + 0.45 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+          emit += col * vec3(1.18, 0.84, 0.50) * flood * uCity * 1.25;
+        }
         gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.0);
       }
     `,

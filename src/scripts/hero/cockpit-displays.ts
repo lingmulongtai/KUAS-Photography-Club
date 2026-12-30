@@ -320,6 +320,35 @@ function drawWidePfd(
   }
   ctx.restore();
 
+  // Boeing 787 sky-arc bank-angle roll scale along top rim of attitude sphere (±10°, ±20°, ±30°, ±45°)
+  ctx.save();
+  ctx.translate(cx, cy);
+  const arcR = 72;
+  ctx.strokeStyle = 'rgba(240, 248, 255, 0.85)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.arc(0, 0, arcR, (-135 * Math.PI) / 180, (-45 * Math.PI) / 180);
+  ctx.stroke();
+  for (const deg of [-45, -30, -20, -10, 0, 10, 20, 30, 45]) {
+    const a = ((-90 + deg) * Math.PI) / 180;
+    const tickLen = deg === 0 ? 7 : Math.abs(deg) === 30 || Math.abs(deg) === 45 ? 6 : 4;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * arcR, Math.sin(a) * arcR);
+    ctx.lineTo(Math.cos(a) * (arcR + tickLen), Math.sin(a) * (arcR + tickLen));
+    ctx.stroke();
+  }
+  // Live bank pointer triangle rotating around the sky arc
+  const bankRad = (clamp(-s.bankDeg, -45, 45) * Math.PI) / 180;
+  ctx.rotate(bankRad);
+  ctx.fillStyle = Math.abs(s.bankDeg) > 35 ? '#fbbf24' : '#f8fafc';
+  ctx.beginPath();
+  ctx.moveTo(0, -arcR + 1);
+  ctx.lineTo(-5, -arcR + 9);
+  ctx.lineTo(5, -arcR + 9);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
   // Live Boeing 787 magenta Flight Director (FD) crossbars inside attitude sphere
   const fd = computeFlightDirectorCmd(s);
   if (fd.active) {
@@ -519,6 +548,34 @@ function drawWidePfd(
     ctx.closePath();
     if (Math.abs(s.gsDots) <= 2.3) ctx.fill();
     else ctx.stroke();
+  }
+
+  // Bottom PFD heading readout & compass tick strip when ILS LOC bar isn't occupying that slot
+  if (s.locDots === null) {
+    const hdgY = cy + attH * 0.5 + 11;
+    ctx.fillStyle = '#0d1722';
+    ctx.fillRect(cx - 64, hdgY - 8, 128, 16);
+    ctx.strokeStyle = '#334e68';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(cx - 64, hdgY - 8, 128, 16);
+    ctx.strokeStyle = '#94b8d6';
+    for (let t = -2; t <= 2; t++) {
+      const tx = cx + t * 24;
+      ctx.beginPath();
+      ctx.moveTo(tx, hdgY - 7);
+      ctx.lineTo(tx, hdgY - 2);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#050a10';
+    ctx.strokeStyle = '#67e8f9';
+    ctx.lineWidth = 1.2;
+    ctx.fillRect(cx - 21, hdgY - 8, 42, 16);
+    ctx.strokeRect(cx - 21, hdgY - 8, 42, 16);
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 11px Consolas, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${String(Math.round(s.headingDeg) % 360).padStart(3, '0')}°`, cx, hdgY + 0.5);
   }
 
   ctx.restore();
@@ -927,18 +984,26 @@ function drawMcpBar(
     ctx.textBaseline = 'middle';
     ctx.fillText(val, wx + 44, y + 55);
 
-    // Metallic rotary encoder knob below display
-    ctx.fillStyle = '#2c3947';
-    ctx.strokeStyle = '#5f748c';
-    ctx.lineWidth = 2;
+    // Boeing 787 crisp white-backlit rotary encoder dial with fluted metallic cap
+    ctx.fillStyle = '#1f2b38';
+    ctx.strokeStyle = '#b9d4ec';
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
     ctx.arc(wx + 44, y + 114, 21, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = '#0f1720';
+    ctx.strokeStyle = '#6c859e';
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.arc(wx + 44, y + 114, 12, 0, Math.PI * 2);
+    ctx.arc(wx + 44, y + 114, 15.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#0c141d';
+    ctx.beginPath();
+    ctx.arc(wx + 44, y + 114, 11.5, 0, Math.PI * 2);
     ctx.fill();
+    // Luminous white pointer index tick at 12 o'clock on the rotary cap
+    ctx.fillStyle = '#f1f7fc';
+    ctx.fillRect(wx + 42.5, y + 96, 3, 7);
   }
 
   // Bottom illuminated mode pushbuttons synced to live FD / LNAV / ILS states
