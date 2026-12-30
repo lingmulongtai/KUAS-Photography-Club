@@ -358,10 +358,22 @@ test('Wave W OSM street-meta (>128KB gzip no-deadlock & lane-count mapping), lef
     assert.ok(minD <= 10.5, `Randen track point (${rx}, ${rz}) must stay on Sanjo-dori roadway (nearest major road ${minD.toFixed(1)} m)`);
   }
 
-  // Full street kit build + shader contracts
+  // Full street kit build + shader contracts + upward CCW (+Y) winding verification on Randen tram tracks
   const builtRanden = buildRandenTramTrackGeometry(hf);
   assert.ok(RANDEN_SANJO_SHARED_TRACK.length >= 12);
   assert.ok(builtRanden.segmentCount >= 70);
+  {
+    const rPos = builtRanden.geometry.getAttribute('position');
+    const rIdx = builtRanden.geometry.getIndex();
+    assert.ok(rIdx && rIdx.count >= 6);
+    for (let t = 0; t < Math.min(rIdx.count, 120); t += 3) {
+      const i0 = rIdx.getX(t), i1 = rIdx.getX(t + 1), i2 = rIdx.getX(t + 2);
+      const e1x = rPos.getX(i1) - rPos.getX(i0), e1z = rPos.getZ(i1) - rPos.getZ(i0);
+      const e2x = rPos.getX(i2) - rPos.getX(i0), e2z = rPos.getZ(i2) - rPos.getZ(i0);
+      const ny = e1z * e2x - e1x * e2z;
+      assert.ok(ny > 0, `Randen track triangle ${t / 3} must be CCW upward (+Y), got ny=${ny}`);
+    }
+  }
   builtRanden.geometry.dispose();
 
   const env = createEnv();

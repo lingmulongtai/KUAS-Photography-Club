@@ -1820,7 +1820,8 @@ export function buildRandenTramTrackGeometry(
           colors.push(st.rgb[0], st.rgb[1], st.rgb[2]);
           metas.push(st.meta);
         }
-        indices.push(vOff, vOff + 1, vOff + 2, vOff, vOff + 2, vOff + 3);
+        // Strictly CCW upward (+Y) winding: (p2 - p0) x (p1 - p0) = (+u) x (+rx) = (0, +1, 0)
+        indices.push(vOff, vOff + 2, vOff + 1, vOff, vOff + 3, vOff + 2);
         vOff += 4;
       }
     }
@@ -2217,7 +2218,7 @@ function createRandenTrackMaterial(env: Env, cullUniform: { value: number }): TH
           vec3 viewDir = toCam * inversesqrt(max(dot(toCam, toCam), 1e-6));
           float omv = 1.0 - clamp(viewDir.y, 0.0, 1.0);
           float fres = 0.08 + 0.62 * (omv * omv * omv);
-          vec3 skyRefl = skyColor(vec3(-viewDir.x, max(viewDir.y, 0.06), -viewDir.z));
+          vec3 skyRefl = min(skyColor(normalize(vec3(-viewDir.x, max(viewDir.y, 0.06), -viewDir.z))), vec3(1.1));
           lit = mix(lit, skyRefl * 0.92, clamp(fres * 0.52, 0.0, 0.50));
         }
         float litPeak = max(max(lit.r, lit.g), lit.b);
