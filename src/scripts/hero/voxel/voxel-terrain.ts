@@ -671,8 +671,13 @@ function buildMosaicFragmentShader(
       float onRail = 1. - smoothstep(-railAA, railAA, rd.rail);
       float fine = 1. - smoothstep(.6, 2.5, fwWorld);
 
-      vec3 asphalt = vec3(.048, .054, .068);
-      asphalt = mix(asphalt, asphalt * 1.24, onAve);
+      // Wave Q: Weathered Japanese asphalt aggregate grain, repair patches, dual tire-wear tracks,
+      // and authentic orange-yellow centerlines + traffic-white lane dashes (0 extra draw calls).
+      float aspPatch = mix(.5, vnoise(p * .072 + 1.9), 1. - smoothstep(4., 14., fwWorld));
+      float aspGrain = mix(.5, vnoise(p * 1.45 + 6.3), 1. - smoothstep(.16, .68, fwWorld * 1.45));
+      float aspCrack = smoothstep(.76, .92, vnoise(p * .28 + 11.4)) * (1. - smoothstep(.5, 2.8, fwWorld));
+      vec3 asphalt = vec3(.050, .055, .066) * (.84 + .22 * aspPatch + .14 * aspGrain - .09 * aspCrack);
+      asphalt = mix(asphalt, asphalt * 1.22, onAve);
       float halfW = max(rd.centre - rd.avenue, 1.);
       vec2 e = vec2(1.5, 0.);
       vec2 grad = vec2(roadAt(p + e.xy).centre - roadAt(p - e.xy).centre, roadAt(p + e.yx).centre - roadAt(p - e.yx).centre);
@@ -683,17 +688,27 @@ function buildMosaicFragmentShader(
       float straight = smoothstep(.75, .95, length(grad) / 3.);
       float s = dot(p, along);
       straight *= 1. - smoothstep(1.6, 3., fwidth(s) / max(fwWorld, .05));
+      float laneLocal = fract(rd.centre / 3.4) * 3.4 - 1.7;
+      float rutD = (abs(laneLocal) - .76) / .30;
+      float tireRut = exp(-(rutD * rutD))
+        * step(.45, rd.centre) * step(rd.centre, halfW - .75)
+        * straight * onAve * (1. - smoothstep(1.2, 5.5, fwWorld));
+      asphalt *= 1. - .15 * tireRut;
       float phase = fract(s / 10.);
       float dash = smoothstep(.45, .5, phase) * (1. - smoothstep(.95, 1., phase));
       float lane = abs(fract(rd.centre / 3.4 + .5) - .5) * 3.4;
-      float mark = 0.;
-      mark += 1. - smoothstep(.12 - aa, .12 + aa, rd.centre);
-      mark += (1. - smoothstep(.08 - aa, .08 + aa, lane)) * dash * straight * step(2.5, rd.centre) * step(rd.centre, halfW - 2.);
-      mark += 1. - smoothstep(.08 - aa, .08 + aa, abs(rd.avenue + .7));
-      mark = clamp(mark, 0., 1.) * onAve * fine * min(1., .25 / aa);
-      vec3 street = mix(asphalt, vec3(.62, .62, .57), mark);
+      float lineFade = onAve * fine * min(1., .25 / aa);
+      float paintWear = .86 + .14 * aspGrain;
+      float centreMark = (1. - smoothstep(.13 - aa, .13 + aa, rd.centre)) * lineFade;
+      float whiteMark = 0.;
+      whiteMark += (1. - smoothstep(.08 - aa, .08 + aa, lane)) * dash * straight * step(2.5, rd.centre) * step(rd.centre, halfW - 2.);
+      whiteMark += 1. - smoothstep(.08 - aa, .08 + aa, abs(rd.avenue + .7));
+      whiteMark = clamp(whiteMark, 0., 1.) * lineFade;
+      float mark = clamp(centreMark + whiteMark, 0., 1.);
+      vec3 street = mix(asphalt, vec3(.52, .52, .49) * paintWear, whiteMark);
+      street = mix(street, vec3(.62, .36, .055) * paintWear, centreMark);
       vec3 paving = mix(vec3(.262, .238, .216), vec3(.16, .145, .12), garden);
-      albedo = mix(albedo, paving, walk * .85);
+      albedo = mix(albedo, paving * (.91 + .18 * aspPatch), walk * .85);
       albedo = mix(albedo, street, onRoad * .98);
       albedo = mix(albedo, vec3(${RAIL_BALLAST.join(',')}), onRail * .9);
 

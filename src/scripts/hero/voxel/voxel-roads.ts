@@ -376,7 +376,7 @@ function finalizeClusterIntersection(
  * Cooperative async version of `detectRoadIntersections` that yields every `<= 3 ms`
  * and produces identical `RoadIntersection[]` output.
  */
-async function detectRoadIntersectionsAsync(
+export async function detectRoadIntersectionsAsync(
   lines: readonly LineFeature[],
   hf: HeightfieldRoadLike,
   roadHeight: RoadHeightFn | undefined,
@@ -1153,13 +1153,14 @@ function buildRoadTileGeometry(
   const PLINTH_BASE_OFFSET = 0.05;
   const DECK_TOP_OFFSET = 0.135;
 
-  // 1. Junction asphalt pads & Raised 3D White Crosswalk Stripes (`横断歩道`)
+  // 1. Junction asphalt pads, Right-Turn Guide Dashes (`交差点内誘導線`) & Raised 3D White Crosswalk Stripes (`横断歩道`)
   for (let p = 0; p < tile.junctionPads.length; p++) {
     const j = tile.junctionPads[p];
     const maxW = Math.max(...j.arms.map((a) => a.width));
     const padHalf = maxW * 0.5 + 1.2;
     const primary = j.arms[0];
     const gMax = maxFootprintGroundY(hf, roadHeight, j.x, j.z, primary.ux, primary.uz, padHalf, padHalf);
+    const padDeckY = gMax + DECK_TOP_OFFSET;
     emitExtrudedBox(
       out,
       j.x,
@@ -1169,18 +1170,91 @@ function buildRoadTileGeometry(
       padHalf,
       padHalf,
       gMax + PLINTH_BASE_OFFSET,
-      gMax + DECK_TOP_OFFSET,
+      padDeckY,
       VOXEL_PALETTE.asphalt,
       VOXEL_PALETTE.asphaltWet,
       1.0,
       0.85,
     );
+
+    // `#kageyu` style right-turn guide dashes inside major wide crossroads (rank >= 3, >= 4 arms)
+    if (j.arms.length >= 4 && maxW >= 14) {
+      for (let a = 0; a < j.arms.length; a++) {
+        const armIn = j.arms[a];
+        if (armIn.rank < 3) continue;
+        // Approaching direction is (-armIn.ux, -armIn.uz); right turn exits along arm with cross ~ +1
+        // Right of approaching (-ux, -uz) in XZ (Y up): (+uz, -ux).
+        const rInX = armIn.uz;
+        const rInZ = -armIn.ux;
+        let armOut: RoadIntersectionArm | null = null;
+        let bestAlign = 0.72;
+        for (let b = 0; b < j.arms.length; b++) {
+          if (a === b) continue;
+          const cand = j.arms[b];
+          const align = cand.ux * rInX + cand.uz * rInZ;
+          if (align > bestAlign) {
+            bestAlign = align;
+            armOut = cand;
+          }
+        }
+        if (!armOut || armOut.rank < 2) continue;
+
+        // Quadratic Bezier from approaching inner right-turn lane to exit inner left-hand lane
+        const inLaneLat = Math.max(1.6, armIn.width * 0.14);
+        const outLaneLat = Math.max(1.6, armOut.width * 0.16);
+        const inStart = Math.max(3.5, armIn.setback - 2.1);
+        const outEnd = Math.max(3.5, armOut.setback - 2.1);
+        // Approaching left offset is (-armIn.uz, armIn.ux); departing left offset is (+armOut.uz, -armOut.ux)
+        const p0x = j.x + armIn.ux * inStart - armIn.uz * inLaneLat;
+        const p0z = j.z + armIn.uz * inStart + armIn.ux * inLaneLat;
+        const p2x = j.x + armOut.ux * outEnd + armOut.uz * outLaneLat;
+        const p2z = j.z + armOut.uz * outEnd - armOut.ux * outLaneLat;
+        // Control point anchored toward lane-ray intersection apex (-(armIn*outLat + armOut*inLat))
+        // so right-turn guide curves stay strictly in the turning quadrant without cutting oncoming lanes
+        const p1x = j.x - (armIn.ux * outLaneLat + armOut.ux * inLaneLat) * 0.55;
+        const p1z = j.z - (armIn.uz * outLaneLat + armOut.uz * inLaneLat) * 0.55;
+
+        const dashTs = [0.16, 0.33, 0.50, 0.67, 0.84];
+        for (let di = 0; di < dashTs.length; di++) {
+          const t = dashTs[di];
+          const mt = 1 - t;
+          const qx = mt * mt * p0x + 2 * mt * t * p1x + t * t * p2x;
+          const qz = mt * mt * p0z + 2 * mt * t * p1z + t * t * p2z;
+          const txRaw = 2 * mt * (p1x - p0x) + 2 * t * (p2x - p1x);
+          const tzRaw = 2 * mt * (p1z - p0z) + 2 * t * (p2z - p1z);
+          const tLen = Math.hypot(txRaw, tzRaw);
+          if (tLen < 0.25) continue;
+          const tux = txRaw / tLen;
+          const tuz = tzRaw / tLen;
+          const gDash = maxFootprintGroundY(hf, roadHeight, qx, qz, tux, tuz, 0.08, 0.42);
+          const dashBaseY = Math.max(padDeckY, gDash + DECK_TOP_OFFSET);
+          emitExtrudedBox(
+            out,
+            qx,
+            qz,
+            tux,
+            tuz,
+            0.08,
+            0.42,
+            dashBaseY,
+            dashBaseY + 0.052,
+            VOXEL_PALETTE.laneMark,
+            VOXEL_PALETTE.laneMark,
+            0.45,
+            0.84,
+          );
+        }
+      }
+    }
   }
 
   for (let c = 0; c < tile.crosswalkArms.length; c++) {
     const { arm } = tile.crosswalkArms[c];
     const rx = arm.uz;
     const rz = -arm.ux;
+    // Left side for approaching vehicles traveling in (-arm.ux, -arm.uz) is (-rx, -rz) = (-arm.uz, arm.ux)
+    const lx = -rx;
+    const lz = -rz;
     const apronHalfW = arm.width * 0.5;
     const apronHalfL = CROSSWALK_BAR_LENGTH * 0.5 + 1.6;
     const gApron = maxFootprintGroundY(
@@ -1239,11 +1313,11 @@ function buildRoadTileGeometry(
       );
     }
 
-    // Crisp raised vehicle stop-bar (`停止線`, +0.05 m) on the left-hand approaching lane(s) before the crosswalk
-    const stopX = arm.crosswalkX + arm.ux * (barHalfL + 1.45) + rx * (arm.width * 0.22);
-    const stopZ = arm.crosswalkZ + arm.uz * (barHalfL + 1.45) + rz * (arm.width * 0.22);
-    const stopHalfW = Math.max(1.2, arm.width * 0.22 - 0.35);
-    const gStop = maxFootprintGroundY(hf, roadHeight, stopX, stopZ, arm.ux, arm.uz, stopHalfW, 0.20);
+    // Crisp raised vehicle stop-bar (`停止線`, +0.05 m) on the true Japanese left-hand approaching lane(s)
+    const stopX = arm.crosswalkX + arm.ux * (barHalfL + 1.45) + lx * (arm.width * 0.24);
+    const stopZ = arm.crosswalkZ + arm.uz * (barHalfL + 1.45) + lz * (arm.width * 0.24);
+    const stopHalfW = Math.max(1.2, arm.width * 0.23 - 0.25);
+    const gStop = maxFootprintGroundY(hf, roadHeight, stopX, stopZ, arm.ux, arm.uz, stopHalfW, 0.22);
     const stopBaseY = Math.max(deckTopY, gStop + DECK_TOP_OFFSET);
     emitExtrudedBox(
       out,
@@ -1252,7 +1326,7 @@ function buildRoadTileGeometry(
       arm.ux,
       arm.uz,
       stopHalfW,
-      0.20,
+      0.22,
       stopBaseY,
       stopBaseY + 0.05,
       VOXEL_PALETTE.crosswalk,
@@ -1260,6 +1334,87 @@ function buildRoadTileGeometry(
       0.45,
       0.80,
     );
+
+    // Zebra hatched median island (`ゼブラゾーン / 導流帯`) directly behind crosswalk on wide avenues (rank >= 3)
+    if (arm.rank >= 3 && arm.width >= 15) {
+      const zebCenterAlong = barHalfL + 4.7;
+      const zebX = arm.crosswalkX + arm.ux * zebCenterAlong;
+      const zebZ = arm.crosswalkZ + arm.uz * zebCenterAlong;
+      if (!isHistoricCobbleZone(zebX, zebZ)) {
+        const gZeb = maxFootprintGroundY(hf, roadHeight, zebX, zebZ, arm.ux, arm.uz, 0.88, 2.5);
+        const zebBaseY = gZeb + DECK_TOP_OFFSET;
+        // Side border rails of zebra median (inner edge at +/- 0.72 m)
+        for (const side of [-1, 1] as const) {
+          emitExtrudedBox(
+            out,
+            zebX + rx * (side * 0.80),
+            zebZ + rz * (side * 0.80),
+            arm.ux,
+            arm.uz,
+            0.08,
+            2.35,
+            zebBaseY,
+            zebBaseY + 0.052,
+            VOXEL_PALETTE.laneMark,
+            VOXEL_PALETTE.laneMark,
+            0.45,
+            0.84,
+          );
+        }
+        // 3 diagonal 45-deg hatched zebra bars strictly inside +/- 0.72 m border rails (zero coplanar overlap)
+        const dUx = (arm.ux + rx) * Math.SQRT1_2;
+        const dUz = (arm.uz + rz) * Math.SQRT1_2;
+        for (let hi = -1; hi <= 1; hi++) {
+          const hx = zebX + arm.ux * (hi * 1.35);
+          const hz = zebZ + arm.uz * (hi * 1.35);
+          emitExtrudedBox(
+            out,
+            hx,
+            hz,
+            dUx,
+            dUz,
+            0.14,
+            0.74,
+            zebBaseY,
+            zebBaseY + 0.054,
+            VOXEL_PALETTE.crosswalk,
+            VOXEL_PALETTE.laneMark,
+            0.45,
+            0.84,
+          );
+        }
+      }
+    }
+
+    // Iconic Japanese pedestrian crossing warning diamonds (`◇ 横断歩道あり`) centered inside true travel lanes
+    if (arm.rank >= 2) {
+      const diamondLaneOff = arm.rank >= 4 ? 5.4 : arm.rank === 3 ? 1.85 : arm.width * 0.24;
+      const diamondDists = [barHalfL + 15.5, barHalfL + 22.5];
+      // Elongated diamond legs angled ~22 deg from road axis; non-overlapping tip-to-tip lengths
+      const cosA = 0.927;
+      const sinA = 0.375;
+      const leg1Ux = arm.ux * cosA + rx * sinA;
+      const leg1Uz = arm.uz * cosA + rz * sinA;
+      const leg2Ux = arm.ux * cosA - rx * sinA;
+      const leg2Uz = arm.uz * cosA - rz * sinA;
+      for (let di = 0; di < diamondDists.length; di++) {
+        const dAlong = diamondDists[di];
+        const cx = arm.crosswalkX + arm.ux * dAlong + lx * diamondLaneOff;
+        const cz = arm.crosswalkZ + arm.uz * dAlong + lz * diamondLaneOff;
+        if (isInsideJunction(cx, cz, 1.5) || isHistoricCobbleZone(cx, cz)) continue;
+        const surfD = evalRoadSurfaceY(hf, roadHeight, cx, cz, arm.ux, arm.uz);
+        if (surfD.elevated) continue;
+        const gDia = maxFootprintGroundY(hf, roadHeight, cx, cz, arm.ux, arm.uz, 0.72, 1.75);
+        const diaBaseY = gDia + DECK_TOP_OFFSET;
+        const offU = 0.74;
+        const offR = 0.30;
+        // 4 non-overlapping diamond edges (leg2 raised +0.002 m over leg1 to eliminate corner coplanar z-fighting)
+        emitExtrudedBox(out, cx + arm.ux * offU + rx * offR, cz + arm.uz * offU + rz * offR, leg2Ux, leg2Uz, 0.085, 0.70, diaBaseY, diaBaseY + 0.054, VOXEL_PALETTE.crosswalk, VOXEL_PALETTE.laneMark, 0.45, 0.82);
+        emitExtrudedBox(out, cx + arm.ux * offU - rx * offR, cz + arm.uz * offU - rz * offR, leg1Ux, leg1Uz, 0.085, 0.70, diaBaseY, diaBaseY + 0.052, VOXEL_PALETTE.crosswalk, VOXEL_PALETTE.laneMark, 0.45, 0.82);
+        emitExtrudedBox(out, cx - arm.ux * offU + rx * offR, cz - arm.uz * offU + rz * offR, leg1Ux, leg1Uz, 0.085, 0.70, diaBaseY, diaBaseY + 0.052, VOXEL_PALETTE.crosswalk, VOXEL_PALETTE.laneMark, 0.45, 0.82);
+        emitExtrudedBox(out, cx - arm.ux * offU - rx * offR, cz - arm.uz * offU - rz * offR, leg2Ux, leg2Uz, 0.085, 0.70, diaBaseY, diaBaseY + 0.054, VOXEL_PALETTE.crosswalk, VOXEL_PALETTE.laneMark, 0.45, 0.82);
+      }
+    }
   }
 
   // 2. Road Decks, 3D Stone Paving (`石畳`), Curbs & Sidewalks (`縁石・歩道`), and Lane Markings (`白線・中央線`)
@@ -1358,22 +1513,24 @@ function buildRoadTileGeometry(
       const firstDash = Math.ceil((alongStart + 1.5) / dashPeriod) * dashPeriod;
 
       if (sp.rank >= 3) {
-        // Continuous raised amber center median bar on wide 4-6 lane avenues (Shijo, Karasuma, Oike, Horikawa, Gojo)
-        emitExtrudedBox(
-          out,
-          sp.mx,
-          sp.mz,
-          sp.ux,
-          sp.uz,
-          0.11,
-          halfL * 0.96,
-          deckY,
-          deckY + 0.05,
-          LANE_AMBER_RGB,
-          LANE_AMBER_RGB,
-          0.45,
-          0.82,
-        );
+        // Continuous raised amber center median bar on wide 4-6 lane avenues (skip zebra median clearance zone!)
+        if (!isInsideJunction(sp.mx, sp.mz, 7.6)) {
+          emitExtrudedBox(
+            out,
+            sp.mx,
+            sp.mz,
+            sp.ux,
+            sp.uz,
+            0.11,
+            halfL * 0.96,
+            deckY,
+            deckY + 0.05,
+            LANE_AMBER_RGB,
+            LANE_AMBER_RGB,
+            0.45,
+            0.82,
+          );
+        }
         // Exact 8.0 m world-spaced dashed white lane dividers on both carriageways
         const laneOff = sp.rank >= 4 ? [3.6, 7.2] : [3.5];
         for (let d = firstDash; d <= alongEnd - 1.5; d += dashPeriod) {

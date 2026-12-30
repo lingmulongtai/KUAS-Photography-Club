@@ -470,12 +470,13 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         float railAA = clamp(fwidth(rd.rail) * .6, .12, 6.);
         float onRail = 1. - smoothstep(-railAA, railAA, rd.rail);
         float fine = 1. - smoothstep(.6, 2.5, fp);
-        // asphalt: subtle aggregate grain up close and gentle surface wear, fading cleanly with pixel footprint
+        // asphalt: subtle aggregate grain, repair wear, dual tire-wear tracks & Japanese amber centerlines
         float patchy = mix(.5, vnoise(p * .07), 1. - smoothstep(4., 12., fp));
         float asphaltGrain = mix(.5, vnoise(p * 1.45), 1. - smoothstep(.18, .65, fp * 1.45));
-        vec3 asphalt = vec3(.084, .087, .093) * (.84 + .22 * patchy + .14 * asphaltGrain);
+        float aspCrack = smoothstep(.76, .92, vnoise(p * .28 + 11.4)) * (1. - smoothstep(.5, 2.8, fp));
+        vec3 asphalt = vec3(.084, .087, .093) * (.84 + .22 * patchy + .14 * asphaltGrain - .09 * aspCrack);
         asphalt = mix(asphalt, asphalt * 1.22, onAve);
-        // markings on the avenues: a centre line, dashed lane lines, a line along each kerb
+        // markings on the avenues: amber centre line, dashed lane lines, crisp curb edge lines
         float halfW = max(rd.centre - rd.avenue, 1.);
         vec2 e = vec2(1.5, 0.);
         vec2 grad = vec2(roadAt(p + e.xy).centre - roadAt(p - e.xy).centre, roadAt(p + e.yx).centre - roadAt(p - e.yx).centre);
@@ -492,15 +493,25 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         // where the road bends sharply (bus terminals, junctions) s sweeps round faster than the
         // ground under the pixel: leave dashes and lamp pools out there
         straight *= 1. - smoothstep(1.6, 3., fwidth(s) / max(fp, .05));
+        float laneLocal = fract(rd.centre / 3.4) * 3.4 - 1.7;
+        float rutD = (abs(laneLocal) - .76) / .30;
+        float tireRut = exp(-(rutD * rutD))
+          * step(.45, rd.centre) * step(rd.centre, halfW - .75)
+          * straight * onAve * (1. - smoothstep(1.2, 5.5, fp));
+        asphalt *= 1. - .15 * tireRut;
         float dashAA = max(.04, fp * .08);
         float dash = smoothstep(.45 - dashAA, .5 + dashAA, fract(s / 10.)) * (1. - smoothstep(.95 - dashAA, 1., fract(s / 10.)));
         float lane = abs(fract(rd.centre / 3.4 + .5) - .5) * 3.4;
-        float mark = 0.;
-        mark += 1. - smoothstep(.12 - aa, .12 + aa, rd.centre);
-        mark += (1. - smoothstep(.08 - aa, .08 + aa, lane)) * dash * straight * step(2.5, rd.centre) * step(rd.centre, halfW - 2.);
-        mark += 1. - smoothstep(.08 - aa, .08 + aa, abs(rd.avenue + .7));
-        mark = clamp(mark, 0., 1.) * onAve * fine * min(1., .25 / aa) * (1. - smoothstep(.45, 1.5, fp));
-        vec3 street = mix(asphalt, vec3(.5, .5, .48), mark);
+        float lineFade = onAve * fine * min(1., .25 / aa) * (1. - smoothstep(.45, 1.5, fp));
+        float paintWear = .86 + .14 * asphaltGrain;
+        float centreMark = (1. - smoothstep(.13 - aa, .13 + aa, rd.centre)) * lineFade;
+        float whiteMark = 0.;
+        whiteMark += (1. - smoothstep(.08 - aa, .08 + aa, lane)) * dash * straight * step(2.5, rd.centre) * step(rd.centre, halfW - 2.);
+        whiteMark += 1. - smoothstep(.08 - aa, .08 + aa, abs(rd.avenue + .7));
+        whiteMark = clamp(whiteMark, 0., 1.) * lineFade;
+        float mark = clamp(centreMark + whiteMark, 0., 1.);
+        vec3 street = mix(asphalt, vec3(.48, .48, .46) * paintWear, whiteMark);
+        street = mix(street, vec3(.60, .35, .052) * paintWear, centreMark);
         vec3 paving = mix(vec3(.27,.26,.24),vec3(.16,.145,.12),garden);
         albedo = mix(albedo, paving * (.9 + .2 * patchy), walk * .85);
         albedo = mix(albedo, street, onRoad * .98);

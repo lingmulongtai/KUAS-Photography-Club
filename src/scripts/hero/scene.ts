@@ -1605,6 +1605,7 @@ export function createHero(
   let updateVoxelRoads: ((eye: THREE.Vector3) => void) | null = null;
   let updateVoxelStreetProps: ((eye: THREE.Vector3) => void) | null = null;
   let updateVoxelStreetlife: ((eye: THREE.Vector3) => void) | null = null;
+  let updateJpStreetKit: ((eye: THREE.Vector3) => void) | null = null;
   let disposeVoxelExtras: (() => void) | null = null;
   let disposeVoxelTerrain: (() => void) | null = null;
   let disposeVoxelForest: (() => void) | null = null;
@@ -4306,11 +4307,21 @@ export function createHero(
     // Open the first complete view and enable controls as soon as core meshes, opening aerials, and Frame-1
     // shaders are ready. Stream any outer opening city region (e.g. Tennozan / Kameoka Campus) FIRST
     // at Priority -3 so foreground 3D cities mount within ~1-3 s ahead of distant/core cosmetics.
-    const openingViewCenter = landscapeCenter(VIEW);
+    const shareFreePos =
+      opts.initialShare?.m === 'free' && opts.initialShare.fp
+        ? { x: opts.initialShare.fp[0], z: opts.initialShare.fp[2] }
+        : null;
+    const openingViewCenter = shareFreePos ?? landscapeCenter(VIEW);
     const openingCityRegion = resolveCityRegion(openingViewCenter);
     const openingInCore = isViewInCore(openingViewCenter);
+    const openingLowBasin = Boolean(
+      shareFreePos &&
+        Math.abs(shareFreePos.x) < 12_200 &&
+        Math.abs(shareFreePos.z) < 12_200 &&
+        (opts.initialShare?.fp?.[1] ?? 999) < 260,
+    );
     const coreBridgePrio = openingInCore ? -1 : 2;
-    const coreDecorPrio = openingInCore ? 0 : 2;
+    const coreDecorPrio = openingLowBasin ? -2 : openingInCore ? 0 : 2;
     const openingRegionalPhotoTracked = loading.track(openingRegionalPhoto, 2);
     const shadersReady = Promise.all([Promise.all(earlyPrograms), scenePrograms, streetPrograms]).finally(() => {
       reportShaderProgress(1);
@@ -4486,10 +4497,12 @@ export function createHero(
     let vRoadsHandle: Awaited<ReturnType<typeof voxel.buildRoadsAsync>> | null = null;
     let vPropsHandle: Awaited<ReturnType<typeof voxel.buildStreetPropsAsync>> | null = null;
     let streetlifeHandle: import('./streetlife-atlas').StreetlifeAtlasResult | null = null;
+    let jpStreetKitHandle: import('./japanese-street-kit').JapaneseStreetKitResult | null = null;
     let deferredLandmarksMesh: THREE.Object3D | null = null;
     let vRoadsSavedVis = true;
     let vPropsSavedVis = true;
     let streetlifeSavedVis = true;
+    let jpStreetKitSavedVis = true;
     let carsSavedVis = true;
     let deferredLandmarksSavedVis = true;
     let extrasInReflection = false;
@@ -4500,28 +4513,34 @@ export function createHero(
         if (vRoadsHandle) { vRoadsSavedVis = vRoadsHandle.group.visible; vRoadsHandle.group.visible = false; }
         if (vPropsHandle) { vPropsSavedVis = vPropsHandle.group.visible; vPropsHandle.group.visible = false; }
         if (streetlifeHandle) { streetlifeSavedVis = streetlifeHandle.group.visible; streetlifeHandle.group.visible = false; }
+        if (jpStreetKitHandle) { jpStreetKitSavedVis = jpStreetKitHandle.group.visible; jpStreetKitHandle.group.visible = false; }
         if (cars) { carsSavedVis = cars.group.visible; cars.group.visible = false; }
         if (deferredLandmarksMesh) { deferredLandmarksSavedVis = deferredLandmarksMesh.visible; deferredLandmarksMesh.visible = false; }
       } else {
         if (vRoadsHandle) vRoadsHandle.group.visible = vRoadsSavedVis;
         if (vPropsHandle) vPropsHandle.group.visible = vPropsSavedVis;
         if (streetlifeHandle) streetlifeHandle.group.visible = streetlifeSavedVis;
+        if (jpStreetKitHandle) jpStreetKitHandle.group.visible = jpStreetKitSavedVis;
         if (cars) cars.group.visible = carsSavedVis;
         if (deferredLandmarksMesh) deferredLandmarksMesh.visible = deferredLandmarksSavedVis;
       }
     };
     let vRoadsLoaded = false;
     let vRoadsLoading = false;
+    let vRoadsPromise: Promise<void> | null = null;
     let vPropsDone = false;
     let streetlifeLoaded = false;
     let streetlifeLoading = false;
     let streetlifeDone = false;
+    let jpStreetKitLoaded = false;
+    let jpStreetKitLoading = false;
+    let jpStreetKitDone = false;
     let carsDone = false;
     let lampsDone = openingLampsMounted;
     let railwaysDone = false;
     const maybeReleaseCoreLines = () => {
-      if (vRoadsLoading || streetlifeLoading) return;
-      if (!bridgesDone || !vPropsDone || !streetlifeDone || !carsDone || !lampsDone || !basinTransportDone || !railwaysDone) return;
+      if (vRoadsLoading || streetlifeLoading || jpStreetKitLoading) return;
+      if (!bridgesDone || !vPropsDone || !streetlifeDone || !jpStreetKitDone || !carsDone || !lampsDone || !basinTransportDone || !railwaysDone) return;
       if (!vRoadsLoaded && adaptiveQuality.tier > 0 && !(coarse && adaptiveQuality.preset !== 'ultra')) return;
       if (!hasReleasedStaticBuffers()) return;
       lines.length = 0;
@@ -4532,7 +4551,7 @@ export function createHero(
     const ensureVoxelRoads = () => {
       if (vRoadsLoaded || vRoadsLoading || adaptiveQuality.tier === 0 || (coarse && adaptiveQuality.preset !== 'ultra') || pageHidden) return;
       vRoadsLoading = true;
-      void (async () => {
+      vRoadsPromise = (async () => {
         try {
           const roadLines = lines.length > 0 ? lines.slice() : await withoutTunnels(loadLines(waterFiles));
           await nextAnimationFrame();
@@ -4560,6 +4579,7 @@ export function createHero(
           maybeReleaseCoreLines();
         }
       })();
+      void vRoadsPromise;
     };
     let extrasDisposed = false;
     const ensureStreetlife = () => {
@@ -4637,13 +4657,78 @@ export function createHero(
         }
       })();
     };
+    const ensureJpStreetKit = () => {
+      if (
+        jpStreetKitLoaded ||
+        jpStreetKitLoading ||
+        adaptiveQuality.tier === 0 ||
+        (coarse && adaptiveQuality.preset !== 'ultra') ||
+        pageHidden ||
+        extrasDisposed
+      ) {
+        return;
+      }
+      jpStreetKitLoading = true;
+      void (async () => {
+        try {
+          const { buildJapaneseStreetKitAsync } = await import('./japanese-street-kit');
+          if (vRoadsPromise && !vRoadsHandle) {
+            await vRoadsPromise.catch(() => undefined);
+          }
+          await nextAnimationFrame();
+          const buildTier = adaptiveQuality.tier;
+          if (buildTier === 0 || pageHidden || extrasDisposed) return;
+
+          const kitLines = lines.length > 0 ? lines.slice() : await withoutTunnels(loadLines(waterFiles));
+          if (adaptiveQuality.tier === 0 || pageHidden || extrasDisposed) return;
+
+          const kit = await buildJapaneseStreetKitAsync(env, hf, kitLines, roadHeight, {
+            tier: adaptiveQuality.tier,
+            intersections: vRoadsHandle?.intersections,
+          });
+          if (extrasDisposed || pageHidden) {
+            kit.dispose();
+            return;
+          }
+          await nextAnimationFrame();
+          if (extrasDisposed || pageHidden) {
+            kit.dispose();
+            return;
+          }
+          await prepare(kit.group);
+          if (extrasDisposed || pageHidden) {
+            kit.dispose();
+            return;
+          }
+          kit.setQualityTier(adaptiveQuality.tier);
+          kit.update(camera.position);
+          if (extrasInReflection) {
+            jpStreetKitSavedVis = kit.group.visible;
+            kit.group.visible = false;
+          }
+          jpStreetKitHandle = kit;
+          jpStreetKitLoaded = true;
+          addFrozen(kansaiRoot, kit.group);
+          updateJpStreetKit = kit.update;
+          mustPaint = true;
+        } catch (error) {
+          console.warn('Japanese street kit unavailable', error);
+        } finally {
+          jpStreetKitLoading = false;
+          jpStreetKitDone = true;
+          maybeReleaseCoreLines();
+        }
+      })();
+    };
     setVoxelExtrasTier = (tier: number) => {
       vRoadsHandle?.setQualityTier(tier);
       vPropsHandle?.setQualityTier(tier);
       streetlifeHandle?.setQualityTier(tier);
+      jpStreetKitHandle?.setQualityTier(tier);
       if (tier > 0 && !(coarse && adaptiveQuality.preset !== 'ultra')) {
         if (!vRoadsLoaded && !vRoadsLoading) ensureVoxelRoads();
         if (!streetlifeLoaded && !streetlifeLoading) ensureStreetlife();
+        if (!jpStreetKitLoaded && !jpStreetKitLoading) ensureJpStreetKit();
       } else if (tier === 0 || (coarse && adaptiveQuality.preset !== 'ultra')) {
         maybeReleaseCoreLines();
       }
@@ -4655,6 +4740,9 @@ export function createHero(
       streetlifeHandle?.dispose();
       streetlifeHandle = null;
       updateVoxelStreetlife = null;
+      jpStreetKitHandle?.dispose();
+      jpStreetKitHandle = null;
+      updateJpStreetKit = null;
     };
 
     // Priority 0a: Deferred Kyoto landmark compounds (pre-baked VXB1 incl. Katsura Station -> 0ms live voxelization).
@@ -4695,14 +4783,17 @@ export function createHero(
       deferredLandmarkParts.length = 0;
     });
 
-    // Priority 0b: Raised 3D voxel roads (cooperatively sliced <= 3ms; skipped on Tier 0 & mobile-safe where 2D road SDF suffices).
+    // Priority 0b: Raised 3D voxel roads + Wave Q Japanese street kit (both kick off asynchronously without blocking queue).
     schedulePostOpenUpgrade(async () => {
       if (adaptiveQuality.tier === 0 || (coarse && adaptiveQuality.preset !== 'ultra')) {
+        jpStreetKitDone = true;
         maybeReleaseCoreLines();
         return;
       }
       ensureVoxelRoads();
+      ensureJpStreetKit();
     }, coreDecorPrio, false, () => {
+      jpStreetKitDone = true;
       maybeReleaseCoreLines();
     });
 
@@ -13272,6 +13363,7 @@ export function createHero(
         updateVoxelRoads?.(camera.position);
         updateVoxelStreetProps?.(camera.position);
         updateVoxelStreetlife?.(camera.position);
+        updateJpStreetKit?.(camera.position);
         updateVoxelForestView?.(camera, birdFlying ? { speed: liveFlightSpeed, agl: camAglNow, fastFlight: liveFastFlight } : undefined);
       }
       updateDynamicSceneMatrices(scene);
