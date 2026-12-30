@@ -505,7 +505,7 @@ function pushApronFloodlight(
   const anchorY = baseYAt(f, along, across);
   addLight(b, toWorldFixedY(f, along, across, anchorY + height + 0.8), lampCol, 6.8, 0);
   if (glowRadius > 0) {
-    pushApronGlow(b, f, along, across, glowRadius * 1.45, glowRadius * 1.45, [lampCol[0] * 0.24, lampCol[1] * 0.21, lampCol[2] * 0.16], 0.55);
+    pushApronGlow(b, f, along, across, glowRadius * 1.55, glowRadius * 1.55, [lampCol[0] * 0.36, lampCol[1] * 0.31, lampCol[2] * 0.23], 0.55);
   }
 }
 
@@ -691,6 +691,7 @@ function pushRunway(
     }
   }
   // 2. Dense Runway Centerline Lights (RCL every 30 m: white -> alternating ruby-red/white last 900 m -> ruby-red last 300 m)
+  // Plus directional forward-cast asphalt light pools every 90 m merged into the shared apron-glow draw call (0 extra draw calls!)
   const clStep = 30;
   let clIdx = 0;
   for (let s = -halfL + 30; s <= halfL - 30; s += clStep, clIdx++) {
@@ -699,6 +700,15 @@ function pushRunway(
       ? [1.0, 0.10, 0.06]
       : (distFromEnd < 900 && clIdx % 2 === 1) ? [1.0, 0.14, 0.08] : [0.98, 0.98, 0.94];
     addLight(b, toWorld(f, s, 0, y + 0.95), clRgb, 3.4, 0);
+    if (clIdx % 3 === 0) {
+      const poolRgb: RGB = distFromEnd < 300
+        ? [0.46, 0.09, 0.06]
+        : [0.34, 0.31, 0.25];
+      pushApronGlow(b, f, s, 0, 52, 14.5, poolRgb, y + 0.27);
+    }
+  }
+  for (const dir of [-1, 1] as const) {
+    pushApronGlow(b, f, dir * (halfL - 6), 0, 18, width * 0.92, [0.08, 0.38, 0.18], y + 0.28);
   }
 
   // 3. Vivid emerald threshold wing bars + ruby end lights + TDZ bars + ICAO PAPI + ALSF-II Approach Lights
@@ -824,20 +834,89 @@ function pushTaxiway(
   const spanAcross = Math.abs(across - runwayAcross);
   const signToTaxi = across >= runwayAcross ? 1 : -1;
   const holdContrast: RGB = [0.075, 0.080, 0.088];
+  const holdRedPaint: RGB = [0.74, 0.13, 0.11];
+  const pushOrientedRibbon = (
+    a0: number,
+    c0: number,
+    a1: number,
+    c1: number,
+    ribbonW: number,
+    yOff: number,
+    rgb: RGB,
+    surf = SURF.plain,
+  ) => {
+    const da = a1 - a0;
+    const dc = c1 - c0;
+    const segL = Math.hypot(da, dc);
+    if (segL < 0.2) return;
+    const na = (-dc / segL) * (ribbonW * 0.5);
+    const nc = (da / segL) * (ribbonW * 0.5);
+    const p0 = toWorld(f, a0 + na, c0 + nc, yOff);
+    const p1 = toWorld(f, a0 - na, c0 - nc, yOff);
+    const p2 = toWorld(f, a1 - na, c1 - nc, yOff);
+    const p3 = toWorld(f, a1 + na, c1 + nc, yOff);
+    pushQuad(b, p0, p1, p2, p3, rgb, 0, 0, surf);
+  };
+  const pushTaxiFilletCurves = (
+    connAlong: number,
+    junctionAcross: number,
+    enterDirAcross: number,
+    radiusM: number,
+    drawAsphalt: boolean,
+  ) => {
+    const r = Math.min(radiusM, Math.max(12, spanAcross * 0.32));
+    for (const alongDir of [-1, 1] as const) {
+      if (Math.abs(connAlong + alongDir * (r + 14)) > halfL) continue;
+      if (drawAsphalt) {
+        // 45-deg chamfered asphalt junction fillet apron pad (0 extra draw calls)
+        const p0 = toWorld(f, connAlong + alongDir * 11.5, junctionAcross, y + 0.078);
+        const p1 = toWorld(f, connAlong + alongDir * (11.5 + r * 0.88), junctionAcross, y + 0.078);
+        const p2 = toWorld(f, connAlong + alongDir * (11.5 + r * 0.38), junctionAcross + enterDirAcross * (r * 0.44), y + 0.078);
+        const p3 = toWorld(f, connAlong + alongDir * 11.5, junctionAcross + enterDirAcross * (r * 0.92), y + 0.078);
+        pushQuad(b, p0, p1, p2, p3, taxiAsphalt, 0, 0, SURF.asphalt);
+      }
+      // Smooth 4-segment quadratic Bezier yellow lead-in / lead-out taxiway arc
+      const pStartA = connAlong;
+      const pStartC = junctionAcross + enterDirAcross * r;
+      const pCtrlA = connAlong;
+      const pCtrlC = junctionAcross;
+      const pEndA = connAlong + alongDir * r;
+      const pEndC = junctionAcross;
+      let prevA = pStartA;
+      let prevC = pStartC;
+      for (let seg = 1; seg <= 4; seg++) {
+        const t = seg / 4;
+        const omt = 1 - t;
+        const curA = omt * omt * pStartA + 2 * omt * t * pCtrlA + t * t * pEndA;
+        const curC = omt * omt * pStartC + 2 * omt * t * pCtrlC + t * t * pEndC;
+        pushOrientedRibbon(prevA, prevC, curA, curC, 0.82, y + 0.152, yellow);
+        prevA = curA;
+        prevC = curC;
+      }
+    }
+  };
   for (const s of connectors) {
     if (drawPavement) {
       pushStripTop(b, f, s, midAcross, y + 0.08, 25, spanAcross, taxiAsphalt, 0, SURF.asphalt);
       pushStripTop(b, f, s, midAcross, y + 0.14, 0.8, spanAcross - 12, yellow);
-      // ICAO Pattern-A Runway Holding Position double solid + double dashed yellow bars
+      // Curved yellow lead-in/lead-out fillets at the parallel taxiway junction (and runway turnoff!)
+      pushTaxiFilletCurves(s, across, -signToTaxi, 26, true);
+      if (Math.abs(runwayAcross) < 1) {
+        pushTaxiFilletCurves(s, runwayAcross, signToTaxi, 28, false);
+      }
+      // ICAO Pattern-A Runway Holding Position double solid + double dashed yellow bars + painted red mandatory hold-short warning strip
       if (wigwags && Math.abs(runwayAcross) < 1) {
         const holdAcross = runwayAcross + signToTaxi * 68;
-        pushStripTop(b, f, s, holdAcross, y + 0.12, 24, 4.6, holdContrast, 0, SURF.asphalt);
+        pushStripTop(b, f, s, holdAcross, y + 0.12, 24, 4.8, holdContrast, 0, SURF.asphalt);
         pushStripTop(b, f, s, holdAcross + signToTaxi * 1.15, y + 0.17, 22, 0.52, yellow);
         pushStripTop(b, f, s, holdAcross + signToTaxi * 0.38, y + 0.17, 22, 0.52, yellow);
         for (const dx of [-7.4, 0, 7.4]) {
           pushStripTop(b, f, s + dx, holdAcross - signToTaxi * 0.42, y + 0.17, 5.2, 0.52, yellow);
           pushStripTop(b, f, s + dx, holdAcross - signToTaxi * 1.18, y + 0.17, 5.2, 0.52, yellow);
         }
+        // Vivid ICAO red painted asphalt mandatory hold-short marking boxes on taxiway side of hold bar
+        pushStripTop(b, f, s - 6.2, holdAcross + signToTaxi * 4.4, y + 0.162, 6.4, 3.2, holdRedPaint);
+        pushStripTop(b, f, s + 6.2, holdAcross + signToTaxi * 4.4, y + 0.162, 6.4, 3.2, holdRedPaint);
       }
     }
     const steps = Math.max(3, Math.round(spanAcross / 28));
@@ -1234,6 +1313,7 @@ function createAirportSolidMaterial(env: Env): THREE.ShaderMaterial {
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${CLOUD_SHADOW_GLSL}
+      uniform float uWetness;
       varying vec3 vWorld, vNormal, vColor;
       varying float vEmit, vGlass, vSurf;
       void main(){
@@ -1244,6 +1324,8 @@ function createAirportSolidMaterial(env: Env): THREE.ShaderMaterial {
         float fp = max(length(dFdx(p)), length(dFdy(p)));
         float windowBand = 1.;
         float bayLit = 1.;
+        float slabSeam = 0.;
+        float floorGrad = 1.;
 
         if (sf == 1.) {
           // Grooved runway/taxiway asphalt: fine aggregate grain + subtle weathering patches
@@ -1255,7 +1337,8 @@ function createAirportSolidMaterial(env: Env): THREE.ShaderMaterial {
           vec2 cell = fract(p / 12.);
           float edge = min(min(cell.x, 1. - cell.x), min(cell.y, 1. - cell.y));
           float seamFade = 1. - smoothstep(.35, 1.8, fp / 12. * 14.);
-          float seam = 1. - smoothstep(0., .035, edge) * seamFade * .16;
+          slabSeam = (1. - smoothstep(0., .045, edge)) * seamFade;
+          float seam = 1. - slabSeam * .18;
           float stain = mix(.5, vnoise(p * .035), 1. - smoothstep(4., 18., fp));
           baseCol *= (.86 + .24 * stain) * seam;
         } else if (sf == 3.) {
@@ -1272,18 +1355,20 @@ function createAirportSolidMaterial(env: Env): THREE.ShaderMaterial {
           float blk = mix(.5, vnoise(vec2(p.x + p.y, vWorld.y * 2.2) * .45), 1. - smoothstep(.5, 3., fp));
           baseCol *= .78 + .42 * blk;
         } else if (sf == 5.) {
-          // Architectural terminal glass curtain wall: linear deep glazing + mullions + warm uLit interior bays
+          // Architectural terminal glass curtain wall: multi-story concourse bands, dark floor slabs & warm backlit bays
           float along = abs(n.x) > abs(n.z) ? p.y : p.x;
           float fy = fract(vWorld.y / 4.2);
-          float fx = fract(along / 3.4);
-          float bayX = floor(along / 3.4);
+          float fx = fract(along / 3.2);
+          float bayX = floor(along / 3.2);
           float bayY = floor(vWorld.y / 4.2);
           float bayRnd = hash12(vec2(bayX, bayY + 7.3));
-          float spandrel = smoothstep(.12, .22, fy) * (1. - smoothstep(.84, .92, fy));
-          float mullion = smoothstep(.04, .10, fx) * (1. - smoothstep(.90, .96, fx));
-          bayLit = smoothstep(0., .24, uLit - bayRnd * .55 + .24);
-          windowBand = mix(.35, .95, spandrel * mullion);
-          baseCol = mix(vec3(.20, .22, .25), pow(baseCol, vec3(2.0)), windowBand);
+          float spandrel = smoothstep(.14, .23, fy) * (1. - smoothstep(.85, .93, fy));
+          float mullion = smoothstep(.045, .105, fx) * (1. - smoothstep(.895, .955, fx));
+          // Active departure concourses stay brightly lit across most bays with natural occupancy variation
+          bayLit = smoothstep(0., .24, max(uLit, .42) - bayRnd * .42 + .34);
+          floorGrad = mix(.72, 1.18, smoothstep(.20, .82, fy));
+          windowBand = mix(.18, .98, spandrel * mullion);
+          baseCol = mix(vec3(.18, .20, .23), pow(baseCol, vec3(2.0)), windowBand);
         } else if (sf == 6.) {
           // Corrugated steel hangar cladding & roof ribs in calibrated linear reflectance
           float rib = .5 + .5 * sin((p.x + p.y) * 1.4) * (1. - smoothstep(.4, 2.5, fp));
@@ -1295,31 +1380,68 @@ function createAirportSolidMaterial(env: Env): THREE.ShaderMaterial {
           baseCol *= .76 + .30 * streak + .16 * micro;
         }
 
+        // Winter plowed-airfield differentiation: keep grass infields bright white with snow while
+        // plowing active runways, taxiways & touchdown rubber into dark wet brine asphalt with subtle windblown drifts!
+        float effSnow = uSnow * uSnowLatScale;
+        float snowAmt = 0.;
+        float plowedWet = 0.;
+        if (effSnow > .001) {
+          float rawSnow = snowCoverAt(n, vWorld, 0.);
+          if (sf == 3.) {
+            // Unplowed airfield turf/infield carries full thick winter snow blanket
+            snowAmt = clamp(rawSnow * 1.18 + effSnow * .22 * smoothstep(.5, .95, n.y), 0., 1.);
+          } else if (sf == 1. || sf == 7.) {
+            // Plowed runways & taxiways: clear ~86% of snow into dark wet de-iced asphalt with wispy snow drifts
+            float drift = smoothstep(.50, .86, vnoise(p * .026 + 7.4) * .65 + vnoise(p * .085 - 3.1) * .35);
+            snowAmt = rawSnow * (.05 + .22 * drift);
+            plowedWet = smoothstep(.08, .55, effSnow) * (1. - snowAmt * 1.4);
+          } else if (sf == 2.) {
+            // Concrete aprons: cleared gate stands with subtle slush clinging along 12 m slab seams
+            snowAmt = rawSnow * (.15 + .24 * slabSeam);
+            plowedWet = smoothstep(.10, .60, effSnow) * .55 * (1. - snowAmt);
+          } else {
+            // Markings, jetbridges, roofs & signs keep painted numbers and yellow lines cleanly readable
+            snowAmt = rawSnow * (n.y > .85 ? .16 : .06);
+          }
+        }
+        float surfWet = clamp(max(uWetness, plowedWet), 0., 1.);
+        vec3 surfAlb = snowAmt > .005 ? snowMixAlbedo(baseCol, vWorld, snowAmt) : baseCol;
+        if (sf == 1. || sf == 7. || sf == 2.) {
+          // Wet/brine-treated runways & concrete aprons deepen cleanly like wet real-world tarmac
+          surfAlb *= 1. - surfWet * (sf == 2. ? .16 : .28);
+        }
+
         float sh = cloudShadow(vWorld);
-        vec3 lit = shade(seasonalSurface(baseCol, n, vWorld), n, vWorld, sh);
-        if (sf == 1. || sf == 7.) {
-          // Subtle grazing sky reflection & low-sun runway sheen along grooved asphalt and tire-polished rubber
+        vec3 lit = shade(surfAlb, n, vWorld, sh);
+        if (sf == 1. || sf == 7. || sf == 2.) {
+          // Grazing sky/sun/moon wet runway reflection sheen (stronger on plowed winter & rainy tarmac!)
           vec3 vA = normalize(vWorld - cameraPosition);
           vec3 rA = reflect(vA, n);
           vec3 rAn = normalize(vec3(rA.x, max(rA.y, .02), rA.z));
-          float fresA = (.018 + .17 * pow(1. - clamp(dot(-vA, n), 0., 1.), 4.2)) * (1. - uSnow * uSnowLatScale * .75);
-          float sheenPow = sf == 7. ? 42. : 24.;
-          float sunSheen = pow(max(dot(rAn, uSunDir), 0.), sheenPow) * smoothstep(.01, .28, uSunDir.y) * (sf == 7. ? .26 : .16);
-          lit += (skyColor(rAn) * .20 + uSunLight * sh * sunSheen) * fresA;
+          float fresBase = pow(1. - clamp(dot(-vA, n), 0., 1.), mix(4.2, 3.0, surfWet));
+          float wetBoost = mix(1., sf == 2. ? 1.85 : 2.55, surfWet);
+          float fresA = (.018 + .18 * fresBase) * wetBoost * (1. - snowAmt * .82);
+          float sheenPow = mix(sf == 7. ? 42. : 24., 64., surfWet);
+          float sunSheen = pow(max(dot(rAn, uSunDir), 0.), sheenPow) * smoothstep(.01, .28, uSunDir.y) * mix(sf == 7. ? .26 : .16, .48, surfWet);
+          float moonSheen = pow(max(dot(rAn, uMoonDir), 0.), 40.) * smoothstep(.02, .22, uMoonDir.y) * .35 * surfWet;
+          lit += (skyColor(rAn) * mix(.20, .38, surfWet) + uSunLight * sh * sunSheen + uMoonLight * moonSheen) * fresA;
         }
         if (vGlass > .05) {
           vec3 v = normalize(vWorld - cameraPosition);
           vec3 r = reflect(v, n);
           r.y = clamp(r.y + .06, -.05, 1.);
           vec3 rn = normalize(r);
-          float fres = .08 + .32 * pow(1. - clamp(dot(-v, n), 0., 1.), 3.4);
+          float fres = .08 + .34 * pow(1. - clamp(dot(-v, n), 0., 1.), 3.4);
           lit += skyColor(rn) * fres * vGlass * windowBand;
           lit += uSunLight * sh * pow(max(dot(rn, uSunDir), 0.), 52.) * .42 * vGlass * windowBand;
         }
         float isTerminalGlass = (sf == 5. && vEmit < .95) ? 1. : 0.;
-        float litScale = mix(1., (.26 + .74 * clamp(uLit, 0., 1.)) * (.45 + .75 * bayLit), isTerminalGlass);
-        vec3 emitCol = mix(vec3(1., .80, .50), vec3(.72, .86, 1.), vGlass * mix(.45, .16, isTerminalGlass));
-        vec3 emit = emitCol * vEmit * (.20 + .26 * windowBand) * uCity * litScale;
+        float litScale = mix(1., (.42 + .58 * clamp(uLit, 0., 1.)) * (.52 + .68 * bayLit) * floorGrad, isTerminalGlass);
+        vec3 warmConcourse = vec3(1.0, .74, .34);
+        vec3 coolTower = vec3(.72, .88, 1.0);
+        vec3 emitCol = mix(mix(vec3(1., .80, .50), coolTower, vGlass * .45), warmConcourse, isTerminalGlass);
+        float emitBand = mix(.22 + .26 * windowBand, .08 + .72 * windowBand, isTerminalGlass);
+        vec3 emit = emitCol * vEmit * emitBand * uCity * litScale;
         gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.);
       }
     `,
@@ -1359,11 +1481,13 @@ function createAirportApronGlowMaterial(env: Env): THREE.ShaderMaterial {
       void main(){
         float r2 = dot(vUv, vUv);
         if (r2 > 1.) discard;
-        float falloff = exp(-r2 * 3.4) * (1. - smoothstep(.62, 1., r2));
+        float core = exp(-r2 * 6.5);
+        float broad = exp(-r2 * 2.4);
+        float falloff = (.48 * core + .52 * broad) * (1. - smoothstep(.62, 1., r2));
         float night = smoothstep(.04, .42, uCity);
         float dist = length(vWorld - cameraPosition);
         float distFade = 1. - smoothstep(4500., 12500., dist);
-        vec3 col = vColor * falloff * night * distFade * .20;
+        vec3 col = vColor * falloff * night * distFade * .38;
         gl_FragColor = vec4(col, 1.);
       }
     `,
@@ -1666,6 +1790,15 @@ function pushKansaiApronGateRow(
     pushStripTop(b, apronF, standAlong, eraMidAcross + eraHalfAcross, 0.132, eraHalfAlong * 2, 0.38, apronRed);
     pushStripTop(b, apronF, standAlong, eraMidAcross - eraHalfAcross, 0.132, eraHalfAlong * 2, 0.38, apronRed);
 
+    // Illuminated yellow gate-stand number placard box beside docking stand (like 218L / 18 in SkyHaul!)
+    pushBox(b, apronF, standAlong + 7.5, dockAcross - taxiSide * 1.4, 0.0, 2.8, 0.65, 1.35, lineContrast, { skipBottom: true });
+    pushBox(b, apronF, standAlong + 7.5, dockAcross - taxiSide * 1.78, 0.20, 2.35, 0.14, 0.92, apronYellow, {
+      emit: 0.78,
+      skipBottom: true,
+    });
+    // Warm overhead gate floodlight pool illuminating concrete stand & parked jet at night
+    pushApronGlow(b, apronF, standAlong, eraMidAcross, 52, 46, [0.28, 0.23, 0.15], 0.32);
+
     pushGateSupportEquipment(b, apronF, standAlong, dockAcross, taxiSide, seedOffset + i);
   }
 }
@@ -1957,6 +2090,15 @@ function pushProceduralTerminalComplex(
     pushStripTop(b, f, standAlong + eraHalfAlong, eraMidAcross, 0.132, 0.38, eraDepth, apronRed);
     pushStripTop(b, f, standAlong, eraMidAcross + eraHalfAcross, 0.132, eraHalfAlong * 2, 0.38, apronRed);
     pushStripTop(b, f, standAlong, eraMidAcross - eraHalfAcross, 0.132, eraHalfAlong * 2, 0.38, apronRed);
+
+    // Illuminated yellow gate stand number sign board facing approaching aircraft
+    pushBox(b, f, standAlong + 7.5, dockAcross - taxiSide * 1.8, 0.0, 2.8, 0.65, 1.35, lineContrast, { skipBottom: true });
+    pushBox(b, f, standAlong + 7.5, dockAcross - taxiSide * 2.18, 0.20, 2.35, 0.14, 0.92, apronYellow, {
+      emit: 0.78,
+      skipBottom: true,
+    });
+    // Warm overhead gate floodlight pool illuminating concrete stand & parked jet at night
+    pushApronGlow(b, f, standAlong, eraMidAcross, 54, 48, [0.30, 0.24, 0.16], 0.42);
 
     // Warm stand guidance light right at the jetbridge nose + ramp GSE support vehicles (0 extra draw calls!)
     const standAnchorY = baseYAt(f, along, dockAcross);
