@@ -365,8 +365,8 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
           float ph1 = min(hg(mu, .36) * .68 + hg(mu, -.12) * .32, 2.2);
           float ph2 = min(hg(mu, .17) * .68 + hg(mu, -.06) * .32, 1.8);
           float storm = clamp(uStormDark, 0., 1.);
-          float towerBoost = (isStyle(4.) ? 1.06 : isStyle(3.) ? .98 : isStyle(5.) ? .48 : .92) * mix(1., .30, storm);
-          float bellyFloor = mix((isStyle(3.) || isStyle(4.)) ? .40 : .38, .12, storm);
+          float towerBoost = (isStyle(4.) ? 1.08 : isStyle(3.) ? 1.00 : isStyle(5.) ? .50 : .96) * mix(1., .30, storm);
+          float bellyFloor = mix((isStyle(3.) || isStyle(4.)) ? .34 : .31, .12, storm);
           vec3 skyTintLo = mix(uHorizon, uZenith, .54);
           vec3 skyTintHi = mix(uHorizon, uZenith, .76);
           // Cloud Atlas 2.0 twilight coral/lavender + Neural Clouds daytime warm-crest / cool-hollow split
@@ -516,13 +516,13 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
 
             // Frontal relief shoulder preserves crisp billow sculpting when sun is behind camera
             float crestFactor = smoothstep(.15, .85, beer * (.55 + .45 * hn));
-            float shoulder = mix(1.0, mix(.74, 1.06, crestFactor), frontRel * .58);
+            float shoulder = mix(1.0, mix(.72, 1.08, crestFactor), frontRel * .62);
             vec3 scatterTint = mix(shadowSunsetTint, crestSunsetTint, crestFactor);
-            vec3 sun = uCloudLight * scatterTint * (sunScatter * towerBoost * shoulder);
+            vec3 sun = uCloudLight * scatterTint * (sunScatter * towerBoost * shoulder * (1. + .22 * crestFactor * dayAiry));
             // Universal optical-depth-gated backlit silver-lining rim on thin cumulus fringes (pure ALU, 0 extra samples)
             if (backlitRimPhase > .005) {
               float rimEdge = exp(-od * 1.12) * (1. - exp(-d * 3.4));
-              sun += uCloudLight * crestSunsetTint * (rimEdge * backlitRimPhase * .42);
+              sun += uCloudLight * crestSunsetTint * (rimEdge * backlitRimPhase * .54);
             }
 
             // Ambient sky illumination: bright sunlit crowns and cool blue-grey / twilight lavender bellies;
@@ -579,10 +579,10 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
 
         float lowA = 1. - T;
         if (wSum > 0.){
-          // Distant clouds blend smoothly into aerial perspective haze; high-altitude cruise sees farther cleanly.
+          // Distant clouds blend smoothly into aerial perspective haze; keep mid-range cumulus crisp & sculptural.
           float dist = distSum / wSum;
           float altHazeScale = mix(1.0, 2.35, highCruise);
-          float haze = smoothstep(7000. * altHazeScale, 36000. * altHazeScale, dist) * .82;
+          float haze = smoothstep(12500. * altHazeScale, 42000. * altHazeScale, dist) * .66;
           vec3 hc = hazeColor(rd);
           L = mix(L, hc * lowA, haze);
           float fade = 1. - smoothstep(effFar * .58, effFar, dist);
