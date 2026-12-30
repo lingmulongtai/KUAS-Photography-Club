@@ -66,6 +66,11 @@ function buildSakuraCanopyTemplate(): THREE.BufferGeometry {
     src.dispose();
   };
 
+  // Ground-rooted slender dark cherry trunk (fits neatly inside voxel-trees trunks and grounds standalone canal cherries)
+  const trunk = new THREE.CylinderGeometry(0.13, 0.19, 2.55, 5);
+  trunk.translate(0, 1.275, 0);
+  append(trunk, 0);
+
   // Sculpted overarching dark cherry branches fanning from crown fork (y = 2.6..4.8 m)
   const branchSpecs: [number, number, number, number, number][] = [
     [0.0, 0.55, 0.0, 2.5, 0.14],
@@ -144,9 +149,10 @@ export const SAKURA_CANOPY_VS = /* glsl */ `
     vec3 p = position * aTreeMeta.x;
     vec3 n = normal;
 
-    // Gentle spring breeze sway on outer blossom clusters (freezes cleanly under World Freeze via uTime)
+    // Gentle spring breeze sway on outer blossom clusters (periodic uTime wrap avoids float32 drift)
     if (aPart > 0.5) {
-      float sway = sin(uTime * 1.15 + aTreeMeta.y * 6.28318 + p.x * 0.6) * 0.09 * clamp((p.y - 2.2) * 0.4, 0.0, 1.0);
+      float tWrap = mod(uTime, 6283.1853);
+      float sway = sin(tWrap * 1.15 + aTreeMeta.y * 6.28318 + p.x * 0.6) * 0.09 * clamp((p.y - 2.2) * 0.4, 0.0, 1.0);
       p.x += sway;
       p.z += sway * 0.6;
     }
@@ -183,7 +189,12 @@ export const SAKURA_CANOPY_FS = /* glsl */ `
     if (springVis <= 0.01) discard;
 
     vec3 n = vNormalW * inversesqrt(max(dot(vNormalW, vNormalW), 1e-6));
-    if (!gl_FrontFacing) n = -n;
+    if (vPart < 0.5) {
+      if (!gl_FrontFacing) n = -n;
+    } else {
+      // Upward-biased translucent blossom canopy normal so street-level views looking up stay airy & sunlit
+      n = normalize(vec3(n.x * 0.45, max(abs(n.y), 0.72), n.z * 0.45));
+    }
 
     vec3 alb;
     if (vPart < 0.5) {
@@ -198,26 +209,26 @@ export const SAKURA_CANOPY_FS = /* glsl */ `
       float clusterB = vnoise(vUv * 18.0 - vec2(vSeed * 11.7, vSeed * 23.1));
       float mask = (1.0 - smoothstep(0.18, 0.48, r)) * (0.45 + 0.55 * clusterA) + clusterB * 0.34;
       if (mask < mix(0.62, 0.42, springVis)) discard;
-      // Soft pearl-pink petal variation from inner blush to sunlit ivory-pink tips
-      alb = mix(vec3(0.84, 0.60, 0.68), vec3(0.97, 0.85, 0.89), smoothstep(0.35, 0.88, clusterB));
+      // Physically calibrated linear pearl-pink petal variation (stays safely below bloom threshold)
+      alb = mix(vec3(0.54, 0.38, 0.44), vec3(0.74, 0.61, 0.66), smoothstep(0.35, 0.88, clusterB));
     }
 
     vec3 toCam = cameraPosition - vWorld;
     vec3 viewDir = toCam * inversesqrt(max(dot(toCam, toCam), 1e-6));
-    float ndl = max(dot(n, uSunDir), 0.0);
-    vec3 lit = alb * (skyLight(n) * 0.92 + uSunLight * ndl * 0.72 + uMoonLight * max(dot(n, uMoonDir), 0.0));
+    float ndl = vPart > 0.5 ? clamp(dot(n, uSunDir) * 0.5 + 0.5, 0.0, 1.0) : max(dot(n, uSunDir), 0.0);
+    vec3 lit = alb * (skyLight(n) * 0.90 + uSunLight * ndl * 0.66 + uMoonLight * max(dot(n, uMoonDir), 0.0));
 
     if (vPart > 0.5) {
-      // Delicate backlit petal translucency + warm yozakura underside bounce at night (bloom-safe!)
+      // Delicate backlit petal translucency + warm yozakura underside bounce strictly below night bloom (0.14)
       float backDot = max(dot(-viewDir, uSunDir), 0.0);
       float sss = (0.28 + 0.72 * backDot * backDot) * smoothstep(0.02, 0.32, uSunDir.y);
-      lit += uSunLight * alb * vec3(1.06, 0.90, 0.96) * (sss * 0.30);
+      lit += uSunLight * alb * vec3(1.06, 0.90, 0.96) * (sss * 0.28);
       float luma = dot(lit, vec3(0.2126, 0.7152, 0.0722));
       if (luma > 0.88) {
-        float soft = 0.88 + (0.15 * (luma - 0.88)) / (0.15 + (luma - 0.88));
+        float soft = 0.88 + (0.14 * (luma - 0.88)) / (0.14 + (luma - 0.88));
         lit *= soft / max(luma, 1e-4);
       }
-      lit += alb * vec3(0.32, 0.17, 0.16) * smoothstep(0.18, 0.82, uCity) * 0.65;
+      lit += alb * vec3(0.16, 0.09, 0.085) * smoothstep(0.20, 0.84, uCity) * 0.46;
     }
 
     vec3 col = applyHaze(lit, vec3(0.0), vWorld);
@@ -233,6 +244,7 @@ export const SAKURA_CANOPY_FS = /* glsl */ `
  *   - Vermilion lacquered wooden canal bridge railings (朱色欄干) along Gion Shirakawa & Philosopher's Path
  */
 export const GION_PROPS_VS = /* glsl */ `
+  attribute vec3 aAnchor;
   attribute vec3 aColor;
   attribute float aEmit;
 
@@ -244,16 +256,18 @@ export const GION_PROPS_VS = /* glsl */ `
   varying float vEmit;
 
   void main() {
-    vec4 wp = modelMatrix * vec4(position, 1.0);
-    float d = length(wp.xyz - cameraPosition);
+    // Per-prop anchor culling guarantees all 3 vertices of every triangle cull atomically (zero stretched shards)
+    vec3 anchorW = (modelMatrix * vec4(aAnchor, 1.0)).xyz;
+    float d = length(anchorW - cameraPosition);
     if (d > uPropsMaxDist) {
       gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-      vWorld = wp.xyz;
+      vWorld = anchorW;
       vNormalW = vec3(0.0, 1.0, 0.0);
       vColor = aColor;
       vEmit = 0.0;
       return;
     }
+    vec4 wp = modelMatrix * vec4(position, 1.0);
     vec3 rawN = mat3(modelMatrix) * normal;
     vWorld = wp.xyz;
     vNormalW = rawN * inversesqrt(max(dot(rawN, rawN), 1e-6));
@@ -286,6 +300,7 @@ export const GION_PROPS_FS = /* glsl */ `
 
 interface PropBuilder {
   positions: number[];
+  anchors: number[];
   normals: number[];
   colors: number[];
   emits: number[];
@@ -297,6 +312,7 @@ interface PropBuilder {
 function appendPropGeo(
   b: PropBuilder,
   geo: THREE.BufferGeometry,
+  anchor: readonly [number, number, number],
   color: readonly [number, number, number],
   emit = 0,
 ): void {
@@ -305,6 +321,7 @@ function appendPropGeo(
   const idx = geo.getIndex();
   for (let i = 0; i < p.count; i++) {
     b.positions.push(p.getX(i), p.getY(i), p.getZ(i));
+    b.anchors.push(anchor[0], anchor[1], anchor[2]);
     b.normals.push(n.getX(i), n.getY(i), n.getZ(i));
     b.colors.push(color[0], color[1], color[2]);
     b.emits.push(emit);
@@ -319,6 +336,7 @@ function appendPropGeo(
 }
 
 function addAndonLantern(b: PropBuilder, x: number, y: number, z: number, yaw: number): void {
+  const anchor: [number, number, number] = [x, y + 1.2, z];
   const cedar: [number, number, number] = [0.14, 0.09, 0.06];
   const washi: [number, number, number] = [0.82, 0.75, 0.60];
   const roof: [number, number, number] = [0.09, 0.085, 0.08];
@@ -326,21 +344,22 @@ function addAndonLantern(b: PropBuilder, x: number, y: number, z: number, yaw: n
   const post = new THREE.BoxGeometry(0.14, 1.95, 0.14);
   post.rotateY(yaw);
   post.translate(x, y + 0.975, z);
-  appendPropGeo(b, post, cedar, 0);
+  appendPropGeo(b, post, anchor, cedar, 0);
 
   const paper = new THREE.BoxGeometry(0.34, 0.48, 0.34);
   paper.rotateY(yaw);
   paper.translate(x, y + 2.18, z);
-  appendPropGeo(b, paper, washi, 0.64);
+  appendPropGeo(b, paper, anchor, washi, 0.64);
 
   const cap = new THREE.ConeGeometry(0.38, 0.22, 4);
   cap.rotateY(yaw + Math.PI * 0.25);
   cap.translate(x, y + 2.53, z);
-  appendPropGeo(b, cap, roof, 0);
+  appendPropGeo(b, cap, anchor, roof, 0);
   b.count++;
 }
 
 function addTeahouseShogiAndWagasa(b: PropBuilder, x: number, y: number, z: number, yaw: number): void {
+  const anchor: [number, number, number] = [x, y + 1.2, z];
   const cedar: [number, number, number] = [0.15, 0.095, 0.06];
   const mosenRed: [number, number, number] = [0.56, 0.075, 0.085];
   const wagasaRed: [number, number, number] = [0.64, 0.09, 0.10];
@@ -349,21 +368,21 @@ function addTeahouseShogiAndWagasa(b: PropBuilder, x: number, y: number, z: numb
   const legs = new THREE.BoxGeometry(1.45, 0.38, 0.56);
   legs.rotateY(yaw);
   legs.translate(x, y + 0.19, z);
-  appendPropGeo(b, legs, cedar, 0);
+  appendPropGeo(b, legs, anchor, cedar, 0);
 
   const cloth = new THREE.BoxGeometry(1.52, 0.08, 0.62);
   cloth.rotateY(yaw);
   cloth.translate(x, y + 0.41, z);
-  appendPropGeo(b, cloth, mosenRed, 0);
+  appendPropGeo(b, cloth, anchor, mosenRed, 0);
 
   // Traditional Japanese bamboo & oil-paper parasol (和傘)
   const pole = new THREE.CylinderGeometry(0.032, 0.036, 2.35, 6);
   pole.translate(x, y + 1.18, z);
-  appendPropGeo(b, pole, cedar, 0);
+  appendPropGeo(b, pole, anchor, cedar, 0);
 
   const umbrella = new THREE.ConeGeometry(1.18, 0.34, 12);
   umbrella.translate(x, y + 2.38, z);
-  appendPropGeo(b, umbrella, wagasaRed, 0);
+  appendPropGeo(b, umbrella, anchor, wagasaRed, 0);
   b.count++;
 }
 
@@ -374,24 +393,35 @@ function addVermilionCanalRailing(
   bx: number,
   bz: number,
   hf: { height(x: number, z: number): number },
+  isBlocked?: (x: number, z: number) => boolean,
 ): void {
   const dx = bx - ax;
   const dz = bz - az;
   const len = Math.hypot(dx, dz);
   if (len < 2) return;
+  // Guard all span sample points against buildings/water/roads
+  if (isBlocked) {
+    for (let i = 0; i <= 4; i++) {
+      const u = i / 4;
+      if (isBlocked(ax + dx * u, az + dz * u)) return;
+    }
+  }
   const yaw = -Math.atan2(dz, dx);
   const vermilion: [number, number, number] = [0.58, 0.11, 0.08];
   const goldCap: [number, number, number] = [0.68, 0.54, 0.22];
 
-  const my = hf.height((ax + bx) * 0.5, (az + bz) * 0.5);
+  const mx = (ax + bx) * 0.5;
+  const mz = (az + bz) * 0.5;
+  const my = hf.height(mx, mz);
   if (!Number.isFinite(my)) return;
+  const anchor: [number, number, number] = [mx, my + 0.6, mz];
 
-  // Top & mid horizontal rails
+  // Top & mid horizontal rails (level bridge railing aligned with posts at consistent height my)
   for (const h of [0.92, 0.54]) {
     const rail = new THREE.BoxGeometry(len, 0.09, 0.09);
     rail.rotateY(yaw);
-    rail.translate((ax + bx) * 0.5, my + h, (az + bz) * 0.5);
-    appendPropGeo(b, rail, vermilion, 0);
+    rail.translate(mx, my + h, mz);
+    appendPropGeo(b, rail, anchor, vermilion, 0);
   }
   // Vertical newel posts with giboshi (擬宝珠) bronze/gold caps
   const posts = Math.max(2, Math.round(len / 2.6) + 1);
@@ -399,54 +429,72 @@ function addVermilionCanalRailing(
     const u = i / (posts - 1);
     const px = ax + dx * u;
     const pz = az + dz * u;
-    const py = hf.height(px, pz);
-    if (!Number.isFinite(py)) continue;
     const post = new THREE.BoxGeometry(0.13, 1.04, 0.13);
     post.rotateY(yaw);
-    post.translate(px, py + 0.52, pz);
-    appendPropGeo(b, post, vermilion, 0);
+    post.translate(px, my + 0.52, pz);
+    appendPropGeo(b, post, anchor, vermilion, 0);
     if (i === 0 || i === posts - 1) {
       const finial = new THREE.ConeGeometry(0.085, 0.18, 6);
-      finial.translate(px, py + 1.13, pz);
-      appendPropGeo(b, finial, goldCap, 0);
+      finial.translate(px, my + 1.13, pz);
+      appendPropGeo(b, finial, anchor, goldCap, 0);
     }
   }
   b.count++;
 }
 
-/** Curated Gion Shirakawa, Hanamikoji & Philosopher's Path street lantern/teahouse/bridge coordinates. */
-const GION_ANDON_SPOTS: readonly [number, number, number][] = [
-  // Hanamikoji (flanking both sides of the teahouse corridor)
-  [1411, 14, 0.08], [1421, 14, 0.08],
-  [1406, 52, 0.08], [1416, 52, 0.08],
-  [1401, 90, 0.08], [1411, 90, 0.08],
-  [1396, 128, 0.08], [1406, 128, 0.08],
-  [1390, 168, 0.08], [1400, 168, 0.08],
-  [1384, 206, 0.08], [1394, 206, 0.08],
-  // Gion Shirakawa Tatsumi Bridge & stone-paved cherry canal walk
-  [1268, -152, -0.22], [1298, -158, -0.22], [1330, -166, -0.22],
-  [1362, -172, -0.22], [1396, -180, -0.22], [1430, -188, -0.22],
-  // Philosopher's Path southern canal lamps
-  [3216, -1665, 0.65], [3258, -1605, 0.65], [3304, -1548, 0.45],
-  [3330, -1480, -0.15], [3318, -1395, -0.15],
+/**
+ * Curated Gion Hanamikoji, Gion Shirakawa Canal & Philosopher's Path coordinates
+ * strictly verified against Kyoto buildings.bin & lines.bin (zero building/road/water collision).
+ */
+export const GION_ANDON_SPOTS: readonly [number, number, number][] = [
+  // Hanamikoji stone-paved teahouse verge (outside road half-width = 2.25 m, clear of machiya facades)
+  [1419.1, 22.9, 0.16], [1413.9, 22.1, 0.16],
+  [1416.3, 40.2, 0.16],
+  [1410.6, 75.7, 0.16], [1405.4, 74.8, 0.16],
+  [1406.6, 100.9, 0.16], [1396.4, 127.0, 0.19],
+  [1398.5, 143.9, 0.19], [1393.3, 142.9, 0.19],
+  [1395.4, 159.8, 0.19], [1390.2, 158.8, 0.19],
+  [1392.3, 175.7, 0.19], [1387.1, 174.7, 0.19],
+  [1384.0, 190.6, 0.19], [1386.1, 207.5, 0.19], [1380.9, 206.5, 0.19],
+  // Gion Shirakawa Canal stone embankment (north side of Shirakawa-minami-dori bordering real Shirakawa water z = -205..-235)
+  [1236.5, -196.2, -0.22], [1260.3, -201.6, -0.22], [1284.1, -206.9, -0.22],
+  [1308.0, -212.2, -0.22], [1331.8, -217.6, -0.22], [1355.6, -222.9, -0.22],
+  [1370.9, -227.5, -0.58], [1378.4, -232.4, -0.58],
+  // Philosopher's Path canal walk
+  [3216.0, -1665.0, 0.65], [3258.0, -1605.0, 0.65], [3304.0, -1548.0, 0.45],
+  [3330.0, -1480.0, -0.15], [3318.0, -1395.0, -0.15],
 ];
 
-const TEAHOUSE_WAGASA_SPOTS: readonly [number, number, number][] = [
-  [1410, 34, 1.50],
-  [1403, 112, 1.50],
-  [1392, 188, 1.50],
-  [1312, -162, 0.20],
-  [1378, -176, 0.20],
-  [3274, -1582, 0.80],
+export const TEAHOUSE_WAGASA_SPOTS: readonly [number, number, number][] = [
+  // Spacious teahouse forecourt pockets (>= 1.35 m clearance from buildings, roads & water)
+  [1410.0, 23.0, 1.40],
+  [1404.0, 67.0, 1.40],
+  [1408.0, 111.0, 1.40],
+  [1390.0, 203.0, 1.40],
+  [1282.0, -204.0, 0.22],
+  [1354.0, -232.0, 0.22],
+  [3274.0, -1582.0, 0.80],
 ];
 
-const VERMILION_BRIDGE_RAILS: readonly [number, number, number, number][] = [
-  // Gion Shirakawa Tatsumi-bashi wooden canal footbridge rails
-  [1342, -164, 1352, -168],
-  [1340, -169, 1350, -173],
-  // Philosopher's Path stone/timber footbridges
-  [3284, -1570, 3292, -1564],
-  [3326, -1495, 3334, -1494],
+export const VERMILION_BRIDGE_RAILS: readonly [number, number, number, number][] = [
+  // Real Gion Shirakawa Canal embankment & Tatsumi-bashi vermilion timber railings
+  [1274.0, -202.5, 1284.0, -204.8],
+  [1312.0, -210.8, 1322.0, -213.1],
+  [1352.0, -219.8, 1362.0, -222.2],
+  // Philosopher's Path stone/timber canal footbridge railings
+  [3278.0, -1580.0, 3286.0, -1572.0],
+  [3322.0, -1494.0, 3330.0, -1493.0],
+];
+
+/** Verified open Gion Shirakawa canal-bank cherry spots (between Shirakawa water and Shirakawa-minami-dori). */
+export const SHIRAKAWA_CANAL_CHERRIES: readonly [number, number][] = [
+  [1248.4, -198.9],
+  [1272.2, -204.2],
+  [1296.0, -209.6],
+  [1319.9, -214.9],
+  [1343.7, -220.2],
+  [1367.5, -225.6],
+  [1374.2, -229.7],
 ];
 
 /**
@@ -473,15 +521,12 @@ export function buildKyotoSakuraGionDetails(
   const canopyList: { x: number; y: number; z: number; yaw: number; scale: number; seed: number }[] = [];
   const maxCanopies = TIER_BUDGETS[TIER_BUDGETS.length - 1].canopyClusters;
 
-  // Guaranteed Gion Shirakawa canal-side cherries
-  for (let i = 0; i < 14; i++) {
-    const u = i / 13;
-    const x = 1245 + u * 215 + (random() - 0.5) * 2.5;
-    const z = -148 - u * 46 + (random() - 0.5) * 2.0;
+  // Guaranteed verified Gion Shirakawa canal-bank cherries (with ground-rooted trunks)
+  for (const [x, z] of SHIRAKAWA_CANAL_CHERRIES) {
     if (isBlocked?.(x, z)) continue;
     const y = hf.height(x, z);
     if (!Number.isFinite(y)) continue;
-    canopyList.push({ x, y, z, yaw: random() * Math.PI * 2, scale: 0.92 + random() * 0.28, seed: random() });
+    canopyList.push({ x, y, z, yaw: random() * Math.PI * 2, scale: 0.92 + random() * 0.26, seed: random() });
   }
 
   if (cherryTrees && cherryTrees.length > 0) {
@@ -542,7 +587,7 @@ export function buildKyotoSakuraGionDetails(
   group.add(canopyMesh);
 
   // 2. Build traditional Gion / Shirakawa / Philosopher's Path street props in 1 merged draw call
-  const pb: PropBuilder = { positions: [], normals: [], colors: [], emits: [], indices: [], vOff: 0, count: 0 };
+  const pb: PropBuilder = { positions: [], anchors: [], normals: [], colors: [], emits: [], indices: [], vOff: 0, count: 0 };
   for (const [x, z, yaw] of GION_ANDON_SPOTS) {
     if (isBlocked?.(x, z)) continue;
     const y = hf.height(x, z);
@@ -554,11 +599,12 @@ export function buildKyotoSakuraGionDetails(
     if (Number.isFinite(y)) addTeahouseShogiAndWagasa(pb, x, y, z, yaw);
   }
   for (const [ax, az, bx, bz] of VERMILION_BRIDGE_RAILS) {
-    addVermilionCanalRailing(pb, ax, az, bx, bz, hf);
+    addVermilionCanalRailing(pb, ax, az, bx, bz, hf, isBlocked);
   }
 
   const propsGeo = new THREE.BufferGeometry();
   propsGeo.setAttribute('position', new THREE.Float32BufferAttribute(pb.positions, 3));
+  propsGeo.setAttribute('aAnchor', new THREE.Float32BufferAttribute(pb.anchors, 3));
   propsGeo.setAttribute('normal', new THREE.Float32BufferAttribute(pb.normals, 3));
   propsGeo.setAttribute('aColor', new THREE.Float32BufferAttribute(pb.colors, 3));
   propsGeo.setAttribute('aEmit', new THREE.Float32BufferAttribute(pb.emits, 1));
@@ -577,11 +623,11 @@ export function buildKyotoSakuraGionDetails(
   propsMesh.frustumCulled = false;
   group.add(propsMesh);
 
-  let activeTier = initialTier;
+  let activeTierIdx = Math.max(0, Math.min(TIER_BUDGETS.length - 1, Math.round(Number.isFinite(initialTier) ? initialTier : 0)));
   let userVisible = true;
 
   const syncVisibility = () => {
-    const b = sakuraGionBudgetForTier(activeTier);
+    const b = TIER_BUDGETS[activeTierIdx];
     const activeCanopies = Math.min(canopyCount, b.canopyClusters);
     canopyGeo.instanceCount = activeCanopies;
     uCanopyMaxDist.value = b.canopyMaxDist;
@@ -598,10 +644,13 @@ export function buildKyotoSakuraGionDetails(
     canopyCount,
     propCount: pb.count,
     update(_camPos: THREE.Vector3) {
-      syncVisibility();
+      const b = TIER_BUDGETS[activeTierIdx];
+      const springActive = env.uSpring.value > 0.05 && env.uSnow.value < 0.72;
+      canopyMesh.visible = userVisible && springActive && canopyGeo.instanceCount > 0;
+      propsMesh.visible = userVisible && b.propsEnabled && pb.indices.length > 0;
     },
     setQualityTier(tier: QualityTier | number) {
-      activeTier = tier;
+      activeTierIdx = Math.max(0, Math.min(TIER_BUDGETS.length - 1, Math.round(Number.isFinite(tier) ? tier : 0)));
       syncVisibility();
     },
     setUserVisible(visible: boolean) {

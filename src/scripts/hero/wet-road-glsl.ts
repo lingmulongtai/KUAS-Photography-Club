@@ -239,8 +239,9 @@ vec3 applyWetRoadShading(
   float canyonGraz = (1.0 - smoothstep(0.04, 0.34, max(reflDir.y, 0.0))) * detailFade;
   if (canyonGraz > 0.01) {
     // Vertical building bay modulation mirrored down wet avenue surfaces (Kyobashi / Shijo after-rain sheen)
+    // Period 64.0 divides both bayCoord.x (+256) and bayCoord.y (+-64) per 2048 m floating-origin wrap cleanly.
     vec2 bayCoord = vec2(worldXZ.x * 0.125 + worldXZ.y * 0.125, worldXZ.x * 0.03125 - worldXZ.y * 0.03125);
-    float bayVar = wetPeriodicNoise(bayCoord + rip * 4.0, 256.0);
+    float bayVar = wetPeriodicNoise(bayCoord + rip * 4.0, 64.0);
     float bayBand = smoothstep(0.28, 0.78, bayVar);
     vec3 dayFacadeRefl = mix(uHorizon * 0.36 + vec3(0.05, 0.06, 0.08), uHorizon * 0.62 + vec3(0.11, 0.10, 0.09), bayBand);
     vec3 duskTint = mix(dayFacadeRefl, vec3(0.04, 0.05, 0.08), uCity);
@@ -274,7 +275,8 @@ vec3 applyWetRoadShading(
       mix(vec3(0.42, 0.76, 0.96), vec3(0.96, 0.44, 0.52), smoothstep(0.55, 0.88, shopTone)),
       smoothstep(0.62, 0.86, shopBand) * 0.42
     );
-    float storeMask = smoothstep(0.42, 0.82, shopBand) * (0.35 + 0.65 * curbBias) * detailFade * uCity;
+    float localNight = smoothstep(0.004, 0.055, dot(nightGlow, vec3(0.3333)));
+    float storeMask = smoothstep(0.42, 0.82, shopBand) * (0.35 + 0.65 * curbBias) * detailFade * uCity * localNight;
     vec3 cityReflBase = vec3(1.0, 0.66, 0.30) * (0.075 * uCity) + storeColor * (0.14 * storeMask) + nightGlow * 1.48;
     outCol += cityReflBase * (wet * mix(0.32, 1.0, puddle) * (0.28 + 0.72 * streakGraz) * streakMicro * distFade);
   }

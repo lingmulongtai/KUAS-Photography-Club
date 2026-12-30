@@ -1031,35 +1031,43 @@ function buildMosaicFragmentShader(
       }
 
       if (uSpring > .05 && dist < 260. && (onRoad > .01 || walk > .01)) {
-        // Spring Kyoto sakura corridors: dappled canopy sunlight (木漏れ日) & fallen cherry petals (散り桜) on stone edges
+        // Spring Kyoto sakura corridors (p is vec2 vGeo: p.x = East, p.y = South):
+        // dappled canopy sunlight (木漏れ日) & fallen cherry petals (散り桜) on stone edges
         float inKamo = smoothstep(720., 840., p.x) * (1. - smoothstep(1220., 1340., p.x))
-                     * smoothstep(-2000., -1820., p.z) * (1. - smoothstep(820., 980., p.z));
+                     * smoothstep(-2000., -1820., p.y) * (1. - smoothstep(820., 980., p.y));
         float inGion = smoothstep(1140., 1240., p.x) * (1. - smoothstep(1540., 1660., p.x))
-                     * smoothstep(-280., -180., p.z) * (1. - smoothstep(260., 360., p.z));
+                     * smoothstep(-280., -180., p.y) * (1. - smoothstep(260., 360., p.y));
         float inPhil = smoothstep(2850., 2960., p.x) * (1. - smoothstep(3440., 3560., p.x))
-                     * smoothstep(-1920., -1780., p.z) * (1. - smoothstep(-1140., -1020., p.z));
+                     * smoothstep(-1920., -1780., p.y) * (1. - smoothstep(-1140., -1020., p.y));
         float inArashi = smoothstep(-7850., -7720., p.x) * (1. - smoothstep(-7220., -7100., p.x))
-                       * smoothstep(-1320., -1200., p.z) * (1. - smoothstep(-860., -740., p.z));
+                       * smoothstep(-1320., -1200., p.y) * (1. - smoothstep(-860., -740., p.y));
         float sakCorridor = clamp(max(max(inKamo, inGion), max(inPhil, inArashi)), 0., 1.);
         float sakNear = (1. - smoothstep(110., 250., dist)) * (1. - snowCover) * sakCorridor;
         if (sakNear > .01) {
           float sunDappleVis = smoothstep(.08, .26, uSunDir.y) * smoothstep(.18, .65, sh) * (1. - uCity);
           if (sunDappleVis > .01) {
             vec2 proj = p - uSunDir.xz * (4.4 / max(uSunDir.y, .22));
-            float sway = sin(uTime * .45 + proj.x * .08) * .18;
+            float sway = sin(mod(uTime, 6283.1853) * .45 + proj.x * .08) * .18;
             float nLeaf = vnoise(proj * .44 + vec2(sway, -sway * .7)) * .62
                         + vnoise(proj * 1.18 - vec2(sway * 1.2, sway)) * .38;
             float dapple = smoothstep(.30, .74, nLeaf);
             col *= mix(1., mix(.72, 1.08, dapple), sakNear * sunDappleVis * smoothstep(.05, .55, uSpring) * .78);
           }
-          // Scattered fallen sakura petals nestled along stone curb & promenade edges
-          float edgeAffinity = clamp(walk * .95 + (1. - smoothstep(1.2, 4.2, abs(rd.avenue))) * onRoad * .65, 0., 1.);
+          // Scattered fallen sakura petals nestled along stone curb, promenade & narrow Gion lane edges
+          float narrowEdge = (1. - smoothstep(.6, 2.8, abs(rd.edge))) * onRoad;
+          float aveEdge = (1. - smoothstep(1.2, 4.2, abs(rd.avenue))) * onRoad;
+          float edgeAffinity = clamp(walk * .95 + max(aveEdge * .65, narrowEdge * .72), 0., 1.);
           float petalAmt = smoothstep(.15, .72, uSpring) * sakNear * edgeAffinity * (1. - smoothstep(.35, 1.8, fwWorld));
           if (petalAmt > .01) {
             float driftPatch = smoothstep(.42, .76, vnoise(p * .32 + vec2(4.7, 11.3)));
             float specks = smoothstep(.64, .88, vnoise(p * 3.8 + vec2(19.1, 7.3)));
             float pCov = clamp(driftPatch * specks * petalAmt * .72, 0., .58);
-            vec3 petalLit = vec3(.94, .76, .82) * (skyLight(n) + uSunLight * max(dot(n, uSunDir), 0.) * sh + vec3(.14, .09, .08) * uCity);
+            vec3 petalLit = vec3(.56, .40, .46) * (skyLight(n) + uSunLight * max(dot(n, uSunDir), 0.) * sh + vec3(.12, .08, .08) * uCity);
+            float pLuma = dot(petalLit, vec3(.2126, .7152, .0722));
+            if (pLuma > .88) {
+              float pSoft = .88 + (.14 * (pLuma - .88)) / (.14 + (pLuma - .88));
+              petalLit *= pSoft / max(pLuma, 1e-4);
+            }
             col = mix(col, petalLit, pCov);
           }
         }

@@ -1682,12 +1682,24 @@ ${allowDiscard ? `
             }
             albedo = mix(albedo, glassCol, winMask);
             ao *= mix(1., mix(mix(f.y > .68 ? .36 : .48, .46, tinyY), .76, curtain), winMask);
-          } else if (uCity > .05 && H >= 14. && (abs(use - 4.) < .5 || stepIdx > .5) && fract(seed * 23.7) > .52) {
-            // Subtle warm horizontal cornice / terrace cove accent strip on select tall commercial complexes at night
-            float terraceCove = smoothstep(.02, .055, f.y) * (1. - smoothstep(.065, .11, f.y)) * (1. - tinyY) * valid;
-            if (terraceCove > .02) {
-              albedo = mix(albedo, vec3(.96, .68, .36), terraceCove * smoothstep(.05, .38, uCity) * .65);
-              signedEmit = max(signedEmit, terraceCove * .36 * nightOn);
+          }
+          // Subtle warm horizontal cornice / terrace cove accent strip on select tall commercial complexes at night
+          if (
+            uCity > .05 &&
+            H >= 14. &&
+            (abs(use - 3.) < .5 || abs(use - 4.) < .5 || abs(use - 5.) < .5) &&
+            fract(seed * 23.7) > .52
+          ) {
+            float coveFade = (1. - smoothstep(.04, .12, fwB.y)) * (1. - winMask);
+            if (coveFade > .01) {
+              float coveAA = max(fwB.y * .6, .015);
+              float terraceCove = smoothstep(.03 - coveAA, .03 + coveAA, f.y)
+                * (1. - smoothstep(.095 - coveAA, .095 + coveAA, f.y))
+                * coveFade * valid;
+              if (terraceCove > .02) {
+                albedo = mix(albedo, vec3(.94, .66, .34), terraceCove * smoothstep(.05, .38, uCity) * .62);
+                signedEmit = max(signedEmit, terraceCove * .34 * nightOn);
+              }
             }
           }
         }
