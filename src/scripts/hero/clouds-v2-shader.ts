@@ -251,9 +251,9 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
         float highAlt = smoothstep(uTop + 200., uTop + 3200., cameraPosition.y);
         float hn = clamp(h / max(effCol.r, .08), 0., 1.);
         if (detailLevel > 0){
-          // Keep 3D cauliflower sculpting crisp out to 72 km when cruising above the cloud deck.
-          float detailStart = tower ? 18000. : mix(9000., 28000., highAlt);
-          float detailEnd = tower ? 38000. : mix(24000., 72000., highAlt);
+          // Keep 3D cauliflower sculpting crisp out to 40 km in normal views and 72 km when cruising above the cloud deck.
+          float detailStart = tower ? 20000. : mix(14500., 28000., highAlt);
+          float detailEnd = tower ? 44000. : mix(40000., 72000., highAlt);
           float detailFade = 1. - smoothstep(detailStart, detailEnd, dist);
           if (detailFade > .001){
             // Curl-like 3D distortion from shape bands + buoyant vertical convective boiling
@@ -264,28 +264,28 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
               shapeN.g - shapeN.b + boilWave * .035,
               shapeN.b - shapeN.a,
               shapeN.a - shapeN.g - boilWave * .035
-            ) * (tower ? .38 : .30);
-            vec3 detailQ = q * (tower ? 3.2 : 3.8) + curl + vec3(0., -h * .24 - boilPhase * .0625, 0.);
+            ) * (tower ? .38 : .32);
+            vec3 detailQ = q * (tower ? 3.2 : 3.9) + curl + vec3(0., -h * .24 - boilPhase * .0625, 0.);
             vec3 detailN = sampleDetailV2(detailQ);
             float detailFbm = detailN.r * .625 + detailN.g * .25 + detailN.b * .125;
             // Invert toward the base for wispy frayed undersides and crisp cauliflower tops (HZD).
             float detailMod = mix(detailFbm, 1. - detailFbm, smoothstep(.04, .28, hn));
             // Relax hole-carving erosion as coverage -> 1 so overcast decks stay solid yet lumpy.
-            float covErodeScale = mix(1., isDeck ? .36 : .52, deckFill);
-            float edgeMask = 1. - d * mix(tower ? .32 : .38, .76, deckFill);
-            float erodeStrength = (isStyle(4.) ? .66 : isStyle(3.) ? .64 : isStyle(5.) ? .44 : .60)
+            float covErodeScale = mix(1., isDeck ? .40 : .56, deckFill);
+            float edgeMask = 1. - d * mix(tower ? .32 : .36, .74, deckFill);
+            float erodeStrength = (isStyle(4.) ? .68 : isStyle(3.) ? .66 : isStyle(5.) ? .46 : .64)
               * detailFade * edgeMask * covErodeScale;
             d = clamp(remap(d, detailMod * erodeStrength, 1., 0., 1.), 0., 1.);
 
             // Fine close-range cauliflower floret pass (~25-50 m) on primary raymarch steps only.
             #if DETAIL > 1
             if (detailLevel > 1){
-              float closeFade = 1. - smoothstep(tower ? 8000. : 3800., tower ? 20000. : 11500., dist);
+              float closeFade = 1. - smoothstep(tower ? 10000. : 7000., tower ? 26000. : 22000., dist);
               if (closeFade > .001 && d > .001){
                 vec3 fineN = sampleDetailV2(q * (tower ? 7.6 : 8.8) + curl * 1.8 + detailN * .16);
                 float fineFbm = fineN.r * .625 + fineN.g * .25 + fineN.b * .125;
                 float fineMod = mix(fineFbm, 1. - fineFbm, smoothstep(.04, .26, hn));
-                float fineErode = fineMod * .34 * closeFade * (1. - d * mix(.46, .80, deckFill)) * covErodeScale;
+                float fineErode = fineMod * .38 * closeFade * (1. - d * mix(.44, .78, deckFill)) * covErodeScale;
                 d = clamp(remap(d, fineErode, 1., 0., 1.), 0., 1.);
               }
             }
@@ -365,19 +365,19 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
           float ph1 = min(hg(mu, .36) * .68 + hg(mu, -.12) * .32, 2.2);
           float ph2 = min(hg(mu, .17) * .68 + hg(mu, -.06) * .32, 1.8);
           float storm = clamp(uStormDark, 0., 1.);
-          float towerBoost = (isStyle(4.) ? 1.08 : isStyle(3.) ? 1.00 : isStyle(5.) ? .50 : .96) * mix(1., .30, storm);
-          float bellyFloor = mix((isStyle(3.) || isStyle(4.)) ? .34 : .31, .12, storm);
-          vec3 skyTintLo = mix(uHorizon, uZenith, .54);
-          vec3 skyTintHi = mix(uHorizon, uZenith, .76);
-          // Cloud Atlas 2.0 twilight coral/lavender + Neural Clouds daytime warm-crest / cool-hollow split
+          float towerBoost = (isStyle(4.) ? 1.12 : isStyle(3.) ? 1.06 : isStyle(5.) ? .56 : 1.04) * mix(1., .30, storm);
+          float bellyFloor = mix((isStyle(3.) || isStyle(4.)) ? .48 : .46, .12, storm);
+          vec3 skyTintLo = mix(uHorizon, uMid, .52);
+          vec3 skyTintHi = mix(uHorizon, uZenith, .68);
+          // Cloud Atlas 2.0 twilight coral/lavender + Neural Clouds daytime pure-white crest / cool sky-blue shadow split
           // (all hoisted once per pixel outside the raymarch loop -> zero per-step GPU cost; luminance-balanced)
           float dayAiry = smoothstep(.10, .30, uSunDir.y) * (1. - storm * .85);
           float goldenAmt = smoothstep(-.03, .04, uSunDir.y) * (1. - smoothstep(.11, .26, uSunDir.y)) * (1. - storm * .75);
           float duskRoseAmt = smoothstep(-.06, .005, uSunDir.y) * (1. - smoothstep(.02, .11, uSunDir.y)) * (1. - storm * .75);
-          vec3 crestSunsetTint = mix(vec3(1.0), vec3(1.03, 1.01, .978), dayAiry);
+          vec3 crestSunsetTint = mix(vec3(1.0), vec3(1.02, 1.01, .99), dayAiry);
           crestSunsetTint = mix(crestSunsetTint, vec3(1.05, .89, .78), goldenAmt * .58);
           crestSunsetTint = mix(crestSunsetTint, vec3(1.06, .73, .76), duskRoseAmt * .64);
-          vec3 shadowSunsetTint = mix(vec3(1.0), vec3(.93, .96, 1.045), dayAiry);
+          vec3 shadowSunsetTint = mix(vec3(1.0), vec3(.86, .93, 1.07), dayAiry);
           shadowSunsetTint = mix(shadowSunsetTint, vec3(.84, .82, 1.08), max(goldenAmt * .45, duskRoseAmt * .72));
           // Cloud Lab frontal relief shoulder keeps cauliflower billow contrast crisp even with sun behind camera
           float frontRel = smoothstep(.05, .90, -mu);
@@ -510,27 +510,28 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
             float powder = 1. - exp(-2. * od);
             float bp = 2. * beer * powder;
             float e0 = mix(beer, max(bp, beer * .46), powderAmt);
-            float e1 = exp(-od * .38);
-            float e2 = exp(-od * .1444);
-            float sunScatter = ph0 * e0 + (.52 * ph1) * e1 + (.315 * ph2) * e2;
+            float e1 = exp(-od * .36);
+            float e2 = exp(-od * .135);
+            float msDay = mix(1., 1.28, dayAiry * (1. - storm * .85));
+            float sunScatter = ph0 * e0 + (.64 * msDay * ph1) * e1 + (.44 * msDay * ph2) * e2;
 
             // Frontal relief shoulder preserves crisp billow sculpting when sun is behind camera
-            float crestFactor = smoothstep(.15, .85, beer * (.55 + .45 * hn));
-            float shoulder = mix(1.0, mix(.72, 1.08, crestFactor), frontRel * .62);
+            float crestFactor = smoothstep(.12, .80, beer * (.52 + .48 * hn));
+            float shoulder = mix(1.0, mix(.78, 1.14, crestFactor), frontRel * .56);
             vec3 scatterTint = mix(shadowSunsetTint, crestSunsetTint, crestFactor);
-            vec3 sun = uCloudLight * scatterTint * (sunScatter * towerBoost * shoulder * (1. + .22 * crestFactor * dayAiry));
+            vec3 sun = uCloudLight * scatterTint * (sunScatter * towerBoost * shoulder * (1. + .46 * crestFactor * dayAiry));
             // Universal optical-depth-gated backlit silver-lining rim on thin cumulus fringes (pure ALU, 0 extra samples)
             if (backlitRimPhase > .005) {
               float rimEdge = exp(-od * 1.12) * (1. - exp(-d * 3.4));
-              sun += uCloudLight * crestSunsetTint * (rimEdge * backlitRimPhase * .54);
+              sun += uCloudLight * crestSunsetTint * (rimEdge * backlitRimPhase * .62);
             }
 
-            // Ambient sky illumination: bright sunlit crowns and cool blue-grey / twilight lavender bellies;
+            // Ambient sky illumination: luminous cotton-white crowns and clean cool powder-blue bellies (zero muddy grey!);
             // storm weather sinks bases into dark brooding slate-indigo with subtle upper silver relief.
-            float skyVis = mix(bellyFloor, mix(1.15, .50, storm), smoothstep(0., .70, hn)) * mix(1.0, .78, clamp(d * 1.05, 0., 1.));
-            vec3 skyTint = mix(skyTintLo, skyTintHi, hn) * mix(shadowSunsetTint, vec3(1.0), hn * .65);
+            float skyVis = mix(bellyFloor, mix(1.26, .52, storm), smoothstep(0., .68, hn)) * mix(1.0, .82, clamp(d * 1.0, 0., 1.));
+            vec3 skyTint = mix(skyTintLo, skyTintHi, hn) * mix(shadowSunsetTint, vec3(1.0), hn * .72);
             vec3 stormTint = vec3(.09, .12, .18) * mix(.45, 1.0, smoothstep(0., .75, hn));
-            vec3 sky = skyTint * skyVis * (1.08 - .54 * uCity) * (isStyle(5.) ? .74 : 1.0);
+            vec3 sky = skyTint * skyVis * (1.16 - .58 * uCity) * (isStyle(5.) ? .78 : 1.0);
             sky = mix(sky, min(sky * .40, stormTint + sky * .14), storm);
             // Above-the-cloud-sea sculptural relief: warm luminous sunlit cloud crests, deep cool cerulean
             // hollows, crisp backlit silver cloud rims, and soft twilight sky-dome top bounce when flying high.
@@ -582,7 +583,7 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
           // Distant clouds blend smoothly into aerial perspective haze; keep mid-range cumulus crisp & sculptural.
           float dist = distSum / wSum;
           float altHazeScale = mix(1.0, 2.35, highCruise);
-          float haze = smoothstep(12500. * altHazeScale, 42000. * altHazeScale, dist) * .66;
+          float haze = smoothstep(16000. * altHazeScale, 52000. * altHazeScale, dist) * .52;
           vec3 hc = hazeColor(rd);
           L = mix(L, hc * lowA, haze);
           float fade = 1. - smoothstep(effFar * .58, effFar, dist);

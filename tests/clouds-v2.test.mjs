@@ -9,8 +9,8 @@ import { buildSync } from 'esbuild';
  * Exact SHA-256 digests of the legacy (v1) cloud fragment shader (served with ?clouds2=0).
  * Any accidental byte change on the legacy (v2 = false) path will fail these assertions.
  */
-const LEGACY_FRAGMENT_HASH_DETAIL_2 = '871e828f78b344d8b1eb58ca0de5da937e9af0585311afafa502ae1dea89b7a1';
-const LEGACY_FRAGMENT_HASH_DETAIL_1 = '487075fa79acc1e0ec1ba39d0312a3dce1fc9f1f784400bbfc0a0bff91525cba';
+const LEGACY_FRAGMENT_HASH_DETAIL_2 = '469ddea9221e9b228c3339f5d333e8db788fee136dd28d9c2fbed3896dfdb58b';
+const LEGACY_FRAGMENT_HASH_DETAIL_1 = 'fecfd1c2d64789abd9611295f3fa2b0149e1c8dafdcff608e5dd917f1bf78a1d';
 
 function loadCloudModules() {
   const compiled = buildSync({

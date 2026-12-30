@@ -600,11 +600,11 @@ function pushRunway(
     designators?: [string, string];
   },
 ) {
-  const asphalt: RGB = [0.092, 0.097, 0.105];
-  const shoulder: RGB = [0.145, 0.150, 0.156];
-  const blastPad: RGB = [0.112, 0.118, 0.124];
-  const paint: RGB = [0.84, 0.85, 0.84];
-  const yellow: RGB = [0.80, 0.66, 0.16];
+  const asphalt: RGB = [0.068, 0.072, 0.080];
+  const shoulder: RGB = [0.115, 0.120, 0.128];
+  const blastPad: RGB = [0.088, 0.094, 0.102];
+  const paint: RGB = [0.92, 0.93, 0.94];
+  const yellow: RGB = [0.84, 0.68, 0.16];
   const halfL = length * 0.5;
   const halfW = width * 0.5;
 
@@ -743,23 +743,23 @@ function pushRunway(
 
     // Approach Lighting System (ALSF-II): elevated offshore steel trestle pier + 300 m wide gantry crossbar over water!
     if (opts?.overWater) {
-      const pierGray: RGB = [0.46, 0.48, 0.51];
-      const pierDark: RGB = [0.28, 0.31, 0.35];
-      const gantryRed: RGB = [0.76, 0.20, 0.16];
-      // Elevated central catwalk deck (clear above sea waves) + longitudinal twin steel stringers
-      pushBox(b, f, dir * (halfL + approachLen * 0.5 + 26), 0, y - 0.5, approachLen, 6.2, 1.4, pierGray, { surf: SURF.concrete });
-      // Periodic twin sea-piling piers descending cleanly below water level + transverse light-bar steel gantries
+      const pierGray: RGB = [0.34, 0.37, 0.41];
+      const pierDark: RGB = [0.16, 0.19, 0.23];
+      const gantryRed: RGB = [0.84, 0.16, 0.12];
+      const gantryWhite: RGB = [0.90, 0.92, 0.94];
+      // Elevated twin-stringer steel catwalk deck standing cleanly above Osaka Bay swells
+      pushBox(b, f, dir * (halfL + approachLen * 0.5 + 26), 0, y + 0.6, approachLen, 7.6, 1.8, pierDark, { topRgb: pierGray, surf: SURF.concrete });
+      // Periodic twin marine steel/concrete pilings + bold high-contrast transverse light-bar gantry trusses
       for (let pd = 50; pd <= approachLen; pd += 45) {
         const isDecisionBar = Math.abs(pd - 280) < 28;
-        const barWidth = isDecisionBar ? 48 : pd <= 275 ? 36 : 16;
+        const barWidth = isDecisionBar ? 54 : pd <= 275 ? 40 : 20;
+        const barCol = isDecisionBar ? gantryRed : (pd % 90 === 50 ? gantryWhite : pierGray);
         // Transverse steel light-bar gantry truss sitting cleanly atop the pier deck
-        pushBox(b, f, dir * (halfL + pd), 0, y + 0.55, 2.2, barWidth, 1.05, isDecisionBar ? gantryRed : pierGray, { surf: SURF.solid });
-        // Vertical marine concrete/steel pilings every second station (90 m) & at the 300 m decision crossbar
-        if (pd % 90 === 50 || isDecisionBar) {
-          const pileSpan = isDecisionBar ? 18 : 6.4;
-          for (const ps of [-1, 1] as const) {
-            pushBox(b, f, dir * (halfL + pd), ps * pileSpan, y - 5.2, 2.6, 2.6, 6.2, pierDark, { surf: SURF.concrete, skipBottom: true });
-          }
+        pushBox(b, f, dir * (halfL + pd), 0, y + 2.2, 2.8, barWidth, 1.45, barCol, { surf: SURF.solid });
+        // Vertical dark marine pilings & cross-bents descending cleanly below sea level
+        const pileSpan = isDecisionBar ? 20 : pd <= 275 ? 11.5 : 7.2;
+        for (const ps of [-1, 1] as const) {
+          pushBox(b, f, dir * (halfL + pd), ps * pileSpan, y - 5.6, 3.0, 3.0, 8.2, pierDark, { surf: SURF.concrete, skipBottom: true });
         }
       }
     }
@@ -767,16 +767,16 @@ function pushRunway(
       const isCrossbar = Math.abs(d - 280) < 28;
       const span = isCrossbar ? 6 : 1;
       for (let k = -span; k <= span; k++) {
-        addLight(b, toWorld(f, dir * (halfL + d), k * 4.5, y + 1.8), [1.0, 0.94, 0.80], isCrossbar ? 5.2 : 4.5, 0);
+        addLight(b, toWorld(f, dir * (halfL + d), k * 4.5, y + 3.4), [1.0, 0.94, 0.80], isCrossbar ? 5.6 : 4.8, 0);
       }
       // Vivid ruby-red side-row barrettes in inner 275 m (ALSF-II signature!)
       if (d <= 275) {
         for (const side of [-1, 1]) {
-          addLight(b, toWorld(f, dir * (halfL + d), side * (halfW * 0.36), y + 1.7), [1.0, 0.09, 0.06], 4.5, 0);
+          addLight(b, toWorld(f, dir * (halfL + d), side * (halfW * 0.36), y + 3.2), [1.0, 0.09, 0.06], 4.9, 0);
         }
       }
       // Sequenced flashing cyan-white rabbit strobe sweeping cleanly toward threshold!
-      addLight(b, toWorld(f, dir * (halfL + d), 0, y + 2.4), [0.80, 0.96, 1.0], 7.2, 3.0 + (approachLen - d) / approachLen);
+      addLight(b, toWorld(f, dir * (halfL + d), 0, y + 4.0), [0.80, 0.96, 1.0], 7.6, 3.0 + (approachLen - d) / approachLen);
     }
 
     // Compact ILS localizer antenna array, equipment shack & red/white striped safety fence well beyond blast pads
@@ -827,7 +827,7 @@ function pushTaxiway(
   drawPavement = true,
   wigwags = true,
 ) {
-  const taxiAsphalt: RGB = [0.128, 0.133, 0.142];
+  const taxiAsphalt: RGB = [0.064, 0.069, 0.078];
   const yellow: RGB = [0.78, 0.64, 0.16];
   if (drawPavement) {
     pushStripTop(b, f, 0, across, y + 0.09, length, 23, taxiAsphalt, 0, SURF.asphalt);
@@ -995,9 +995,9 @@ function pushAccessBridge(
   };
   const approxLen = Math.hypot(m.x - a.x, m.z - a.z) + Math.hypot(c.x - m.x, c.z - m.z);
   const steps = Math.max(18, Math.round(approxLen / 120));
-  const deckCol: RGB = [0.20, 0.21, 0.22];
-  const trussCol: RGB = [0.54, 0.58, 0.62];
-  const pierCol: RGB = [0.46, 0.47, 0.46];
+  const deckCol: RGB = [0.13, 0.14, 0.16];
+  const trussCol: RGB = [0.24, 0.28, 0.33];
+  const pierCol: RGB = [0.30, 0.32, 0.35];
   const yAt = (t: number) => {
     const endFade = Math.sin(Math.min(1, t / 0.12) * Math.PI * 0.5) * Math.sin(Math.min(1, (1 - t) / 0.12) * Math.PI * 0.5);
     const u = (t - 0.5) / 0.28;
@@ -1096,10 +1096,10 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
     const { frame: fA, length: lenA } = frameFromEndpoints(a0, a1, rwyA.deckOffset, islandGround);
     const { frame: fB, length: lenB } = frameFromEndpoints(b0, b1, rwyB.deckOffset, islandGround);
 
-    // Island 1 — Runway A (06R/24L) + parallel & apron taxiway blue/green lighting over real GSI orthophoto
-    pushRunway(b, fA, lenA, rwyA.width, 0, { approachLen: 680, overWater: true, designators: parseRunwayDesignators(rwyA.id) });
-    pushTaxiway(b, fA, lenA + 180, -190, 0, [-1520, -960, -400, 160, 720, 1320], 0, false, true);
-    pushTaxiway(b, fA, lenA - 140, -268, 0, [-1140, -400, 420, 1180], -190, false, false);
+    // Island 1 — Runway A (06R/24L) + dark plowed parallel taxiways & apron lighting over KIX Island 1
+    pushRunway(b, fA, lenA, rwyA.width, 0, { approachLen: 840, overWater: true, designators: parseRunwayDesignators(rwyA.id) });
+    pushTaxiway(b, fA, lenA + 180, -190, 0, [-1520, -960, -400, 160, 720, 1320], 0, true, true);
+    pushTaxiway(b, fA, lenA - 140, -268, 0, [-1140, -400, 420, 1180], -190, true, false);
     // Terminal 1 SE & NW airside apron taxi lanes + cross-island taxiway bridges into Island 2!
     pushTaxiway(b, fA, 2850, -370, 0, [-1280, -680, 0, 680, 1280], -268, false, false);
     pushTaxiway(b, fA, 2200, -860, 0, [-980, 980], -370, false, false);
@@ -1112,9 +1112,9 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
       }
     }
 
-    // Island 2 — Runway B (06L/24R) + parallel & Terminal 2 apron taxiways
-    pushRunway(b, fB, lenB, rwyB.width, 0, { approachLen: 680, overWater: true, designators: parseRunwayDesignators(rwyB.id) });
-    pushTaxiway(b, fB, lenB + 160, 195, 0, [-1820, -1120, -360, 360, 1120, 1820], 0, false, true);
+    // Island 2 — Runway B (06L/24R) + dark plowed parallel & Terminal 2 apron taxiways
+    pushRunway(b, fB, lenB, rwyB.width, 0, { approachLen: 840, overWater: true, designators: parseRunwayDesignators(rwyB.id) });
+    pushTaxiway(b, fB, lenB + 160, 195, 0, [-1820, -1120, -360, 360, 1120, 1820], 0, true, true);
     pushTaxiway(b, fB, 2400, 340, 0, [-950, -250, 450, 1050], 195, false, false);
 
     // Rich warm-sodium & cool-LED apron floodlights + ground light pools illuminating KIX Terminal 1 (1.7 km!),
@@ -1426,7 +1426,7 @@ function createAirportSolidMaterial(env: Env): THREE.ShaderMaterial {
         vec3 surfAlb = snowAmt > .005 ? snowMixAlbedo(baseCol, vWorld, snowAmt) : baseCol;
         if (sf == 1. || sf == 7. || sf == 2.) {
           // Wet/brine-treated runways & concrete aprons deepen cleanly like wet real-world tarmac
-          surfAlb *= 1. - surfWet * (sf == 2. ? .20 : .40);
+          surfAlb *= 1. - surfWet * (sf == 2. ? .22 : .46);
         }
 
         float sh = cloudShadow(vWorld);
@@ -1577,8 +1577,8 @@ function createAirfieldLightsMaterial(env: Env): THREE.ShaderMaterial {
           }
         } else if (uPapiActive > .5) {
           // Keep runway edge, centerline, threshold and approach barrettes readable on daytime final approach.
-          nightGain = max(nightGain, .48);
-          sizeScale = 1.25;
+          nightGain = max(nightGain, .64);
+          sizeScale = 1.32;
         }
         // Attenuate distant additive point pileup so faraway airports (e.g. Kobe seen from KIX) sparkle cleanly without blooming white.
         float farAtten = mix(1.0, .14, smoothstep(3200., 13500., dist));

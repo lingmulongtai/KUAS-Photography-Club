@@ -57,9 +57,19 @@ test('airliner-model.ts injects real-time live scenery & cloud clearcoat reflect
   assert.match(src, /float shoreBand = exp\(/);
   assert.match(src, /float horizRim = exp\(/);
   assert.match(src, /vec3 upperSky = reflectSkyAndClouds\(/);
-  assert.match(src, /if \(kLuma > 0\.80\)/);
+  assert.match(src, /float kKnee = mix\(0\.76, 0\.93, kDayBright\);/);
+  assert.match(src, /if \(kLuma > kKnee\)/);
   assert.match(src, /#include <opaque_fragment>/);
   assertNoReversedNumericSmoothstep(src, 'airliner-model.ts');
+});
+
+test('regional-ground.ts keeps single owner() lookup (zero cold FXC stall) and chamfered KIX seawall + winter snow', () => {
+  const regSrc = fs.readFileSync(path.resolve('src/scripts/hero/regional-ground.ts'), 'utf8');
+  const noComments = regSrc.replace(/\/\/[^\n]*/g, '');
+  const ownerCalls = [...noComments.matchAll(/\bowner\s*\(/g)];
+  assert.equal(ownerCalls.length, 1, `regional-ground.ts must invoke owner() exactly once (got ${ownerCalls.length}) to avoid ANGLE FXC unroll stall`);
+  assert.match(regSrc, /float k1MaxC=mix\(162\.,244\.,/);
+  assert.match(regSrc, /float kixSnow=/);
 });
 
 test('airports.ts builds elevated offshore ALSF-II steel gantry trestle pier, wet runway live cloud reflection & high-contrast winter tarmac', () => {
