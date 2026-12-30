@@ -1605,6 +1605,7 @@ export function createHero(
   let updateVoxelRoads: ((eye: THREE.Vector3) => void) | null = null;
   let updateVoxelStreetProps: ((eye: THREE.Vector3) => void) | null = null;
   let updateVoxelStreetlife: ((eye: THREE.Vector3) => void) | null = null;
+  let updateJpStreetKit: ((eye: THREE.Vector3) => void) | null = null;
   let disposeVoxelExtras: (() => void) | null = null;
   let disposeVoxelTerrain: (() => void) | null = null;
   let disposeVoxelForest: (() => void) | null = null;
@@ -4486,10 +4487,12 @@ export function createHero(
     let vRoadsHandle: Awaited<ReturnType<typeof voxel.buildRoadsAsync>> | null = null;
     let vPropsHandle: Awaited<ReturnType<typeof voxel.buildStreetPropsAsync>> | null = null;
     let streetlifeHandle: import('./streetlife-atlas').StreetlifeAtlasResult | null = null;
+    let jpStreetKitHandle: import('./japanese-street-kit').JapaneseStreetKitResult | null = null;
     let deferredLandmarksMesh: THREE.Object3D | null = null;
     let vRoadsSavedVis = true;
     let vPropsSavedVis = true;
     let streetlifeSavedVis = true;
+    let jpStreetKitSavedVis = true;
     let carsSavedVis = true;
     let deferredLandmarksSavedVis = true;
     let extrasInReflection = false;
@@ -4500,12 +4503,14 @@ export function createHero(
         if (vRoadsHandle) { vRoadsSavedVis = vRoadsHandle.group.visible; vRoadsHandle.group.visible = false; }
         if (vPropsHandle) { vPropsSavedVis = vPropsHandle.group.visible; vPropsHandle.group.visible = false; }
         if (streetlifeHandle) { streetlifeSavedVis = streetlifeHandle.group.visible; streetlifeHandle.group.visible = false; }
+        if (jpStreetKitHandle) { jpStreetKitSavedVis = jpStreetKitHandle.group.visible; jpStreetKitHandle.group.visible = false; }
         if (cars) { carsSavedVis = cars.group.visible; cars.group.visible = false; }
         if (deferredLandmarksMesh) { deferredLandmarksSavedVis = deferredLandmarksMesh.visible; deferredLandmarksMesh.visible = false; }
       } else {
         if (vRoadsHandle) vRoadsHandle.group.visible = vRoadsSavedVis;
         if (vPropsHandle) vPropsHandle.group.visible = vPropsSavedVis;
         if (streetlifeHandle) streetlifeHandle.group.visible = streetlifeSavedVis;
+        if (jpStreetKitHandle) jpStreetKitHandle.group.visible = jpStreetKitSavedVis;
         if (cars) cars.group.visible = carsSavedVis;
         if (deferredLandmarksMesh) deferredLandmarksMesh.visible = deferredLandmarksSavedVis;
       }
@@ -4516,12 +4521,15 @@ export function createHero(
     let streetlifeLoaded = false;
     let streetlifeLoading = false;
     let streetlifeDone = false;
+    let jpStreetKitLoaded = false;
+    let jpStreetKitLoading = false;
+    let jpStreetKitDone = false;
     let carsDone = false;
     let lampsDone = openingLampsMounted;
     let railwaysDone = false;
     const maybeReleaseCoreLines = () => {
-      if (vRoadsLoading || streetlifeLoading) return;
-      if (!bridgesDone || !vPropsDone || !streetlifeDone || !carsDone || !lampsDone || !basinTransportDone || !railwaysDone) return;
+      if (vRoadsLoading || streetlifeLoading || jpStreetKitLoading) return;
+      if (!bridgesDone || !vPropsDone || !streetlifeDone || !jpStreetKitDone || !carsDone || !lampsDone || !basinTransportDone || !railwaysDone) return;
       if (!vRoadsLoaded && adaptiveQuality.tier > 0 && !(coarse && adaptiveQuality.preset !== 'ultra')) return;
       if (!hasReleasedStaticBuffers()) return;
       lines.length = 0;
@@ -4637,13 +4645,75 @@ export function createHero(
         }
       })();
     };
+    const ensureJpStreetKit = () => {
+      if (
+        jpStreetKitLoaded ||
+        jpStreetKitLoading ||
+        adaptiveQuality.tier === 0 ||
+        (coarse && adaptiveQuality.preset !== 'ultra') ||
+        pageHidden ||
+        extrasDisposed
+      ) {
+        return;
+      }
+      jpStreetKitLoading = true;
+      void (async () => {
+        try {
+          const { buildJapaneseStreetKitAsync } = await import('./japanese-street-kit');
+          await nextAnimationFrame();
+          const buildTier = adaptiveQuality.tier;
+          if (buildTier === 0 || pageHidden || extrasDisposed) return;
+
+          const kitLines = lines.length > 0 ? lines.slice() : await withoutTunnels(loadLines(waterFiles));
+          if (adaptiveQuality.tier === 0 || pageHidden || extrasDisposed) return;
+
+          const kit = await buildJapaneseStreetKitAsync(env, hf, kitLines, roadHeight, {
+            tier: adaptiveQuality.tier,
+            intersections: vRoadsHandle?.intersections,
+          });
+          if (extrasDisposed || pageHidden) {
+            kit.dispose();
+            return;
+          }
+          await nextAnimationFrame();
+          if (extrasDisposed || pageHidden) {
+            kit.dispose();
+            return;
+          }
+          await prepare(kit.group);
+          if (extrasDisposed || pageHidden) {
+            kit.dispose();
+            return;
+          }
+          if (extrasInReflection) {
+            jpStreetKitSavedVis = kit.group.visible;
+            kit.group.visible = false;
+          }
+          jpStreetKitHandle = kit;
+          jpStreetKitLoaded = true;
+          addFrozen(kansaiRoot, kit.group);
+          updateJpStreetKit = kit.update;
+          kit.setQualityTier(adaptiveQuality.tier);
+          kit.update(camera.position);
+          mustPaint = true;
+        } catch (error) {
+          console.warn('Japanese street kit unavailable', error);
+        } finally {
+          jpStreetKitLoading = false;
+          jpStreetKitDone = true;
+          maybeReleaseCoreLines();
+        }
+      })();
+    };
     setVoxelExtrasTier = (tier: number) => {
       vRoadsHandle?.setQualityTier(tier);
       vPropsHandle?.setQualityTier(tier);
       streetlifeHandle?.setQualityTier(tier);
+      jpStreetKitHandle?.setQualityTier(tier);
       if (tier > 0 && !(coarse && adaptiveQuality.preset !== 'ultra')) {
         if (!vRoadsLoaded && !vRoadsLoading) ensureVoxelRoads();
         if (!streetlifeLoaded && !streetlifeLoading) ensureStreetlife();
+        if (!jpStreetKitLoaded && !jpStreetKitLoading) ensureJpStreetKit();
       } else if (tier === 0 || (coarse && adaptiveQuality.preset !== 'ultra')) {
         maybeReleaseCoreLines();
       }
@@ -4655,6 +4725,9 @@ export function createHero(
       streetlifeHandle?.dispose();
       streetlifeHandle = null;
       updateVoxelStreetlife = null;
+      jpStreetKitHandle?.dispose();
+      jpStreetKitHandle = null;
+      updateJpStreetKit = null;
     };
 
     // Priority 0a: Deferred Kyoto landmark compounds (pre-baked VXB1 incl. Katsura Station -> 0ms live voxelization).
@@ -4761,6 +4834,19 @@ export function createHero(
       streetlifeDone = true;
       streetlifeColliderReady = true;
       maybeClearCoreColliderBuffers();
+      maybeReleaseCoreLines();
+    });
+
+    // Priority 0c3 (Wave Q): Japanese street realism kit (utility poles+wires, mirrors, blue gantry signs, guardrails, road stencils, skyline pylons).
+    schedulePostOpenUpgrade(async () => {
+      if (adaptiveQuality.tier === 0 || (coarse && adaptiveQuality.preset !== 'ultra')) {
+        jpStreetKitDone = true;
+        maybeReleaseCoreLines();
+        return;
+      }
+      ensureJpStreetKit();
+    }, coreDecorPrio, false, () => {
+      jpStreetKitDone = true;
       maybeReleaseCoreLines();
     });
 
@@ -13272,6 +13358,7 @@ export function createHero(
         updateVoxelRoads?.(camera.position);
         updateVoxelStreetProps?.(camera.position);
         updateVoxelStreetlife?.(camera.position);
+        updateJpStreetKit?.(camera.position);
         updateVoxelForestView?.(camera, birdFlying ? { speed: liveFlightSpeed, agl: camAglNow, fastFlight: liveFastFlight } : undefined);
       }
       updateDynamicSceneMatrices(scene);
