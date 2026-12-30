@@ -1993,7 +1993,7 @@ export async function startHome(driver?: SceneDriver) {
         if (eagleLandBtn) {
           setText(eagleLandBtn, en ? (cruiseOn ? 'Cruise ON' : 'Cruise') : (cruiseOn ? '巡航 ON' : 'オート巡航'));
           setAttr(eagleLandBtn, 'aria-pressed', String(cruiseOn));
-          eagleLandBtn.title = en ? 'Toggle auto-cruise (Space)' : 'オート巡航切替 (Space)';
+          eagleLandBtn.title = en ? 'Toggle auto-cruise (K)' : 'オート巡航切替 (K)';
         }
         if (driveStyleBtn) {
           // Stable toggle label paired with aria-pressed so screen readers announce Bike ON/OFF cleanly (I8)
