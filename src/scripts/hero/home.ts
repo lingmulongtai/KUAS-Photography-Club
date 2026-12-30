@@ -916,6 +916,7 @@ export async function startHome(driver?: SceneDriver) {
   const cameraEvResetBtn = hero.querySelector<HTMLButtonElement>('[data-camera-ev-reset]');
   const cameraEvUpBtn = hero.querySelector<HTMLButtonElement>('[data-camera-ev-up]');
   const cameraFrameBtn = hero.querySelector<HTMLButtonElement>('[data-camera-frame]');
+  const cameraFreezeBtn = hero.querySelector<HTMLButtonElement>('[data-camera-freeze]');
   const filmLookBtns = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-film-look]'));
   let cameraActive = false;
   let activeFilmLook: FilmLookId = 'natural';
@@ -923,6 +924,9 @@ export async function startHome(driver?: SceneDriver) {
   let activeAperture: ApertureStop = 8;
   let activeEvComp = 0;
   let exifFrameEnabled = false;
+  let worldFrozen = false;
+  let frozenClockSnapshot: Date | null = null;
+  let timelapsePausedByFreeze = false;
   let cameraToastTimer: number | null = null;
   const smToggle = hero.querySelector<HTMLButtonElement>('[data-sm-toggle]');
   const smPanel = hero.querySelector<HTMLElement>('[data-sm-panel]');
@@ -3450,9 +3454,13 @@ export async function startHome(driver?: SceneDriver) {
     setSkyOpen(false);
     hero.classList.remove('is-exploring', 'is-flying', 'is-airliner', 'is-camera');
     cameraActive = false;
+    worldFrozen = false;
+    frozenClockSnapshot = null;
+    timelapsePausedByFreeze = false;
     if (cameraViewfinder) cameraViewfinder.hidden = true;
     cameraToggle?.setAttribute('aria-pressed', 'false');
     dockCameraBtn?.setAttribute('aria-pressed', 'false');
+    cameraFreezeBtn?.setAttribute('aria-pressed', 'false');
     birdActive = false;
     if (birdHud) birdHud.hidden = true;
     if (birdBoostBtn) birdBoostBtn.hidden = true;
@@ -3491,6 +3499,9 @@ export async function startHome(driver?: SceneDriver) {
         previousOpening, requestedOpening:new URLSearchParams(location.search).get('view'),
         initialShare,
         now: () => {
+          if (worldFrozen && frozenClockSnapshot && sky.live && !sky.transitioning && !sky.playing && !selectedYmd) {
+            return frozenClockSnapshot;
+          }
           if (sky.live && !sky.transitioning && !sky.playing && !selectedYmd) return new Date();
           const { year, month, day } = activeYmd();
           return jstDateFromYMD(year, month, day, wrapDay(shown()));
@@ -4632,6 +4643,14 @@ export async function startHome(driver?: SceneDriver) {
       setCameraMode(false, true);
       return;
     }
+    if (cameraActive && !e.shiftKey && e.code === 'KeyP') {
+      if (e.repeat) return;
+      if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input, textarea, select'))) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      applyWorldFrozen(!worldFrozen, true);
+      return;
+    }
     if (e.key === 'Escape' && isAtlasOpen()) {
       const placeList = minimapEl?.querySelector<HTMLElement>('[data-atlas-place-results]');
       if (hero.querySelector('.cs-wrap.is-open') || (placeList && !placeList.hidden)) return;
@@ -5180,7 +5199,8 @@ export async function startHome(driver?: SceneDriver) {
     const fLabel = formatApertureStop(activeAperture);
     const evLabel = formatEvComp(activeEvComp);
     if (cameraReadout) {
-      cameraReadout.textContent = `${activeFocalMm}mm · ${fLabel} · ${evLabel} · ${meta.badge}${exifFrameEnabled ? ' · EXIF' : ''}`;
+      const frozenBadge = worldFrozen ? (en ? ' · PAUSED' : ' · 一時停止') : '';
+      cameraReadout.textContent = `${activeFocalMm}mm · ${fLabel} · ${evLabel} · ${meta.badge}${exifFrameEnabled ? ' · EXIF' : ''}${frozenBadge}`;
     }
     if (cameraApertureBtn) cameraApertureBtn.textContent = fLabel;
     if (cameraEvResetBtn) {
@@ -5189,6 +5209,8 @@ export async function startHome(driver?: SceneDriver) {
     if (cameraEvDownBtn) cameraEvDownBtn.disabled = activeEvComp <= EV_COMP_MIN;
     if (cameraEvUpBtn) cameraEvUpBtn.disabled = activeEvComp >= EV_COMP_MAX;
     cameraFrameBtn?.setAttribute('aria-pressed', String(exifFrameEnabled));
+    cameraFreezeBtn?.setAttribute('aria-pressed', String(worldFrozen));
+    if (cameraFreezeBtn) cameraFreezeBtn.textContent = en ? 'Freeze' : '停止';
   };
   const syncCameraUiLabels = () => {
     const filmLbl = hero.querySelector<HTMLElement>('.sky-film-label');
@@ -5214,6 +5236,11 @@ export async function startHome(driver?: SceneDriver) {
       const lbl = en ? 'Add EXIF gallery print border' : 'EXIFギャラリー枠付きで保存';
       cameraFrameBtn.title = lbl;
       cameraFrameBtn.setAttribute('aria-label', lbl);
+    }
+    if (cameraFreezeBtn) {
+      const lbl = en ? 'Freeze world motion for photography (P)' : '車・歩行者・花びら・雨を一時停止して撮影（P）';
+      cameraFreezeBtn.title = lbl;
+      cameraFreezeBtn.setAttribute('aria-label', lbl);
     }
     if (cameraShutterBtn) {
       cameraShutterBtn.setAttribute('aria-label', en ? 'Take photo and save PNG' : 'シャッターを切ってPNG保存');
@@ -5249,6 +5276,28 @@ export async function startHome(driver?: SceneDriver) {
     activeEvComp = clampEvComp(ev);
     if (cameraActive) demo?.setCameraEvComp(activeEvComp);
     syncCameraReadout();
+    invalidateStage?.();
+  };
+  const applyWorldFrozen = (frozen: boolean, toast = false) => {
+    const next = Boolean(frozen);
+    worldFrozen = next;
+    if (next) {
+      frozenClockSnapshot = currentCaptureDate();
+      if (sky.playing) {
+        timelapsePausedByFreeze = true;
+        stopTimelapse();
+      }
+    } else {
+      frozenClockSnapshot = null;
+      if (timelapsePausedByFreeze) {
+        timelapsePausedByFreeze = false;
+      }
+    }
+    demo?.setWorldFrozen(next);
+    syncCameraReadout();
+    if (toast && cameraActive) {
+      showCameraToast(next ? (en ? 'World paused (press P to resume)' : '世界を一時停止しました（Pで再開）') : (en ? 'World resumed' : '再開しました'));
+    }
     invalidateStage?.();
   };
   const currentCaptureDate = (): Date => {
@@ -5433,6 +5482,7 @@ export async function startHome(driver?: SceneDriver) {
       syncCameraReadout();
     } else {
       setQuestsDrawerOpen(false);
+      if (worldFrozen) applyWorldFrozen(false);
       demo.setCameraFocalLength(null);
       demo.setCameraAperture(null);
       demo.setCameraEvComp(0);
@@ -5475,6 +5525,9 @@ export async function startHome(driver?: SceneDriver) {
   cameraFrameBtn?.addEventListener('click', () => {
     exifFrameEnabled = !exifFrameEnabled;
     syncCameraReadout();
+  });
+  cameraFreezeBtn?.addEventListener('click', () => {
+    applyWorldFrozen(!worldFrozen, true);
   });
   let shutterBusy = false;
   cameraShutterBtn?.addEventListener('click', async () => {
