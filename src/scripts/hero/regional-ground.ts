@@ -524,14 +524,15 @@ const fragmentShader = `
       float baseLuma=dot(baseLow,vec3(.2126,.7152,.0722));
       float chroma=max(photo.r,max(photo.g,photo.b))-min(photo.r,min(photo.g,photo.b));
       float neutral=1.-smoothstep(.026,.125,chroma);
-      // Suppress open water/rivers (cool dark blue-teal) and brown/ochre farmland soil.
+      // Suppress open water/rivers (cool dark blue-teal), dark conifer/olive mountain canopy, and bare soil.
       float waterLike=smoothstep(.008,.032,photo.b-photo.r)*(1.-smoothstep(.08,.18,luma));
-      float bareSoil=smoothstep(.032,.095,photo.r-photo.b)*smoothstep(.014,.055,photo.g-photo.b);
+      float oliveForest=smoothstep(-.004,.016,photo.g-photo.b*1.02)*(1.-smoothstep(.11,.21,luma));
+      float bareSoil=smoothstep(.028,.090,photo.r-photo.b)*smoothstep(.012,.050,photo.g-photo.b);
       float canopyClear=1.-smoothstep(.16,.46,mappedForest);
       float inTamba=1.-smoothstep(-14000.,-10500.,vGeo.x);
-      float flatUrban=smoothstep(.85,.965,n.y)*(1.-smoothstep(mix(140.,265.,inTamba),mix(360.,470.,inTamba),vWorld.y));
-      float builtMask=(1.-green)*(1.-waterLike)*(1.-bareSoil*.72)*canopyClear
-                     *smoothstep(.065,.20,luma)*(.24+.76*neutral)*flatUrban*airfieldMask;
+      float flatUrban=smoothstep(.965,.993,n.y)*(1.-smoothstep(mix(120.,148.,inTamba),mix(185.,205.,inTamba),vWorld.y));
+      float builtMask=(1.-green)*(1.-oliveForest*.88)*(1.-waterLike)*(1.-bareSoil*.78)*canopyClear
+                     *smoothstep(.11,.24,luma)*(.20+.80*neutral)*flatUrban*airfieldMask;
       if(builtMask>.01){
         vec2 p=vGeo;
         float fp=groundFp;
@@ -574,7 +575,7 @@ const fragmentShader = `
         float sonobeHub=exp(-dot(p-vec2(-25400.,-11100.),p-vec2(-25400.,-11100.))/(4200.*4200.));
         float tambaHub=max(kameokaHub,max(yagiHub,sonobeHub));
         float regionalHub=max(max(ujiHub,otsuHub),max(max(kusatsuHub,moriyamaHub),max(hirakataHub,naraHub)));
-        float metro=1.+.42*max(osakaMetro,kobeMetro)+.26*regionalHub+.95*tambaHub;
+        float metro=1.+.42*max(osakaMetro,kobeMetro)+.26*regionalHub+.45*tambaHub;
 
         // Warm-sodium, warm-white streetlamp & subtle cool-LED station/commercial palette
         // calibrated to Kyoto's terrain.ts warm amber night radiance.

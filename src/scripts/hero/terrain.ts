@@ -730,11 +730,12 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
                 float oChroma=max(surveyPhoto.r,max(surveyPhoto.g,surveyPhoto.b))-min(surveyPhoto.r,min(surveyPhoto.g,surveyPhoto.b));
                 float oNeutral=1.-smoothstep(.026,.125,oChroma);
                 float oWater=smoothstep(.008,.032,surveyPhoto.b-surveyPhoto.r)*(1.-smoothstep(.08,.18,oLuma));
-                float oSoil=smoothstep(.032,.095,surveyPhoto.r-surveyPhoto.b)*smoothstep(.014,.055,surveyPhoto.g-surveyPhoto.b);
+                float oOliveForest=smoothstep(-.004,.016,surveyPhoto.g-surveyPhoto.b*1.02)*(1.-smoothstep(.11,.21,oLuma));
+                float oSoil=smoothstep(.026,.085,surveyPhoto.r-surveyPhoto.b)*smoothstep(.010,.048,surveyPhoto.g-surveyPhoto.b);
                 float oCanopyClear=1.-smoothstep(.16,.46,mappedForest);
-                float oFlatUrban=smoothstep(.85,.965,n.y)*(1.-smoothstep(140.,360.,vWorld.y));
-                float oBuilt=(1.-oGreen)*(1.-oWater)*(1.-oSoil*.72)*oCanopyClear
-                            *smoothstep(.065,.20,oLuma)*(.24+.76*oNeutral)*oFlatUrban*airfieldMask;
+                float oFlatUrban=smoothstep(.968,.994,n.y)*(1.-smoothstep(115.,185.,vWorld.y));
+                float oBuilt=(1.-oGreen)*(1.-oOliveForest*.90)*(1.-oWater)*(1.-oSoil*.75)*oCanopyClear
+                            *smoothstep(.115,.26,oLuma)*(.22+.78*oNeutral)*oFlatUrban*airfieldMask;
                 if(oBuilt>.01){
                   float oDenom=max(oBaseLuma+.045,.045);
                   float oLocalDetail=clamp(abs(oLuma-oBaseLuma)/oDenom,0.,1.);
