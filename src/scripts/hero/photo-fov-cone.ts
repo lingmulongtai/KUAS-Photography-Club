@@ -123,6 +123,7 @@ export interface PhotoFovConeController {
     dt: number,
     worldToRender?: (wx: number, wz: number) => { x: number; z: number },
     groundAt?: (wx: number, wz: number) => number,
+    cameraRenderPos?: { readonly x: number; readonly y: number; readonly z: number },
   ): boolean;
   dispose(): void;
 }
@@ -271,6 +272,7 @@ export function createPhotoFovCone(
   let geometryDirty = true;
   let disposed = false;
   let lastOriginX = NaN;
+  let lastOriginY = NaN;
   let lastOriginZ = NaN;
 
   function rebuildGeometry(
@@ -381,6 +383,7 @@ export function createPhotoFovCone(
     linePosAttr.needsUpdate = true;
 
     lastOriginX = originRender.x;
+    lastOriginY = eyeY;
     lastOriginZ = originRender.z;
     geometryDirty = false;
   }
@@ -418,7 +421,7 @@ export function createPhotoFovCone(
       if (disposed || !currentSpec) return;
       pulseRemaining = 1;
     },
-    update(dt, worldToRender, groundAt) {
+    update(dt, worldToRender, groundAt, cameraRenderPos) {
       if (disposed) return false;
       const clampedDt = Number.isFinite(dt) && dt > 0 ? Math.min(0.1, dt) : 0;
       const tau = targetOpacity > opacity ? 0.14 : 0.18;
@@ -430,9 +433,8 @@ export function createPhotoFovCone(
         pulseRemaining = Math.max(0, pulseRemaining - clampedDt * 1.35);
       }
 
-      const visible = opacity > 0.004 && currentSpec !== null;
-      group.visible = visible;
-      if (!visible || !currentSpec) {
+      if (opacity <= 0.004 || currentSpec === null) {
+        group.visible = false;
         wedgeUniforms.uOpacity.value = 0;
         wedgeUniforms.uPulse.value = 0;
         lineMat.opacity = 0;
@@ -451,10 +453,25 @@ export function createPhotoFovCone(
         rebuildGeometry(currentSpec, w2r, gAt);
       }
 
-      wedgeUniforms.uOpacity.value = opacity;
+      // Smoothly fade the 3D FOV cone out when the camera flies right into the vantage apex
+      // so "Match 3D Lens View" gives a crystal-clear unobstructed viewfinder.
+      let nearFade = 1;
+      if (cameraRenderPos && Number.isFinite(lastOriginY)) {
+        const camDist = Math.hypot(
+          cameraRenderPos.x - lastOriginX,
+          cameraRenderPos.y - lastOriginY,
+          cameraRenderPos.z - lastOriginZ,
+        );
+        const tNear = Math.max(0, Math.min(1, (camDist - 22) / 50));
+        nearFade = tNear * tNear * (3 - 2 * tNear);
+      }
+
+      const effectiveOpacity = opacity * nearFade;
+      group.visible = effectiveOpacity > 0.004;
+      wedgeUniforms.uOpacity.value = effectiveOpacity;
       wedgeUniforms.uPulse.value = pulseRemaining;
-      lineMat.opacity = opacity * 0.72;
-      group.updateMatrixWorld(true);
+      lineMat.opacity = effectiveOpacity * 0.72;
+      if (group.visible) group.updateMatrixWorld(true);
       return Math.abs(targetOpacity - opacity) > 0.003 || pulseRemaining > 0;
     },
     dispose() {

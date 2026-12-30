@@ -7324,13 +7324,13 @@ const kuasGalleryHref =
   .spot-sync-btn:hover,
   .spot-sync-btn:focus-visible {
     border-color: var(--sketch-accent);
-    background: color-mix(in srgb, var(--sketch-accent) 22%, var(--sketch-paper));
+    background: color-mix(in srgb, var(--sketch-accent) 22%, var(--sketch-fill));
     transform: translateY(-1px);
   }
   .spot-sync-btn[aria-expanded='true'] {
-    background: var(--sketch-accent);
-    color: #fff;
-    border-color: var(--sketch-accent);
+    background: var(--brand);
+    color: var(--on-accent);
+    border-color: var(--sketch-stroke);
   }
   .spot-sync-btn[hidden] { display: none; }
 
@@ -7364,9 +7364,9 @@ const kuasGalleryHref =
     gap: 8px;
     border-radius: var(--sketch-radius-card, 18px 14px 19px 15px / 15px 18px 14px 19px);
     border: 2px solid var(--sketch-stroke);
-    background: var(--sketch-paper);
+    background: var(--sketch-fill);
     color: var(--sketch-ink);
-    box-shadow: var(--sketch-shadow, 0 12px 28px rgba(15, 23, 42, 0.22));
+    box-shadow: var(--sketch-shadow, var(--sketch-shadow-sm));
     pointer-events: auto;
   }
   .sync-pip[hidden] { display: none; }
@@ -7542,9 +7542,9 @@ const kuasGalleryHref =
     min-height: 32px;
     padding: 6px 12px;
     border-radius: 999px;
-    border: 1.5px solid var(--sketch-accent);
-    background: var(--sketch-accent);
-    color: #fff;
+    border: 1.5px solid var(--sketch-stroke);
+    background: var(--brand);
+    color: var(--on-accent);
     font: 700 11.5px/1.2 var(--body);
     cursor: pointer;
     transition: filter 0.16s, transform 0.16s;
@@ -7581,9 +7581,9 @@ const kuasGalleryHref =
     border-radius: 16px 13px 17px 14px / 14px 16px 13px 17px;
     border: 2px solid var(--sketch-stroke);
     border-left: 5px solid var(--train-color, var(--sketch-accent));
-    background: var(--sketch-paper);
+    background: var(--sketch-fill);
     color: var(--sketch-ink);
-    box-shadow: var(--sketch-shadow, 0 10px 26px rgba(15, 23, 42, 0.24));
+    box-shadow: var(--sketch-shadow, var(--sketch-shadow-sm));
     pointer-events: auto;
   }
   .train-spot-card[hidden] { display: none; }
@@ -7678,11 +7678,11 @@ const kuasGalleryHref =
   }
   .train-spot-btn:hover { border-color: var(--sketch-accent); color: var(--sketch-accent); }
   .train-spot-btn--primary {
-    border-color: var(--sketch-accent);
-    background: var(--sketch-accent);
-    color: #fff;
+    border-color: var(--sketch-stroke);
+    background: var(--brand);
+    color: var(--on-accent);
   }
-  .train-spot-btn--primary:hover { filter: brightness(1.06); color: #fff; }
+  .train-spot-btn--primary:hover { filter: brightness(1.06); color: var(--on-accent); }
   .train-spot-btn[aria-pressed='true'] {
     border-color: var(--sketch-accent);
     background: var(--sketch-active-bg);

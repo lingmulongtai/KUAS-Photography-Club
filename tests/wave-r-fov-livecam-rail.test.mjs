@@ -124,6 +124,13 @@ test('createPhotoFovCone drapes polar grid over sloped ground, honors lock, and 
   }
   assert.ok(maxY - minY > 10, 'draped cone should rise along positive x terrain slope');
 
+  // Verify near-camera fade hides cone cleanly when camera flies into the vantage apex
+  const apexEyeY = groundSlope(100, -200) + 20;
+  cone.update(0.05, undefined, groundSlope, { x: 100, y: apexEyeY, z: -200 });
+  assert.equal(cone.group.visible, false, 'cone should hide when camera stands inside apex');
+  cone.update(0.05, undefined, groundSlope, { x: 250, y: apexEyeY + 80, z: -200 });
+  assert.equal(cone.group.visible, true, 'cone should reappear once camera pulls back out');
+
   // Locked cone ignores soft hover hide(), unlocks on hide(true)
   cone.hide(false);
   assert.equal(cone.locked, true);

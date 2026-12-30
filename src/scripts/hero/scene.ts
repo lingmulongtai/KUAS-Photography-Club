@@ -5773,6 +5773,7 @@ export function createHero(
     mode: 'free' | 'pitch';
   } | null = null;
   let trainFollowIndex: number | null = null;
+  let vantageRequestId = 0;
   const clearTrainFollow = (notify = true) => {
     if (trainFollowIndex === null) return;
     trainFollowIndex = null;
@@ -8322,6 +8323,7 @@ export function createHero(
     pendingShareFlightId = 0;
     freeEase = null;
     autoOrbitActive = false;
+    vantageRequestId++;
     clearTrainFollow();
     clearExploreMotion();
     if (activeStratArc || waitingForGround) { ++flightRequest; abortActiveNav(); waitingForGround = false; opts.onAreaLoading?.(false); }
@@ -8498,6 +8500,7 @@ export function createHero(
     }
     freeEase = null;
     autoOrbitActive = false;
+    vantageRequestId++;
     clearTrainFollow();
     clearExploreMotion();
     const hadWorldJump = worldJumpView !== null;
@@ -8851,6 +8854,7 @@ export function createHero(
     pendingShareLook = null;
     pendingShareFlightId = 0;
     freeEase = null;
+    vantageRequestId++;
     clearTrainFollow();
     panVel.vx = 0;
     panVel.vz = 0;
@@ -10875,6 +10879,7 @@ export function createHero(
     }
     freeEase = null;
     autoOrbitActive = false;
+    vantageRequestId++;
     clearTrainFollow();
     clearExploreMotion();
     if (birdFlying) {
@@ -12856,6 +12861,7 @@ export function createHero(
     },
     async flyToVantage(spec) {
       if (!Number.isFinite(spec.lat) || !Number.isFinite(spec.lon)) return false;
+      const reqId = ++vantageRequestId;
       clearTrainFollow();
       const pt = toLocal(spec.lat, spec.lon);
       const inKansaiPt = inKansaiTerrainBox(pt.x, pt.z);
@@ -12866,7 +12872,7 @@ export function createHero(
           label: labelLanguage === 'en' ? spec.labelEn : spec.labelJa,
           preserveFlight: false,
         });
-        if (!jumped) return false;
+        if (!jumped || reqId !== vantageRequestId) return false;
       }
       setExploringInternal(true, false, false);
       const gnd = unifiedGroundAt(pt.x, pt.z);
@@ -13427,6 +13433,7 @@ export function createHero(
             z: worldToRenderZ(renderOrigin, wz),
           }),
           unifiedGroundAt,
+          camera.position,
         );
         if (animatingCone) mustPaint = true;
       }
