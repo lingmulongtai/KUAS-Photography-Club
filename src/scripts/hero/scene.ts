@@ -4889,7 +4889,10 @@ export function createHero(
       jpStreetKitLoading = true;
       void (async () => {
         try {
-          const { buildJapaneseStreetKitAsync } = await import('./japanese-street-kit');
+          const [{ buildJapaneseStreetKitAsync }, { getDefaultKyotoStreetMeta }] = await Promise.all([
+            import('./japanese-street-kit'),
+            import('./osm-street-meta'),
+          ]);
           if (vRoadsPromise && !vRoadsHandle) {
             await vRoadsPromise.catch(() => undefined);
           }
@@ -4903,6 +4906,8 @@ export function createHero(
           const kit = await buildJapaneseStreetKitAsync(env, hf, kitLines, roadHeight, {
             tier: adaptiveQuality.tier,
             intersections: vRoadsHandle?.intersections,
+            streetMeta: getDefaultKyotoStreetMeta(),
+            includeRandenTracks: true,
           });
           if (extrasDisposed || pageHidden) {
             kit.dispose();

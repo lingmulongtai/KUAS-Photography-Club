@@ -41,6 +41,7 @@ import type { HeroTrip } from './labels';
 import type {Season} from './seasons';
 import type { LiveKyotoWeather } from '../../lib/jma-weather';
 import { fetchLiveLocalWeather } from './live-weather';
+import { resolveQuickModeKey } from './quick-mode-switch';
 import {
   clearMobileOomRecovery,
   detectMobileOomRecovery,
@@ -4693,6 +4694,28 @@ export async function startHome(driver?: SceneDriver) {
       e.stopImmediatePropagation();
       applyWorldFrozen(!worldFrozen, true);
       return;
+    }
+    if (!e.repeat && sceneReady && demo && !cinemaActive && !cameraActive && !stratActive && !isAtlasOpen() && !rideActive) {
+      const inAirliner = birdActive && lastFlightSnap?.vehicle === 'airliner';
+      const quickMode = resolveQuickModeKey(e.code, { shiftKey: e.shiftKey, inAirliner });
+      if (quickMode) {
+        if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input, textarea, select, [role="listbox"]'))) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (heroTour?.getStepIndex() !== undefined) closeTour(false);
+        if (skyOpen) setSkyOpen(false);
+        if (minimalActive) setMinimal(false);
+        suppressAutoSaveFromShare = false;
+        if (quickMode === 'walk') {
+          if (birdActive) demo.setBirdFlight(false, false);
+          if (!demo.exploring) demo.setExploring(true);
+        } else {
+          if (!birdActive) demo.setBirdFlight(true);
+          void demo.setFlightVehicle(quickMode);
+        }
+        invalidateStage?.();
+        return;
+      }
     }
     if (e.key === 'Escape' && isAtlasOpen()) {
       const placeList = minimapEl?.querySelector<HTMLElement>('[data-atlas-place-results]');

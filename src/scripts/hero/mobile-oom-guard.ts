@@ -30,7 +30,7 @@ const STALE_HEARTBEAT_MS = 45_000;
 const HEARTBEAT_INTERVAL_MS = 3_000;
 const HEALTHY_RESET_MS = 18_000;
 
-const IN_APP_UA_RE = /\b(Instagram|FBAN|FBAV|FB_IAB|Line\/|Twitter|MicroMessenger|KAKAOTALK|BytedanceWebview|musical_ly|TikTok|Snapchat|LinkedInApp)\b/i;
+const IN_APP_UA_RE = /\b(Instagram|FBAN|FBAV|FB_IAB|Line\/|Twitter|MicroMessenger|KAKAOTALK|BytedanceWebview|musical_ly|TikTok|Snapchat|LinkedInApp)/i;
 
 export function isInAppBrowser(userAgent: string | null | undefined): boolean {
   if (!userAgent) return false;
