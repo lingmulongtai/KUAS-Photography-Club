@@ -40,6 +40,12 @@ import type { CinemaCut } from './cinema-mode';
 import type { HeroTrip } from './labels';
 import type {Season} from './seasons';
 import type { LiveKyotoWeather } from '../../lib/jma-weather';
+import { fetchLiveLocalWeather } from './live-weather';
+import {
+  clearMobileOomRecovery,
+  detectMobileOomRecovery,
+  startMobileOomHeartbeat,
+} from './mobile-oom-guard';
 import type { RideSeat, RideSnapshot } from './ride-mode';
 import type { SpaceMouseCap, SpaceMouseStatus } from './spacemouse-input';
 import type { SpaceMouseSettings } from './spacemouse-camera';
@@ -3429,20 +3435,41 @@ export async function startHome(driver?: SceneDriver) {
   }, { once: true });
   const cores = navigator.hardwareConcurrency || 4;
   const memoryGb = (navigator as { deviceMemory?: number }).deviceMemory;
-  const priorSustainedTier0 = qualityPreset === 'auto' && readSustainedTier0(typeof localStorage !== 'undefined' ? localStorage : null);
-  const quality = detectHeroQuality({
+  const oomStorage = typeof localStorage !== 'undefined' ? localStorage : null;
+  const oomDecision = detectMobileOomRecovery({
+    coarse,
+    userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+    search: typeof location !== 'undefined' ? location.search : '',
+    storage: oomStorage,
+  });
+  const oomSafeLite = oomDecision.mode === 'safe-lite';
+  const oomManualGate = oomDecision.mode === 'manual-gate';
+  const bootQualityPreset: QualityPreset = oomSafeLite ? 'lowest' : qualityPreset;
+  const priorSustainedTier0 = bootQualityPreset === 'auto' && readSustainedTier0(oomStorage);
+  const rawQuality = detectHeroQuality({
     coarse,
     cores,
     memoryGb,
     width: window.innerWidth,
-    preset: qualityPreset,
+    preset: bootQualityPreset,
     sustainedTier0: priorSustainedTier0,
   });
+  const quality = oomSafeLite ? Math.min(rawQuality, 0.5) : rawQuality;
+  let stopOomHeartbeat: (() => void) | null = null;
+  if (!oomManualGate && driver) {
+    stopOomHeartbeat = startMobileOomHeartbeat({
+      coarse,
+      userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+      storage: oomStorage,
+    });
+  }
 
   let stopRefraction: (() => void)[] = [];
   const removeRefraction = () => { stopRefraction.forEach(stop => stop()); stopRefraction = []; };
-  window.addEventListener('pagehide', event => { if (!event.persisted) removeRefraction(); });
+  window.addEventListener('pagehide', event => { if (!event.persisted) { removeRefraction(); stopOomHeartbeat?.(); } });
   const fallback = () => {
+    stopOomHeartbeat?.();
+    stopOomHeartbeat = null;
     tourCancelGen++;
     const activeTourStep = heroTour?.getStepIndex();
     if (activeTourStep === 0 || activeTourStep === 1) closeTour(false);
@@ -3476,6 +3503,25 @@ export async function startHome(driver?: SceneDriver) {
   };
   let onMinimapContextRestored: (() => void) | null = null;
   let mounted = null;
+  if (oomManualGate) {
+    hero.dataset.oomGate = 'manual';
+    fallback();
+    const gateBtn = document.createElement('button');
+    gateBtn.type = 'button';
+    gateBtn.dataset.oomRetry = 'true';
+    gateBtn.className = 'oom-retry-pill';
+    gateBtn.textContent = en ? 'Reload 3D in lightweight mode' : '省メモリモードで3Dを再表示';
+    gateBtn.style.cssText =
+      'position:absolute;left:50%;bottom:max(24px,env(safe-area-inset-bottom,16px));transform:translateX(-50%);z-index:26;padding:10px 18px;border-radius:999px;border:1px solid rgba(255,255,255,.32);background:rgba(15,23,42,.82);color:#f8fafc;font:600 13px/1.2 system-ui,sans-serif;cursor:pointer;backdrop-filter:blur(10px);box-shadow:0 8px 24px rgba(0,0,0,.35);';
+    gateBtn.addEventListener('click', () => {
+      clearMobileOomRecovery(oomStorage);
+      const nextUrl = new URL(location.href);
+      nextUrl.searchParams.set('again', '1');
+      location.replace(nextUrl.toString());
+    });
+    hero.appendChild(gateBtn);
+  } else {
+  if (oomSafeLite) hero.dataset.oomGate = 'safe-lite';
   try { mounted = driver?.mountStage(
     stage,
     (renderer, el, invalidate) => {
@@ -3486,15 +3532,16 @@ export async function startHome(driver?: SceneDriver) {
         const dbg = gl.getExtension('WEBGL_debug_renderer_info');
         gpuRenderer = String((dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) ?? '');
       } catch { /* Renderer probe is optional. */ }
-      const resolvedQuality = detectHeroQuality({
+      const rawResolvedQuality = detectHeroQuality({
         coarse,
         cores,
         memoryGb,
         width: window.innerWidth,
         renderer: gpuRenderer,
-        preset: qualityPreset,
+        preset: bootQualityPreset,
         sustainedTier0: priorSustainedTier0,
       });
+      const resolvedQuality = oomSafeLite ? Math.min(rawResolvedQuality, 0.5) : rawResolvedQuality;
       const h = driver.createHero(renderer, el, {
         previousOpening, requestedOpening:new URLSearchParams(location.search).get('view'),
         initialShare,
@@ -3508,7 +3555,7 @@ export async function startHome(driver?: SceneDriver) {
         },
         cloudTravelMinutes: () => sky.clouds(performance.now()),
         quality: resolvedQuality,
-        qualityPreset,
+        qualityPreset: bootQualityPreset,
         taaMode,
         soundMode,
         lang: en?'en':'ja',
@@ -3806,8 +3853,9 @@ export async function startHome(driver?: SceneDriver) {
     },
     // The scene already uses a multisampled HDR target. Its final full-screen quad
     // needs no second antialiasing buffer on the default framebuffer.
-    { maxDpr: quality < 0.75 ? 1.5 : coarse ? 2.0 : 2.25, alwaysOn: false, antialias: false },
+    { maxDpr: oomSafeLite ? 1.25 : quality < 0.75 ? 1.5 : coarse ? 2.0 : 2.25, alwaysOn: false, antialias: false },
   ) ?? null; } catch (error) { console.warn('Kyoto scene unavailable', error); }
+  }
 
   const renderTelemetry = (t: HeroTelemetry) => {
     const active = minimalActive || cinemaActive || rideActive || birdActive || hero.classList.contains('is-exploring');
@@ -4357,7 +4405,7 @@ export async function startHome(driver?: SceneDriver) {
           snow: '雪',
           storm: '雷雨',
         };
-    const liveTip = en ? 'Live: current Kyoto weather (JMA)' : 'ライブ：京都の今の天気（気象庁）';
+    const liveTip = en ? 'Live: real-time local weather (JMA / Open-Meteo)' : 'ライブ：現在地のリアル気象（気象庁 / Open-Meteo）';
     for (const btn of weatherButtons) {
       const choice = parseWeatherChoice(btn.dataset.weatherPreset);
       btn.textContent = labels[choice];
@@ -4370,15 +4418,16 @@ export async function startHome(driver?: SceneDriver) {
     if (!liveWeatherMeta) return;
     if (weatherChoice === 'live' && liveWeatherState === 'loading') {
       liveWeatherMeta.hidden = false;
-      liveWeatherMeta.textContent = en ? 'Fetching JMA Kyoto weather…' : '気象庁の京都気象を取得中…';
+      liveWeatherMeta.textContent = en ? 'Fetching live local weather…' : '現在のリアル気象を取得中…';
     } else if (weatherChoice === 'live' && liveWeatherState === 'error') {
       liveWeatherMeta.hidden = false;
-      liveWeatherMeta.textContent = en ? 'JMA weather unavailable; using seasonal sky' : '取得失敗のため標準の空を表示しています';
+      liveWeatherMeta.textContent = en ? 'Live weather unavailable; using seasonal sky' : '取得失敗のため標準の空を表示しています';
     } else if (weatherChoice === 'live' && liveWeatherState === 'on' && liveWeather) {
       const parts = [en ? liveWeather.summaryEn : liveWeather.summaryJa];
       if (liveWeather.tempC !== null) parts.push(en ? `${liveWeather.tempC.toFixed(1)}°C` : `${liveWeather.tempC.toFixed(1)}℃`);
+      if (liveWeather.windMs !== null) parts.push(en ? `${liveWeather.windMs.toFixed(1)}m/s` : `風 ${liveWeather.windMs.toFixed(1)}m/s`);
       if (liveWeather.humidityPct !== null) parts.push(`${Math.round(liveWeather.humidityPct)}%`);
-      parts.push(en ? 'JMA' : '気象庁');
+      parts.push(liveWeather.source === 'open-meteo' ? 'Open-Meteo' : (en ? 'JMA' : '気象庁'));
       liveWeatherMeta.hidden = false;
       liveWeatherMeta.textContent = parts.join(' · ');
     } else {
@@ -4395,10 +4444,10 @@ export async function startHome(driver?: SceneDriver) {
     liveWeatherState = 'loading';
     syncLiveWeatherUi();
     try {
-      const res = await fetch('/api/kyoto-weather.json', { signal: ctrl.signal });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as LiveKyotoWeather;
-      if (liveWeatherAbort !== ctrl || data?.source !== 'jma' || weatherChoice !== 'live') return;
+      const wp = demo?.getWorldPosition();
+      const geo = wp ? fromLocal(wp.x, wp.z) : { lat: 35.0116, lon: 135.7681 };
+      const data = await fetchLiveLocalWeather(geo.lat, geo.lon, { signal: ctrl.signal });
+      if (liveWeatherAbort !== ctrl || weatherChoice !== 'live') return;
       liveWeather = data;
       liveWeatherState = 'on';
       demo?.setWeatherPreset('live', data);
@@ -4419,12 +4468,6 @@ export async function startHome(driver?: SceneDriver) {
     if (normalized === 'live') {
       weatherChoice = 'live';
       saveWeatherChoice('live');
-      if (liveWeatherState === 'on' && liveWeather) {
-        demo?.setWeatherPreset('live', liveWeather);
-        syncLiveWeatherUi();
-        invalidateStage?.();
-        return;
-      }
       void fetchAndApplyLiveWeather();
       return;
     }

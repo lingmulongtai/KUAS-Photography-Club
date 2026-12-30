@@ -1,7 +1,7 @@
 export type WeatherCategory = 'clear' | 'partly-cloudy' | 'cloudy' | 'rain' | 'snow' | 'storm';
 
 export interface LiveKyotoWeather {
-  source: 'jma';
+  source: 'jma' | 'open-meteo';
   fetchedAt: string;
   observedAt: string | null;
   forecastIssuedAt: string | null;
