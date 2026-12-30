@@ -359,6 +359,25 @@ function pickBlueSignCell(x: number, z: number, approachUx: number, approachUz: 
   return approachUx < 0 ? 2 : 1;
 }
 
+function gcd(a: number, b: number): number {
+  let x = a;
+  let y = b;
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x;
+}
+
+/** Golden-ratio coprime stride visiting every element [0..n-1] exactly once with uniform spatial distribution. */
+function uniformStride(n: number): number {
+  if (n <= 2) return 1;
+  let step = Math.max(1, Math.round(n * 0.61803398875));
+  while (gcd(step, n) !== 1) step = (step + 1) % n || 1;
+  return step;
+}
+
 function cellHashKey(gx: number, gz: number): number {
   return (gx + 524288) * 1048576 + (gz + 524288);
 }
@@ -460,7 +479,11 @@ export async function planJapaneseStreetKitAsync(
   const railCells = new Set<number>();
 
   // 1. Intersection-driven placements: Blue Gantry Signs (`青看板`), Stop/40 Signs, Road Stencils (`止まれ/40/Arrows`), & Corner Mirrors
-  for (let i = 0; i < intersections.length; i++) {
+  // Use golden-ratio coprime stride so signs, stencils, and mirrors distribute evenly across all Kyoto districts & quality tiers
+  const jLen = intersections.length;
+  const jStride = uniformStride(jLen);
+  for (let stepIdx = 0; stepIdx < jLen; stepIdx++) {
+    const i = (stepIdx * jStride) % jLen;
     const j = intersections[i];
     if (!inBounds(j.x, j.z)) continue;
     for (let a = 0; a < j.arms.length; a++) {
@@ -622,7 +645,7 @@ export async function planJapaneseStreetKitAsync(
       }
     }
 
-    if ((i & 63) === 63 && shouldYieldSlice(sliceStart)) {
+    if ((stepIdx & 63) === 63 && shouldYieldSlice(sliceStart)) {
       await yieldSlice();
       sliceStart = performance.now();
     }
@@ -631,8 +654,11 @@ export async function planJapaneseStreetKitAsync(
   // 2. Road-corridor placements: Utility Poles (`電柱`) + Catenary Wires (`架空電線`), Corner Mirrors, & Guardrails (`ガードレール`)
   const POLE_SPACING_M = 35;
   const GUARDRAIL_PANEL_M = 4.0;
+  const lLen = lines.length;
+  const lStride = uniformStride(lLen);
 
-  for (let fIdx = 0; fIdx < lines.length; fIdx++) {
+  for (let stepIdx = 0; stepIdx < lLen; stepIdx++) {
+    const fIdx = (stepIdx * lStride) % lLen;
     const f = lines[fIdx];
     if (f.kind !== LINE.road) continue;
     const rank = f.attr & 15;
@@ -787,7 +813,7 @@ export async function planJapaneseStreetKitAsync(
       }
     }
 
-    if ((fIdx & 127) === 127 && shouldYieldSlice(sliceStart)) {
+    if ((stepIdx & 127) === 127 && shouldYieldSlice(sliceStart)) {
       await yieldSlice();
       sliceStart = performance.now();
     }
