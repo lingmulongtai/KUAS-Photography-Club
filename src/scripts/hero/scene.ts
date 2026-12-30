@@ -1673,6 +1673,7 @@ export function createHero(
   let updateJpStreetKit: ((eye: THREE.Vector3) => void) | null = null;
   let updateStreetPedestrians: ((eye: THREE.Vector3, dt: number, umbrellaTarget: number, snap?: boolean) => void) | null = null;
   let updateSeasonalIllumination: ((eye: THREE.Vector3, dt: number) => void) | null = null;
+  let updateSakuraGionDetails: ((eye: THREE.Vector3) => void) | null = null;
   let roadNavMod: typeof import('./road-navigation') | null = null;
   let roadAutopilotNet: import('./road-navigation').RoadAutopilotNetwork | null = null;
   let roadAutopilotCursor: import('./road-navigation').AutopilotCursor | null = null;
@@ -4698,6 +4699,7 @@ export function createHero(
     let jpStreetKitHandle: import('./japanese-street-kit').JapaneseStreetKitResult | null = null;
     let streetPedsHandle: import('./street-pedestrians').StreetPedestriansResult | null = null;
     let seasonalIllumHandle: import('./seasonal-illumination').SeasonalIlluminationResult | null = null;
+    let sakuraGionHandle: import('./kyoto-sakura-gion-details').KyotoSakuraGionResult | null = null;
     let deferredLandmarksMesh: THREE.Object3D | null = null;
     let vRoadsSavedVis = true;
     let vPropsSavedVis = true;
@@ -4705,6 +4707,7 @@ export function createHero(
     let jpStreetKitSavedVis = true;
     let streetPedsSavedVis = true;
     let seasonalIllumSavedVis = true;
+    let sakuraGionSavedVis = true;
     let carsSavedVis = true;
     let deferredLandmarksSavedVis = true;
     let extrasInReflection = false;
@@ -4718,6 +4721,7 @@ export function createHero(
         if (jpStreetKitHandle) { jpStreetKitSavedVis = jpStreetKitHandle.group.visible; jpStreetKitHandle.group.visible = false; }
         if (streetPedsHandle) { streetPedsSavedVis = streetPedsHandle.group.visible; streetPedsHandle.group.visible = false; }
         if (seasonalIllumHandle) { seasonalIllumSavedVis = seasonalIllumHandle.group.visible; seasonalIllumHandle.group.visible = false; }
+        if (sakuraGionHandle) { sakuraGionSavedVis = sakuraGionHandle.group.visible; sakuraGionHandle.group.visible = false; }
         if (cars) { carsSavedVis = cars.group.visible; cars.group.visible = false; }
         if (deferredLandmarksMesh) { deferredLandmarksSavedVis = deferredLandmarksMesh.visible; deferredLandmarksMesh.visible = false; }
       } else {
@@ -4727,6 +4731,7 @@ export function createHero(
         if (jpStreetKitHandle) jpStreetKitHandle.group.visible = jpStreetKitSavedVis;
         if (streetPedsHandle) streetPedsHandle.group.visible = streetPedsSavedVis;
         if (seasonalIllumHandle) seasonalIllumHandle.group.visible = seasonalIllumSavedVis;
+        if (sakuraGionHandle) sakuraGionHandle.group.visible = sakuraGionSavedVis;
         if (cars) cars.group.visible = carsSavedVis;
         if (deferredLandmarksMesh) deferredLandmarksMesh.visible = deferredLandmarksSavedVis;
       }
@@ -4746,6 +4751,8 @@ export function createHero(
     let streetPedsDone = false;
     let seasonalIllumLoaded = false;
     let seasonalIllumLoading = false;
+    let sakuraGionLoaded = false;
+    let sakuraGionLoading = false;
     let carsDone = false;
     let lampsDone = openingLampsMounted;
     let railwaysDone = false;
@@ -5064,6 +5071,62 @@ export function createHero(
         }
       })();
     };
+    const ensureSakuraGionDetails = () => {
+      if (
+        sakuraGionLoaded ||
+        sakuraGionLoading ||
+        adaptiveQuality.tier === 0 ||
+        (coarse && adaptiveQuality.preset !== 'ultra') ||
+        pageHidden ||
+        extrasDisposed
+      ) {
+        return;
+      }
+      sakuraGionLoading = true;
+      void (async () => {
+        try {
+          const { buildKyotoSakuraGionDetails } = await import('./kyoto-sakura-gion-details');
+          await nextAnimationFrame();
+          const buildTier = adaptiveQuality.tier;
+          if (buildTier === 0 || pageHidden || extrasDisposed) return;
+
+          const sg = buildKyotoSakuraGionDetails(env, hf, {
+            tier: adaptiveQuality.tier,
+            cherryTrees: cherries,
+            isBlocked: (x, z) => buildingsMask(x, z) || waterArea(x, z) || channel.contains(x, z),
+          });
+          if (extrasDisposed || pageHidden) {
+            sg.dispose();
+            return;
+          }
+          await nextAnimationFrame();
+          if (extrasDisposed || pageHidden) {
+            sg.dispose();
+            return;
+          }
+          await prepare(sg.group);
+          if (extrasDisposed || pageHidden) {
+            sg.dispose();
+            return;
+          }
+          sg.setUserVisible(scoutingLayers.street);
+          sg.setQualityTier(adaptiveQuality.tier);
+          if (extrasInReflection) {
+            sakuraGionSavedVis = sg.group.visible;
+            sg.group.visible = false;
+          }
+          sakuraGionHandle = sg;
+          sakuraGionLoaded = true;
+          addFrozen(kansaiRoot, sg.group);
+          updateSakuraGionDetails = sg.update;
+          mustPaint = true;
+        } catch (error) {
+          console.warn('Sakura & Gion street details unavailable', error);
+        } finally {
+          sakuraGionLoading = false;
+        }
+      })();
+    };
     ensureRoadAutopilotNet = () => {
       if (roadNavMod && roadAutopilotNet) {
         return Promise.resolve({ mod: roadNavMod, net: roadAutopilotNet });
@@ -5087,6 +5150,7 @@ export function createHero(
       jpStreetKitHandle?.setUserVisible(visible);
       streetPedsHandle?.setUserVisible(visible);
       seasonalIllumHandle?.setUserVisible(visible);
+      sakuraGionHandle?.setUserVisible(visible);
     };
     setVoxelExtrasTier = (tier: number) => {
       vRoadsHandle?.setQualityTier(tier);
@@ -5095,12 +5159,14 @@ export function createHero(
       jpStreetKitHandle?.setQualityTier(tier);
       streetPedsHandle?.setQualityTier(tier);
       seasonalIllumHandle?.setQualityTier(tier);
+      sakuraGionHandle?.setQualityTier(tier);
       if (tier > 0 && !(coarse && adaptiveQuality.preset !== 'ultra')) {
         if (!vRoadsLoaded && !vRoadsLoading) ensureVoxelRoads();
         if (!streetlifeLoaded && !streetlifeLoading) ensureStreetlife();
         if (!jpStreetKitLoaded && !jpStreetKitLoading) ensureJpStreetKit();
         if (!streetPedsLoaded && !streetPedsLoading) ensureStreetPedestrians();
         if (!seasonalIllumLoaded && !seasonalIllumLoading) ensureSeasonalIllumination();
+        if (!sakuraGionLoaded && !sakuraGionLoading) ensureSakuraGionDetails();
       } else if (tier === 0 || (coarse && adaptiveQuality.preset !== 'ultra')) {
         maybeReleaseCoreLines();
       }
@@ -5122,6 +5188,9 @@ export function createHero(
       seasonalIllumHandle = null;
       updateSeasonalIllumination = null;
       setSeasonalIllumPixelRatio = null;
+      sakuraGionHandle?.dispose();
+      sakuraGionHandle = null;
+      updateSakuraGionDetails = null;
     };
 
     // Priority 0a: Deferred Kyoto landmark compounds (pre-baked VXB1 incl. Katsura Station -> 0ms live voxelization).
@@ -5174,6 +5243,7 @@ export function createHero(
       ensureJpStreetKit();
       ensureStreetPedestrians();
       ensureSeasonalIllumination();
+      ensureSakuraGionDetails();
     }, coreDecorPrio, false, () => {
       jpStreetKitDone = true;
       streetPedsDone = true;
@@ -14191,6 +14261,7 @@ export function createHero(
         );
         updateStreetPedestrians?.(camera.position, opts.reducedMotion ? 0 : simDt, umbrellaTarget, Boolean(opts.reducedMotion || worldFrozen));
         updateSeasonalIllumination?.(camera.position, opts.reducedMotion ? 0 : simDt);
+        updateSakuraGionDetails?.(camera.position);
         if (camAglNow < 180 && (exploring || (birdFlying && (flightVehicle === 'car' || flightVehicle === 'cat')))) {
           ensureActiveRegionStreetKit?.();
         }
