@@ -1081,6 +1081,8 @@ function emitExtrudedBox(
   voxelScale: number,
   aoBot = 0.78,
   emit = 0,
+  uOriginOverride?: number,
+  vOriginOverride?: number,
 ): void {
   if (y1 <= y0 + 1e-4 || halfWidth <= 1e-4 || halfLength <= 1e-4) return;
 
@@ -1107,9 +1109,9 @@ function emitExtrudedBox(
   const wU = (halfWidth * 2) * invS;
   const lV = (halfLength * 2) * invS;
   const hV = (y1 - y0) * invS;
-  // World-anchored UV offset so adjacent slabs carry continuous MagicaVoxel micro-seams
-  const uBase = ((cx * rx + cz * rz) - halfWidth) * invS;
-  const vBase = ((cx * ux + cz * uz) - halfLength) * invS;
+  // World-anchored UV offset (or road-centered lane coordinates for asphalt decks/junction pads)
+  const uBase = uOriginOverride !== undefined ? uOriginOverride : ((cx * rx + cz * rz) - halfWidth) * invS;
+  const vBase = vOriginOverride !== undefined ? vOriginOverride : ((cx * ux + cz * uz) - halfLength) * invS;
   const yBase = y0 * invS;
 
   const pushFace = (
@@ -1329,6 +1331,9 @@ function buildRoadTileGeometry(
       VOXEL_PALETTE.asphaltWet,
       1.0,
       0.85,
+      0,
+      500.0 - padHalf,
+      -padHalf,
     );
 
     // `#kageyu` style right-turn guide dashes inside major wide crossroads (rank >= 3, >= 4 arms)
@@ -1440,6 +1445,9 @@ function buildRoadTileGeometry(
     const deckTopY = gApron + DECK_TOP_OFFSET;
 
     // Dark voxel asphalt crosswalk apron so white zebra bars always sit on crisp dark asphalt
+    // Encode exact centerline-relative lateral metres + rank band (0 = rank4, 100 = rank3, 200 = rank2)
+    // so winter tire ruts align seamlessly with true lanes across crosswalks.
+    const cwRankBase = arm.rank >= 4 ? 0.0 : arm.rank === 3 ? 100.0 : 200.0;
     emitExtrudedBox(
       out,
       cwCx,
@@ -1454,6 +1462,8 @@ function buildRoadTileGeometry(
       VOXEL_PALETTE.asphaltWet,
       1.0,
       0.85,
+      0,
+      cwRankBase - cwHalfNeg,
     );
 
     // Parallel raised 3D white zebra bars (0.45 m x 0.06 m x 2.8 m, spaced 0.90 m), clamped strictly inside clear width
@@ -1666,7 +1676,10 @@ function buildRoadTileGeometry(
         }
       }
     } else if (!inJunction && sp.rank >= 2) {
-      // Crisp dark voxel asphalt carriageway deck for major avenues (strictly clamped inside building facades)
+      // Crisp dark voxel asphalt carriageway deck for major avenues (strictly clamped inside building facades).
+      // Encode exact centerline-relative lateral metres + rank band (0 = 6-lane, 100 = 4-lane, 200 = 2-lane)
+      // in u so winter snow slush & tire ruts align accurately to true car lanes without touching medians/sidewalks.
+      const rankLaneBand = sp.rank >= 4 ? 0.0 : sp.rank === 3 ? 100.0 : 200.0;
       emitExtrudedBox(
         out,
         deckCx,
@@ -1681,6 +1694,8 @@ function buildRoadTileGeometry(
         VOXEL_PALETTE.asphaltWet,
         1.0,
         0.85,
+        0,
+        rankLaneBand - sp.halfLeft,
       );
     }
 

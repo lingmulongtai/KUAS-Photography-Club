@@ -243,6 +243,10 @@ test('Wave W winter snowy-road tire ruts, cumulus cell lifecycle (uWind / K) & c
   const voxelShadeSrc = fs.readFileSync(path.resolve('src/scripts/hero/voxel/voxel-shader.ts'), 'utf8');
   assert.match(voxelShadeSrc, /roadSnowWetRut/);
   assert.match(voxelShadeSrc, /min\(skyColor\(normalize\(vec3\(reflRut\.x, max\(reflRut\.y, \.05\), reflRut\.z\)\)\), vec3\(1\.1\)\)/);
+  assert.match(voxelShadeSrc, /surfLuma < \.085 && voxelUv\.x > 420\. && voxelUv\.x < 580\./, 'intersection pads use dedicated radial snow-clearing branch');
+  assert.doesNotMatch(voxelShadeSrc, /pow\([^,]+,\s*2\.?\s*\)/, 'avoid pow(signed, 2.) NaN UB on ANGLE/D3D11');
+  assertNoInvertedNumericSmoothstep(voxelShadeSrc, 'voxel-shader.ts');
+  assertNoInvertedNumericSmoothstep(terrainSrc, 'voxel-terrain.ts');
 
   const cloudsV2Fs = fs.readFileSync(path.resolve('src/scripts/hero/clouds-v2-shader.ts'), 'utf8');
   const lifeBlock = cloudsV2Fs.slice(cloudsV2Fs.indexOf('cumulusCellLife'), cloudsV2Fs.indexOf('float densityV2'));
