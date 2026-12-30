@@ -196,9 +196,10 @@ Road roadAt(vec2 p){
   vec2 scale = vec2(1., -pages * interior);
   vec4 f = textureGrad(uRoads, vec3(st, page), dFdx(uv) * scale, dFdy(uv) * scale);
   if (uRoadsOn < .5 || uv.x <= 0. || uv.x >= 1. || uv.y <= 0. || uv.y >= 1.) f = vec4(1.);
+  vec2 ru = (p - uRegionRoadBox.xy) / (uRegionRoadBox.zw - uRegionRoadBox.xy);
+  vec2 rdx = dFdx(ru) * vec2(1., -1.), rdy = dFdy(ru) * vec2(1., -1.);
   if (uRegionRoadsOn > .5) {
-    vec2 ru = (p - uRegionRoadBox.xy) / (uRegionRoadBox.zw - uRegionRoadBox.xy);
-    vec4 rf = texture2D(uRegionRoads, vec2(ru.x, 1. - ru.y));
+    vec4 rf = textureGrad(uRegionRoads, vec2(ru.x, 1. - ru.y), rdx, rdy);
     if (ru.x > 0. && ru.x < 1. && ru.y > 0. && ru.y < 1.) f = min(f, rf);
   }
   Road r;
@@ -862,9 +863,10 @@ function buildMosaicFragmentShader(
         float inTamba = 1. - smoothstep(-13500., -10500., p.x);
         float roadBoost = 1. + 2.4 * inTamba;
         float coreInset = boxInset(uBuiltBox, p);
+        float roadInset = boxInset(uRoadBox, p);
         float core = uRoadsOn * smoothstep(-120., 280., coreInset);
         float detailed = max(
-          uRoadsOn * smoothstep(-30., 0., coreInset),
+          uRoadsOn * smoothstep(-30., 0., roadInset),
           uRegionRoadsOn * smoothstep(-30., 0., boxInset(uRegionRoadBox, p))
         );
         // Anisotropic grazing-aware footprint: oblique viewpoints (e.g. Mt. Tennozan at -8.3 deg)
@@ -873,7 +875,7 @@ function buildMosaicFragmentShader(
         float resolved = 1. - smoothstep(26., 92., fpAniso);
         closeDetail = detailed * resolved;
         float coreResolved = core * resolved;
-        float regionalCrisp = (1. - core) * uRegionRoadsOn;
+        float regionalCrisp = (1. - core) * detailed;
 
         float inKerb = max(-rd.avenue, 0.);
         float ph = fract(s / 28.) - .5;
@@ -907,9 +909,10 @@ function buildMosaicFragmentShader(
           float nonWoods = 1. - smoothstep(.22, .60, mappedForest);
           float overviewGain = mix(.55, 1., smoothstep(500., 2600., dist));
           float dlBase = distantLight > 1e-5 ? pow(distantLight, .82) : 0.;
-          // Keep foreground regional-road zones crisp (real OSM avenues shine there);
-          // give full weight to the mid-distance gap (z = 6200..8500) where only overview lights exist.
-          float regDamp = mix(1., .34, detailed * resolved * (1. - core));
+          // Keep zones with real OSM roads + 3D buildings + 3D streetlamps (including basinTransport
+          // mid-band and active regional cities) crisp dark slate so procedural ground noise recedes
+          // strictly to genuine far-horizon suburbs beyond real road coverage.
+          float regDamp = mix(1., .22, detailed * resolved * (1. - core));
           float farCoreFill = core * smoothstep(.08, .38, dense) * smoothstep(6800., 10800., dist) * .26;
           float rawOverview = max(dlBase * overviewGain * (1. - coreResolved) * regDamp, farCoreFill) * nonWoods;
           float overview = (1. - exp(-rawOverview * (1.65 + 1.0 * inTamba))) / 1.65 * (.62 + .34 * inTamba);

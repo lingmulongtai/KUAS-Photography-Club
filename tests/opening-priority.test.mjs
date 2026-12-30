@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { openingPriorities } from '../src/scripts/hero/opening-priority.ts';
+import { isViewInCore, openingPriorities, planViewStreaming } from '../src/scripts/hero/opening-priority.ts';
 import { VIEWS } from '../src/scripts/hero/views.ts';
 
 test('Shogunzuka defers behind-camera Yamashina/Biwa to interaction and distant south/otokuni to after-open', () => {
@@ -55,4 +55,30 @@ test('Atago keeps visible Lake Biwa in opening while deferring distant cross-bas
   assert.equal(p.south, 'afterOpen');
   assert.equal(p.yamashina, 'afterOpen');
   assert.equal(p.otokuni, 'afterOpen');
+});
+
+test('planViewStreaming promotes basinTransport and visible midground surveys ahead of off-axis districts', () => {
+  assert.equal(isViewInCore(VIEWS.shogunzuka.eye), true);
+  assert.equal(isViewInCore(VIEWS.tennozan.eye), false);
+  assert.equal(isViewInCore(VIEWS.kameokaTerrace.eye), false);
+
+  const tennozanPlan = planViewStreaming(VIEWS.tennozan, 'tennozan');
+  const byKey = new Map(tennozanPlan.map((e) => [e.key, e]));
+  assert.equal(byKey.get('basinTransport')?.priority, -2, 'Tennozan promotes basinTransport mid-band roads/lamps to -2');
+  assert.equal(byKey.get('south')?.priority, -1, 'Tennozan promotes visible south resident buildings to -1');
+  assert.equal(byKey.get('otokuni')?.priority, -1, 'Tennozan promotes visible otokuni resident buildings to -1');
+  assert.equal(byKey.get('otokuniTennozan')?.priority, 4, 'otokuniTennozan is deferred while region-tennozan already covers it');
+  assert.ok((byKey.get('yamashina')?.priority ?? 0) >= 3, 'distant Yamashina stays deferred behind Tennozan foreground & midground');
+
+  // Ordering puts basinTransport first, then visible south/otokuni before distant Yamashina
+  const idx = (k) => tennozanPlan.findIndex((e) => e.key === k);
+  assert.ok(idx('basinTransport') < idx('south'));
+  assert.ok(idx('south') < idx('yamashina'));
+  assert.ok(idx('otokuni') < idx('yamashina'));
+
+  // When viewing from outside Tennozan (e.g. Shogunzuka), otokuniTennozan keeps its normal tier
+  const shogunPlan = planViewStreaming(VIEWS.shogunzuka, null);
+  const sMap = new Map(shogunPlan.map((e) => [e.key, e]));
+  assert.equal(sMap.get('yamashina')?.priority, 5, 'Shogunzuka keeps behind-camera Yamashina at lowest priority');
+  assert.ok((sMap.get('basinTransport')?.priority ?? 9) <= 0, 'Shogunzuka keeps in-cone basinTransport ahead of distant districts');
 });
