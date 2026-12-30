@@ -2247,25 +2247,34 @@ export function createVoxelForest(
 
         // Subtle sunlit leaf backlit translucency; spring sakura blossoms gain luminous backlit pearl-pink glow
         if (vPart < .5) {
-          vec3 viewDir = normalize(cameraPosition - vWorld);
+          vec3 viewDelta = cameraPosition - vWorld;
+          vec3 viewDir = viewDelta / max(length(viewDelta), 1e-4);
           float backDot = max(dot(-viewDir, uSunDir), 0.);
           float back = backDot * backDot * backDot;
           float crownThin = smoothstep(.18, .92, vLocalY);
+          float trans = hazeTransmittance(vWorld) * valleyMistTransmittance(vWorld);
           ${mode === 'sakura'
             ? `float springSss = smoothstep(.05, .75, uSpring);
-          vec3 sssTint = mix(vec3(.92, 1.15, .44), vec3(1.22, .94, 1.02), springSss);
-          float rimDot = 1. - abs(dot(viewDir, n));
+          vec3 sssTint = mix(vec3(.92, 1.15, .44), vec3(1.12, .93, 1.00), springSss);
+          float rimDot = max(0., 1. - abs(dot(viewDir, n)));
           float petalRim = rimDot * rimDot * smoothstep(.42, .96, vLocalY) * springSss * (.35 + .65 * backDot);
-          float sssVis = (.25 + .75 * sh) * (.42 + .28 * uSummer + .42 * springSss) * (1. - uSnow * .80 * vDeciduous);
-          vec3 backlit = uSunLight * alb * sssTint * (back * crownThin * .56 + petalRim * .28) * sssVis;
+          float sssVis = (.25 + .75 * sh) * (.42 + .28 * uSummer + .18 * springSss) * (1. - uSnow * .80 * vDeciduous);
+          vec3 dayBacklit = uSunLight * alb * sssTint * (back * crownThin * .42 + petalRim * .16) * sssVis;
+          col += dayBacklit * trans;
+          // Soft highlight shoulder keeps midday backlit sakura luminous pearl-pink without exceeding the 1.05 bloom threshold.
+          float sakLuma = dot(col, vec3(.2126, .7152, .0722));
+          if (sakLuma > .88) {
+            float softSak = .88 + (.16 * (sakLuma - .88)) / (.16 + (sakLuma - .88));
+            col *= softSak / max(sakLuma, 1e-4);
+          }
           // Soft warm yozakura (夜桜) ground-uplight glow on spring cherry undersides at night (strictly below bloom threshold)
           float yozakura = springSss * smoothstep(.18, .85, uCity) * (1. - smoothstep(.12, .88, vLocalY)) * (1. - uSnow * .85);
-          vec3 uplight = alb * vec3(.34, .18, .16) * yozakura * (1. - .35 * uTreeFarness);
-          backlit += uplight;`
+          vec3 uplight = alb * vec3(.34, .18, .16) * yozakura * (1. - .68 * uTreeFarness);
+          col += uplight * trans;`
             : `vec3 sssTint = vec3(.92, 1.16, .42);
           float sssVis = (.25 + .75 * sh) * (.42 + .28 * uSummer) * (1. - uSnow * .80 * vDeciduous);
-          vec3 backlit = uSunLight * alb * sssTint * back * crownThin * sssVis * .52;`}
-          col += backlit * hazeTransmittance(vWorld) * valleyMistTransmittance(vWorld);
+          vec3 backlit = uSunLight * alb * sssTint * back * crownThin * sssVis * .52;
+          col += backlit * trans;`}
         }
 
         gl_FragColor = vec4(col, 1.);

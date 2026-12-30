@@ -15,9 +15,12 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import math
 import os
 import re
 import sys
+import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
@@ -40,10 +43,32 @@ TURN_BIT = {
 
 OVERPASS_ENDPOINT = 'https://overpass-api.de/api/interpreter'
 
+_SIGNED_INT_RE = re.compile(r'^\s*([+-]?\d+)')
+_SIGNED_NUM_RE = re.compile(r'([+-]?\d+(?:\.\d+)?)')
+_THOUSANDS_COMMA_RE = re.compile(r'(?<=\d),(?=\d{3}(?!\d))')
+
+
+def _finite_float(raw: Any) -> float | None:
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if math.isfinite(val) else None
+
+
+def _parse_osm_id(raw: Any) -> int | None:
+    if isinstance(raw, bool) or raw is None:
+        return None
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return val
+
 
 def parse_turn_lanes(raw: str | None) -> list[int]:
     """Parse an OSM `turn:lanes*` tag (e.g. 'left|through|through;right') into per-lane bitmasks."""
-    if not raw or not isinstance(raw, str):
+    if not raw or not isinstance(raw, str) or not raw.strip():
         return []
     out: list[int] = []
     for lane_str in raw.split('|'):
@@ -56,34 +81,61 @@ def parse_turn_lanes(raw: str | None) -> list[int]:
     return out
 
 
-def parse_int_tag(raw: Any, default: int = 0) -> int:
-    if raw is None:
+def parse_int_tag(raw: Any, default: int = 0, *, max_value: int = 1000) -> int:
+    if raw is None or isinstance(raw, bool):
         return default
-    m = re.search(r'\d+', str(raw))
-    return int(m.group(0)) if m else default
+    m = _SIGNED_INT_RE.match(str(raw))
+    if not m:
+        return default
+    val = int(m.group(1))
+    if val <= 0 or val > max_value:
+        return default
+    return val
 
 
 def parse_voltage_kv(raw: Any) -> float:
-    """Parse OSM `voltage` tag (often semicolon-delimited volts like '154000;66000') to max kV."""
-    if raw is None:
+    """Parse OSM `voltage` tag (e.g. '154000;66000', '6,600', '66 kV', '500 V') to max kV."""
+    if raw is None or isinstance(raw, bool):
         return 0.0
-    best_v = 0.0
-    for part in str(raw).replace(',', ';').split(';'):
-        m = re.search(r'(\d+(?:\.\d+)?)', part)
+    # Strip thousands commas (e.g. '6,600' -> '6600') before splitting multi-circuit lists.
+    normalized = _THOUSANDS_COMMA_RE.sub('', str(raw))
+    best_kv = 0.0
+    for part in normalized.replace(',', ';').split(';'):
+        chunk = part.strip()
+        if not chunk:
+            continue
+        m = _SIGNED_NUM_RE.search(chunk)
         if not m:
             continue
-        val = float(m.group(1))
-        if val > best_v:
-            best_v = val
-    # OSM stores volts (e.g. 66000); convert >= 1000 V to kV.
-    return round(best_v / 1000.0, 1) if best_v >= 1000.0 else round(best_v, 1)
+        val = _finite_float(m.group(1))
+        if val is None or val <= 0.0 or val > 2_000_000.0:
+            continue
+        unit_tail = chunk[m.end():].strip().lower()
+        if unit_tail.startswith('kv'):
+            kv = val
+        elif unit_tail.startswith('v'):
+            kv = val / 1000.0
+        else:
+            # OSM voltage tags are stored in volts (e.g. 66000, 154000, 500).
+            kv = val / 1000.0
+        if kv > best_kv:
+            best_kv = kv
+    return round(best_kv, 1)
 
 
 def parse_height_m(raw: Any, default: float = 0.0) -> float:
-    if raw is None:
+    if raw is None or isinstance(raw, bool):
         return default
-    m = re.search(r'(\d+(?:\.\d+)?)', str(raw))
-    return round(float(m.group(1)), 1) if m else default
+    text = str(raw).strip()
+    if not text:
+        return default
+    m = _SIGNED_NUM_RE.match(text)
+    if not m:
+        return default
+    val = _finite_float(m.group(1))
+    if val is None or val <= 0.0 or val > 1000.0:
+        return default
+    return round(val, 1)
 
 
 def _q(val: float) -> float:
@@ -113,17 +165,28 @@ def extract_street_metadata(osm_doc: dict[str, Any], box: tuple[float, float, fl
       - `pylons`: `power=tower|portal` nodes with voltage (kV) and optional height (m)
       - `gantries`: `highway=traffic_signals` / `traffic_sign=JP:*` nodes with local `(x, z)`
     """
+    if not isinstance(osm_doc, dict):
+        raise ValueError('OSM payload must be a JSON object')
     elements = osm_doc.get('elements') or []
+    if not isinstance(elements, list):
+        raise ValueError('OSM payload `elements` must be a list')
+
     nodes: dict[int, tuple[float, float, dict[str, Any]]] = {}
     for el in elements:
-        if el.get('type') != 'node':
+        if not isinstance(el, dict) or el.get('type') != 'node':
             continue
-        lat = el.get('lat')
-        lon = el.get('lon')
-        if lat is None or lon is None:
+        nid = _parse_osm_id(el.get('id'))
+        lat = _finite_float(el.get('lat'))
+        lon = _finite_float(el.get('lon'))
+        if nid is None or lat is None or lon is None:
             continue
-        x, z = R.to_local(float(lat), float(lon))
-        nodes[int(el['id'])] = (x, z, el.get('tags') or {})
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            continue
+        x, z = R.to_local(lat, lon)
+        if not (math.isfinite(x) and math.isfinite(z)):
+            continue
+        tags = el.get('tags') if isinstance(el.get('tags'), dict) else {}
+        nodes[nid] = (x, z, tags)
 
     def in_box(x: float, z: float) -> bool:
         if box is None:
@@ -160,14 +223,15 @@ def extract_street_metadata(osm_doc: dict[str, Any], box: tuple[float, float, fl
             })
 
     for el in elements:
-        if el.get('type') != 'way':
+        if not isinstance(el, dict) or el.get('type') != 'way':
             continue
-        tags = el.get('tags') or {}
-        if 'highway' not in tags:
+        wid = _parse_osm_id(el.get('id'))
+        tags = el.get('tags') if isinstance(el.get('tags'), dict) else {}
+        if wid is None or 'highway' not in tags:
             continue
-        lanes = parse_int_tag(tags.get('lanes'), 0)
-        lanes_fwd = parse_int_tag(tags.get('lanes:forward'), 0)
-        lanes_bwd = parse_int_tag(tags.get('lanes:backward'), 0)
+        lanes = parse_int_tag(tags.get('lanes'), 0, max_value=32)
+        lanes_fwd = parse_int_tag(tags.get('lanes:forward'), 0, max_value=16)
+        lanes_bwd = parse_int_tag(tags.get('lanes:backward'), 0, max_value=16)
         turn_all = parse_turn_lanes(tags.get('turn:lanes'))
         turn_fwd = parse_turn_lanes(tags.get('turn:lanes:forward'))
         turn_bwd = parse_turn_lanes(tags.get('turn:lanes:backward'))
@@ -176,8 +240,14 @@ def extract_street_metadata(osm_doc: dict[str, Any], box: tuple[float, float, fl
 
         pts: list[float] = []
         any_inside = False
-        for ref in el.get('nodes') or []:
-            node = nodes.get(int(ref))
+        raw_refs = el.get('nodes') or []
+        if not isinstance(raw_refs, list):
+            continue
+        for ref in raw_refs:
+            rid = _parse_osm_id(ref)
+            if rid is None:
+                continue
+            node = nodes.get(rid)
             if node is None:
                 continue
             nx, nz, _ = node
@@ -190,10 +260,14 @@ def extract_street_metadata(osm_doc: dict[str, Any], box: tuple[float, float, fl
         if len(pts) < 4 or not any_inside:
             continue
 
+        inferred_lanes = max(
+            len(turn_all),
+            max(lanes_fwd, len(turn_fwd)) + max(lanes_bwd, len(turn_bwd)),
+        )
         entry: dict[str, Any] = {
-            'id': int(el['id']),
+            'id': wid,
             'hw': str(tags.get('highway', '')),
-            'lanes': lanes or max(len(turn_all), lanes_fwd + lanes_bwd),
+            'lanes': lanes or inferred_lanes,
             'pts': pts,
         }
         if lanes_fwd > 0:
@@ -208,12 +282,16 @@ def extract_street_metadata(osm_doc: dict[str, Any], box: tuple[float, float, fl
             entry['turnBwd'] = turn_bwd
         if tags.get('oneway') in ('yes', '1', 'true', '-1'):
             entry['oneway'] = tags.get('oneway')
-        maxspeed = parse_int_tag(tags.get('maxspeed'), 0)
+        maxspeed = parse_int_tag(tags.get('maxspeed'), 0, max_value=300)
         if maxspeed > 0:
             entry['maxspeed'] = maxspeed
         if tags.get('name'):
             entry['name'] = str(tags['name'])
         roads.append(entry)
+
+    roads.sort(key=lambda item: item['id'])
+    pylons.sort(key=lambda item: item['id'])
+    gantries.sort(key=lambda item: item['id'])
 
     return {
         'schema': SCHEMA_VERSION,
@@ -229,6 +307,18 @@ def extract_street_metadata(osm_doc: dict[str, Any], box: tuple[float, float, fl
     }
 
 
+def validate_overpass_doc(osm_doc: Any) -> dict[str, Any]:
+    """Raise RuntimeError if an Overpass API response contains a server-side remark error."""
+    if not isinstance(osm_doc, dict):
+        raise RuntimeError('Overpass response is not a JSON object')
+    remark = osm_doc.get('remark')
+    if isinstance(remark, str) and remark.strip():
+        raise RuntimeError(f'Overpass API remark error: {remark.strip()}')
+    if 'elements' not in osm_doc or not isinstance(osm_doc['elements'], list):
+        raise RuntimeError('Overpass response missing `elements` array')
+    return osm_doc
+
+
 def fetch_overpass(south: float, west: float, north: float, east: float) -> dict[str, Any]:
     query = build_overpass_query(south, west, north, east)
     req = urllib.request.Request(
@@ -236,8 +326,34 @@ def fetch_overpass(south: float, west: float, north: float, east: float) -> dict
         data=urllib.parse.urlencode({'data': query}).encode('utf-8'),
         headers={'User-Agent': 'KUAS-Photography-Club-GeoTools/1.0'},
     )
-    with urllib.request.urlopen(req, timeout=90) as resp:
-        return json.loads(resp.read().decode('utf-8'))
+    try:
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            status = getattr(resp, 'status', 200)
+            if status != 200:
+                raise RuntimeError(f'Overpass API returned HTTP {status}')
+            body = resp.read().decode('utf-8')
+    except (urllib.error.HTTPError, urllib.error.URLError) as exc:
+        raise RuntimeError(f'Overpass API request failed: {exc}') from exc
+    try:
+        doc = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f'Overpass API returned invalid JSON: {exc}') from exc
+    return validate_overpass_doc(doc)
+
+
+def _write_atomic(path: str, data: bytes) -> None:
+    out_abs = os.path.abspath(path)
+    out_dir = os.path.dirname(out_abs)
+    os.makedirs(out_dir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix='.street-meta-', dir=out_dir)
+    try:
+        with os.fdopen(fd, 'wb') as out_f:
+            out_f.write(data)
+        os.replace(tmp_path, out_abs)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -250,10 +366,15 @@ def main(argv: list[str] | None = None) -> int:
 
     box: tuple[float, float, float, float] | None = None
     if args.bbox:
-        parts = [float(v.strip()) for v in args.bbox.split(',')]
-        if len(parts) != 4:
+        raw_parts = [v.strip() for v in args.bbox.split(',')]
+        if len(raw_parts) != 4:
             parser.error('--bbox must be south,west,north,east')
-        south, west, north, east = parts
+        parsed = [_finite_float(v) for v in raw_parts]
+        if any(v is None for v in parsed):
+            parser.error('--bbox coordinates must be finite numbers')
+        south, west, north, east = (float(v) for v in parsed)  # type: ignore[arg-type]
+        if not (-90.0 <= south < north <= 90.0 and -180.0 <= west < east <= 180.0):
+            parser.error('--bbox must satisfy -90 <= south < north <= 90 and -180 <= west < east <= 180')
         x0, z1 = R.to_local(south, west)
         x1, z0 = R.to_local(north, east)
         box = (min(x0, x1), min(z0, z1), max(x0, x1), max(z0, z1))
@@ -266,21 +387,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.input:
         opener = gzip.open if args.input.endswith('.gz') else open
         with opener(args.input, 'rt', encoding='utf-8') as f:
-            osm_doc = json.load(f)
+            osm_doc = validate_overpass_doc(json.load(f))
     elif args.fetch:
         osm_doc = fetch_overpass(south, west, north, east)
     else:
         parser.error('Provide --input <overpass.json> or --fetch')
 
     meta = extract_street_metadata(osm_doc, box=box)
-    raw = json.dumps(meta, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-    os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
-    if args.output.endswith('.gz'):
-        with gzip.open(args.output, 'wb', compresslevel=9) as out_f:
-            out_f.write(raw)
-    else:
-        with open(args.output, 'wb') as out_f:
-            out_f.write(raw)
+    raw = json.dumps(meta, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
+    payload = gzip.compress(raw, compresslevel=9, mtime=0) if args.output.endswith('.gz') else raw
+    _write_atomic(args.output, payload)
 
     print(
         f"wrote {args.output}: roads={meta['counts']['roads']} "

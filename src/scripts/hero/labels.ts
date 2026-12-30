@@ -526,6 +526,7 @@ export function createLabels(
   let blocks: ScreenRect[] = [];
   let forceAvoid = true;
   let forceMeasure = false;
+  let userHidden = false;
   const resetMeasures = () => {
     for (const it of items) {
       it.labelWidth = 0;
@@ -609,12 +610,46 @@ export function createLabels(
     clearHover() {
       setHoveredPin(null);
     },
+    setUserHidden(hidden: boolean) {
+      const next = Boolean(hidden);
+      if (next === userHidden) return;
+      userHidden = next;
+      layer.classList.toggle('is-user-hidden', userHidden);
+      layer.inert = userHidden;
+      if (userHidden) {
+        layer.setAttribute('aria-hidden', 'true');
+        if (layer.contains(document.activeElement)) {
+          const control = el.querySelector<HTMLElement>('.views button[aria-pressed="true"]:enabled')
+            ?? el.closest('.hero')?.querySelector<HTMLElement>('.views button[aria-pressed="true"]:enabled')
+            ?? el.closest('.hero')?.querySelector<HTMLElement>('.spot-select:enabled');
+          control?.focus({ preventScroll: true });
+        }
+        setHoveredPin(null);
+        for (const it of items) {
+          it.close();
+          if (it.shown) {
+            it.shown = false;
+            it.node.classList.remove('is-shown');
+            it.node.inert = true;
+            it.trigger.tabIndex = -1;
+            it.node.setAttribute('aria-hidden', 'true');
+          }
+          it.nextSlot = null;
+        }
+      } else {
+        layer.removeAttribute('aria-hidden');
+        lastCam.set(Infinity, 0, 0);
+        lastCamPos.set(Infinity, 0, 0);
+        forceAvoid = true;
+      }
+    },
     /** Show only some pins (for the campus view). */
     filter(ids: string[] | null) {
       for (const it of items) it.node.classList.toggle('is-muted', !!ids && !ids.includes(it.def.id));
       forceAvoid = true;
     },
     update(camera: THREE.PerspectiveCamera, width: number, height: number) {
+      if (userHidden) return;
       const fov = camera.fov ?? 40;
       const p0 = worldToRender(0, 0);
       const p1 = worldToRender(1000, 0);

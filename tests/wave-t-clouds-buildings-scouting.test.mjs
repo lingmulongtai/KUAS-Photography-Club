@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import * as THREE from 'three';
@@ -60,11 +61,11 @@ function createMockEnv() {
   };
 }
 
-test('Wave T clouds: v2 convective boiling uses wrapped phase, flat LCL base, decoupled cross-wind cirrus, and zero inverted smoothstep', () => {
+test('Wave T clouds: v2 convective boiling uses integer-wrapped cloud-clock uWind, decoupled cross-wind cirrus, and zero inverted smoothstep', () => {
   const v2Fs = fs.readFileSync(path.resolve('src/scripts/hero/clouds-v2-shader.ts'), 'utf8');
-  // Strictly wrapped convective boiling phase (no secular uTime blowup)
-  assert.match(v2Fs, /float boilPhase = mod\(uTime \* \.0085, 64\.0\);/);
-  assert.match(v2Fs, /boilPhase \* \.065/);
+  // Cloud-clock uWind freezes cleanly under reducedMotion; 320 * 0.0625 = 20.0 exact integer UV wrap
+  assert.match(v2Fs, /float boilPhase = mod\(length\(uWind\) \* \.00062, 320\.0\);/);
+  assert.match(v2Fs, /boilPhase \* \.0625/);
   // Decoupled 32° cross-wind upper cirrus jet stream in HIGH_CLOUD_V2_GLSL ONLY (legacy HIGH_CLOUD_GLSL stays frozen)
   assert.match(HIGH_CLOUD_V2_GLSL, /vec2 upperWind = cirrus \? \(mat2\(\.848, -\.530, \.530, \.848\) \* uWind \* 2\.35\)/);
   assert.doesNotMatch(HIGH_CLOUD_GLSL, /upperWind/);
@@ -87,18 +88,52 @@ test('Wave T cloud shadows: preserves clear-sky early-out and deepens sunlit-vs-
   assert.match(CLOUD_SHADOW_GLSL, /clamp\(1\. - dim, \.26, 1\.\)/);
 });
 
-test('Wave T buildings & sakura: analytic 2.5D ray-box interior mapping (Early-Z pure) and backlit + yozakura sakura glow', () => {
+test('Wave T buildings & sakura: aligned 2.5D ray-box interior (Early-Z pure, NaN-safe, linear emit) and bloom-safe sakura SSS + yozakura', () => {
   assert.doesNotMatch(VOXEL_BUILDING_STEADY_FS, /\bdiscard\s*;/);
   for (const fsSrc of [VOXEL_BUILDING_STEADY_FS, VOXEL_BUILDING_FS]) {
+    // Uniform-control-flow screen-space derivatives align wallT with vWall.x across all box faces & polygon windings
+    assert.match(fsSrc, /vec3 dWorldX = dFdx\(vWorld\);/);
+    assert.match(fsSrc, /float dWallUx = dFdx\(vWall\.x\);/);
+    assert.match(fsSrc, /if\s*\(tAlign < 0\.\)\s*wallT = -wallT;/);
+    // Zero-length NaN guards and 1e-4 ray-plane cutoffs (no popping at 0.02)
+    assert.match(fsSrc, /max\(length\(vDelta\), 1e-4\)/);
+    assert.match(fsSrc, /abs\(rvy\) > 1e-4/);
+    assert.match(fsSrc, /abs\(rvx\) > 1e-4/);
+    // Linear night room luminance (prevents quadratic baseAlbedo * signedEmit HDR blowout on troffers)
+    assert.match(fsSrc, /float roomLumHalf = sqrt\(max\(roomLum, \.16\)\);/);
+    assert.match(fsSrc, /glowCol \* roomLumHalf/);
     assert.match(fsSrc, /float tBack = roomDepth \/ rvz;/);
     assert.match(fsSrc, /float tHit = min\(tBack, min\(tY, tX\)\);/);
     assert.match(fsSrc, /float trofferGlow =/);
     assert.match(fsSrc, /float entryMull =/);
   }
   const treeSrc = fs.readFileSync(path.resolve('src/scripts/hero/voxel/voxel-trees.ts'), 'utf8');
+  assert.match(treeSrc, /max\(length\(viewDelta\), 1e-4\)/);
   assert.match(treeSrc, /float springSss = smoothstep\(\.05, \.75, uSpring\);/);
+  assert.match(treeSrc, /float sakLuma = dot\(col, vec3\(\.2126, \.7152, \.0722\)\);/);
   assert.match(treeSrc, /float yozakura = springSss \* smoothstep\(\.18, \.85, uCity\)/);
-  assert.match(treeSrc, /float back = backDot \* backDot \* backDot;/);
+  assert.match(treeSrc, /1\. - \.68 \* uTreeFarness/);
+});
+
+test('Wave T scouting layers UI: global pin-hide rule scoped to Explore/Flight, mobile z-index/scroll, and modal mutual exclusion', () => {
+  const astroSrc = fs.readFileSync(path.resolve('src/components/KyotoHero.astro'), 'utf8');
+  const homeSrc = fs.readFileSync(path.resolve('src/scripts/hero/home.ts'), 'utf8');
+  const labelsSrc = fs.readFileSync(path.resolve('src/scripts/hero/labels.ts'), 'utf8');
+
+  // Astro scoped CSS must use :global(.hero-pin) + visibility: hidden and scope to Explore/Flight so Landing never strands hidden pins
+  assert.match(
+    astroSrc,
+    /\.hero\.is-pins-hidden:is\(\.is-exploring,\s*\.is-flying\)\s*:global\(\.hero-pin\)\s*\{[^}]*opacity:\s*0\s*!important;[^}]*visibility:\s*hidden\s*!important;/,
+  );
+  // Mobile z-index lift when .spot-nav is display: contents and viewport-safe scroll cap on popover
+  assert.match(astroSrc, /\.hero-controls:has\(\.scouting-layers-panel:not\(\[hidden\]\)\)/);
+  assert.match(astroSrc, /\.scouting-layers-panel\s*\{[^}]*max-height:\s*calc\(100svh - 196px\);[^}]*overflow-y:\s*auto;/);
+  // labels.ts exposes setUserHidden with inert + aria-hidden + popup close
+  assert.match(labelsSrc, /setUserHidden\(hidden:\s*boolean\)/);
+  assert.match(labelsSrc, /layer\.inert = userHidden;/);
+  // home.ts enforces mutual exclusion on Sky / Guide / BirdFlight / Ride / Cinema + document Escape + Landing rail safety
+  assert.match(homeSrc, /const railMuted = !scoutingLayersState\.rail && inScoutingMode;/);
+  assert.match(homeSrc, /e\.key === 'Escape' && layersPanel && !layersPanel\.hidden/);
 });
 
 test('Wave T scouting layers: street kit setUserVisible toggles child groups without clobbering reflection group.visible', async () => {
@@ -134,7 +169,7 @@ test('Wave T scouting layers: street kit setUserVisible toggles child groups wit
   kit.dispose();
 });
 
-test('Wave T OSM street metadata extractor produces schema-v1 lanes, turn-lane bitmasks, and high-voltage pylons', (t) => {
+test('Wave T OSM street metadata extractor handles malformed tags, turn-only lanes, deterministic gzip, and Overpass remark errors', (t) => {
   const pyCmd = process.platform === 'win32' ? 'python' : 'python3';
   const probe = spawnSync(pyCmd, ['--version'], { encoding: 'utf8' });
   if (probe.status !== 0) {
@@ -144,14 +179,25 @@ test('Wave T OSM street metadata extractor produces schema-v1 lanes, turn-lane b
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wave-t-osm-'));
   const inPath = path.join(tmpDir, 'sample.json');
-  const outPath = path.join(tmpDir, 'street-meta.json');
+  const outGz1 = path.join(tmpDir, 'street-meta-1.json.gz');
+  const outGz2 = path.join(tmpDir, 'street-meta-2.json.gz');
+  const remarkPath = path.join(tmpDir, 'remark-error.json');
+  const script = path.resolve('tools/kyoto-data/extract_osm_street_meta.py');
+
   try {
     const fixture = {
       elements: [
-        { type: 'node', id: 1, lat: 35.0036, lon: 135.7595 },
         { type: 'node', id: 2, lat: 35.0056, lon: 135.7595 },
-        { type: 'node', id: 3, lat: 35.0040, lon: 135.7610, tags: { power: 'tower', voltage: '154000;66000', height: '42 m' } },
-        { type: 'node', id: 4, lat: 35.0036, lon: 135.7595, tags: { highway: 'traffic_signals', name: '四条烏丸' } },
+        { type: 'node', id: 1, lat: 35.0036, lon: 135.7595 },
+        // Malformed nodes must be skipped cleanly without crashing
+        { type: 'node', id: 90, lat: 999, lon: 135.7595, tags: { power: 'tower' } },
+        { type: 'node', id: 91, lat: 'bad', lon: 135.7595, tags: { power: 'tower' } },
+        // Valid pylons testing voltage & height edge cases
+        { type: 'node', id: 5, lat: 35.0040, lon: 135.7610, tags: { power: 'tower', voltage: '154000;66000', height: '42 m' } },
+        { type: 'node', id: 3, lat: 35.0042, lon: 135.7612, tags: { power: 'tower', voltage: '6,600', height: '0' } },
+        { type: 'node', id: 4, lat: 35.0044, lon: 135.7614, tags: { power: 'portal', voltage: '500 V', height: '-10' } },
+        { type: 'node', id: 6, lat: 35.0046, lon: 135.7616, tags: { power: 'tower', voltage: '-66000' } },
+        { type: 'node', id: 7, lat: 35.0036, lon: 135.7595, tags: { highway: 'traffic_signals', name: '四条烏丸' } },
         {
           type: 'way',
           id: 100,
@@ -166,23 +212,70 @@ test('Wave T OSM street metadata extractor produces schema-v1 lanes, turn-lane b
             maxspeed: '50',
           },
         },
+        // Way with turn:lanes:forward/backward ONLY (no `lanes` tag) must infer lanes = 3 (not 0)
+        {
+          type: 'way',
+          id: 99,
+          nodes: [1, 2],
+          tags: {
+            highway: 'secondary',
+            'turn:lanes:forward': 'left|through',
+            'turn:lanes:backward': 'through',
+          },
+        },
+        // Way with negative lanes and whitespace-only turn:lanes must be skipped
+        {
+          type: 'way',
+          id: 101,
+          nodes: [1, 2],
+          tags: {
+            highway: 'residential',
+            lanes: '-2',
+            'turn:lanes': '   ',
+          },
+        },
       ],
     };
     fs.writeFileSync(inPath, JSON.stringify(fixture), 'utf8');
-    const script = path.resolve('tools/kyoto-data/extract_osm_street_meta.py');
-    const res = spawnSync(pyCmd, [script, '--input', inPath, '--output', outPath], { encoding: 'utf8' });
-    assert.equal(res.status, 0, `extractor failed: ${res.stderr}`);
-    const out = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+
+    const res1 = spawnSync(pyCmd, [script, '--input', inPath, '--output', outGz1], { encoding: 'utf8' });
+    assert.equal(res1.status, 0, `extractor run 1 failed: ${res1.stderr}`);
+    const res2 = spawnSync(pyCmd, [script, '--input', inPath, '--output', outGz2], { encoding: 'utf8' });
+    assert.equal(res2.status, 0, `extractor run 2 failed: ${res2.stderr}`);
+
+    // Deterministic gzip output (mtime=0, sorted arrays, identical bytes across runs)
+    const gzBytes1 = fs.readFileSync(outGz1);
+    const gzBytes2 = fs.readFileSync(outGz2);
+    assert.equal(Buffer.compare(gzBytes1, gzBytes2), 0, 'gzipped output must be deterministic across runs');
+    assert.equal(gzBytes1.readUInt32LE(4), 0, 'gzip mtime header must be 0');
+
+    const out = JSON.parse(zlib.gunzipSync(gzBytes1).toString('utf8'));
     assert.equal(out.schema, 1);
-    assert.equal(out.counts.roads, 1);
-    assert.equal(out.counts.pylons, 1);
+    assert.equal(out.counts.roads, 2);
+    assert.deepEqual(out.roads.map((r) => r.id), [99, 100]);
+    assert.equal(out.roads[0].lanes, 3, 'turn-only way infers lanes from turnFwd + turnBwd');
+    assert.equal(out.roads[1].lanes, 4);
+    assert.deepEqual(out.roads[1].turnFwd, [1 | 4, 4 | 16]);
+    assert.equal(out.roads[1].maxspeed, 50);
+
+    // Pylons sorted by id with hardened voltage & height parsing
+    assert.deepEqual(out.pylons.map((p) => p.id), [3, 4, 5, 6]);
+    assert.equal(out.pylons[0].kv, 6.6, 'thousands comma 6,600 V -> 6.6 kV');
+    assert.equal(out.pylons[0].h, 28, 'height=0 falls back to default 28 m');
+    assert.equal(out.pylons[1].kv, 0.5, '500 V -> 0.5 kV');
+    assert.equal(out.pylons[1].h, 28, 'negative height falls back to default 28 m');
+    assert.equal(out.pylons[2].kv, 154);
+    assert.equal(out.pylons[2].h, 42);
+    assert.equal(out.pylons[3].kv, 0, 'negative voltage rejected');
     assert.equal(out.counts.gantries, 1);
-    assert.equal(out.roads[0].lanes, 4);
-    assert.deepEqual(out.roads[0].turnFwd, [1 | 4, 4 | 16]);
-    assert.equal(out.roads[0].maxspeed, 50);
-    assert.equal(out.pylons[0].kv, 154);
-    assert.equal(out.pylons[0].h, 42);
     assert.equal(out.gantries[0].kind, 'signal');
+
+    // Overpass HTTP-200 remark error must abort rather than silently writing 0 features
+    fs.writeFileSync(remarkPath, JSON.stringify({ elements: [], remark: 'runtime error: Query timed out' }), 'utf8');
+    const remarkRes = spawnSync(pyCmd, [script, '--input', remarkPath, '--output', path.join(tmpDir, 'never.json')], {
+      encoding: 'utf8',
+    });
+    assert.notEqual(remarkRes.status, 0, 'Overpass remark error must fail non-zero');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

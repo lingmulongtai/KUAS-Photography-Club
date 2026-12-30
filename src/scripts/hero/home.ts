@@ -379,8 +379,11 @@ export async function startHome(driver?: SceneDriver) {
   });
 
   const scoutingLayersState = { fov: true, pins: true, rail: true, street: true };
-  const canPickTrains = () =>
-    Boolean(demo && sceneReady && scoutingLayersState.rail && !cinemaActive && !minimalActive && !birdActive && !rideActive && !cameraActive && !stratActive);
+  const canPickTrains = () => {
+    const inScoutingMode = hero.classList.contains('is-exploring') || hero.classList.contains('is-flying');
+    const railMuted = !scoutingLayersState.rail && inScoutingMode;
+    return Boolean(demo && sceneReady && !railMuted && !cinemaActive && !minimalActive && !birdActive && !rideActive && !cameraActive && !stratActive);
+  };
   let lastTrainHoverMs = 0;
   let trainTapDown: { id: number; x: number; y: number } | null = null;
   stage.addEventListener('pointermove', (e) => {
@@ -711,6 +714,7 @@ export async function startHome(driver?: SceneDriver) {
       window.scrollTo({ top: 0, behavior: motion.matches ? 'instant' : 'smooth' });
     }
     if (skyOpen) {
+      setLayersPanelOpen(false);
       if (hero.classList.contains('is-exploring') && syncPip?.getState().open) syncPip.close();
       refreshCustomScrollbars(skyChip);
       requestAnimationFrame(() => refreshCustomScrollbars(skyChip));
@@ -721,7 +725,10 @@ export async function startHome(driver?: SceneDriver) {
   exploreHelp.addEventListener('click', () => {
     if (hero.classList.contains('is-exploring')) {
       exploreGuideOpen = !exploreGuideOpen;
-      if (exploreGuideOpen) setSpaceMousePanelOpen(false);
+      if (exploreGuideOpen) {
+        setSpaceMousePanelOpen(false);
+        setLayersPanelOpen(false);
+      }
       updateExploreGuide();
       return;
     }
@@ -3643,6 +3650,7 @@ export async function startHome(driver?: SceneDriver) {
             hideSpotWorksCta();
             exploreGuideOpen = false;
             setSpaceMousePanelOpen(false);
+            setLayersPanelOpen(false);
             updateExploreGuide();
             syncSpaceMouseVisibility();
             card.hidden = true;
@@ -4133,6 +4141,7 @@ export async function startHome(driver?: SceneDriver) {
     if (cinemaActive) stopCinema(false);
     if (minimalActive) setMinimal(false);
     setSpaceMousePanelOpen(false);
+    setLayersPanelOpen(false);
     rideStarting = true;
     let ok = false;
     try {
@@ -4169,6 +4178,7 @@ export async function startHome(driver?: SceneDriver) {
     if (rideActive) stopRideUI(false);
     if (minimalActive) setMinimal(false);
     setSpaceMousePanelOpen(false);
+    setLayersPanelOpen(false);
     if (exploreGuideOpen) {
       exploreGuideOpen = false;
       updateExploreGuide();
@@ -4672,6 +4682,15 @@ export async function startHome(driver?: SceneDriver) {
       e.stopImmediatePropagation();
       setSkyOpen(false);
       skyToggle.focus({ preventScroll: true });
+      return;
+    }
+    if (!cinemaActive && !rideActive && e.key === 'Escape' && layersPanel && !layersPanel.hidden) {
+      if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input:not([type="range"]), textarea, select'))) return;
+      if (hero.querySelector('.cs-wrap.is-open')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setLayersPanelOpen(false);
+      layersToggle?.focus({ preventScroll: true });
       return;
     }
     if (!cinemaActive && !rideActive && e.key === 'Escape' && exploreGuideOpen && hero.classList.contains('is-exploring')) {

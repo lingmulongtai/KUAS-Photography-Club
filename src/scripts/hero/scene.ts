@@ -3396,7 +3396,8 @@ export function createHero(
       onHover: (pin) => {
         opts.onPinHover?.(pin);
         if (photoFovCone.locked) return;
-        if (!pin || !scoutingLayers.fov || !scoutingLayers.pins || birdFlying || rideCtrl?.active || cinemaActive) {
+        const pinsMuted = !scoutingLayers.pins && (exploring || birdFlying);
+        if (!pin || !scoutingLayers.fov || pinsMuted || birdFlying || rideCtrl?.active || cinemaActive) {
           photoFovCone.hide(false);
         } else {
           photoFovCone.show(resolvePinFovVantage(pin, camWorldPos), { lock: false });
@@ -13290,10 +13291,10 @@ export function createHero(
     setScoutingLayer(layer, visible) {
       scoutingLayers[layer] = Boolean(visible);
       if (layer === 'fov' && !visible) {
-        photoFovCone.hide(true);
-      } else if (layer === 'pins' && !visible) {
-        labels?.clearHover();
-        if (!photoFovCone.locked) photoFovCone.hide(false);
+        photoFovCone.hide(false);
+      } else if (layer === 'pins') {
+        labels?.setUserHidden(!visible && (exploring || birdFlying));
+        if (!visible && !photoFovCone.locked) photoFovCone.hide(false);
       } else if (layer === 'rail' && !visible) {
         clearTrainFollow();
       } else if (layer === 'street') {
@@ -14120,6 +14121,7 @@ export function createHero(
         const heroTelemetry = (window as unknown as { __HERO_TELEMETRY__?: HeroTelemetryHook }).__HERO_TELEMETRY__;
         heroTelemetry?.onFrameSubmitted?.(submittedNowMs);
       }
+      labels?.setUserHidden(!scoutingLayers.pins && (exploring || birdFlying));
       labels?.update(camera, width, height);
       loading.frame();
       } finally {

@@ -928,6 +928,10 @@ ${allowDiscard ? `
     vec3 nLoc = normalize(vNormalL);
     vec2 voxelUv = vWall / ${VOXEL_FACADE_STEP.toFixed(2)};
     vec2 fwWall = fwidth(vWall);
+    vec3 dWorldX = dFdx(vWorld);
+    vec3 dWorldY = dFdy(vWorld);
+    float dWallUx = dFdx(vWall.x);
+    float dWallUy = dFdy(vWall.x);
     vec2 fwv = fwWall / ${VOXEL_FACADE_STEP.toFixed(2)};
     float fw = max(fwv.x, fwv.y);
     float sh = sunShadow(vWorld, n);
@@ -1615,15 +1619,21 @@ ${allowDiscard ? `
             float sideShade = 0.;
             float trofferGlow = 0.;
             if (roomDetail > .02) {
-              vec3 vDirW = normalize(vWorld - cameraPosition);
-              vec3 wallT = normalize(vec3(-n.z, 0., n.x));
+              vec3 vDelta = vWorld - cameraPosition;
+              vec3 vDirW = vDelta / max(length(vDelta), 1e-4);
+              vec2 wt = vec2(-n.z, n.x);
+              float wtLen = length(wt);
+              vec3 wallT = wtLen > 1e-4 ? vec3(wt.x, 0., wt.y) / wtLen : vec3(1., 0., 0.);
+              // Align horizontal wall tangent with increasing vWall.x across both box faces and arbitrary polygon windings.
+              float tAlign = dot(dWorldX, wallT) * dWallUx + dot(dWorldY, wallT) * dWallUy;
+              if (tAlign < 0.) wallT = -wallT;
               float rvx = dot(vDirW, wallT);
               float rvy = vDirW.y;
               float rvz = max(-dot(vDirW, n), .14);
               float roomDepth = mix(.68, .88, fract(roomHash * 5.17));
               float tBack = roomDepth / rvz;
-              float tY = abs(rvy) > .02 ? ((rvy > 0. ? (1. - winNormY) : -winNormY) / rvy) : 99.;
-              float tX = abs(rvx) > .02 ? ((rvx > 0. ? (1. - winNormX) : -winNormX) / rvx) : 99.;
+              float tY = abs(rvy) > 1e-4 ? ((rvy > 0. ? (1. - winNormY) : -winNormY) / rvy) : 99.;
+              float tX = abs(rvx) > 1e-4 ? ((rvx > 0. ? (1. - winNormX) : -winNormX) / rvx) : 99.;
               float tHit = min(tBack, min(tY, tX));
               float hitX = clamp(winNormX + rvx * tHit, 0., 1.);
               float hitY = clamp(winNormY + rvy * tHit, 0., 1.);
@@ -1658,14 +1668,16 @@ ${allowDiscard ? `
             vec3 warmSpec = mix(vec3(.96, .42, .12), mix(C_WIN_WARM, vec3(.92, .70, .42), smoothstep(.40, .92, tempVar)), smoothstep(.08, .42, tempVar));
             vec3 coolSpec = mix(vec3(.80, .80, .74), vec3(.74, .82, .90), smoothstep(.45, .92, tempVar));
             vec3 glowCol = mix(warmSpec, coolSpec, coolOffice * .82);
-            // Lit 2.5D room interior parallax: crisp ceiling troffer bar, shaded floor & side walls, soft blinds
+            // Lit 2.5D room interior parallax: keep emitted brightness linear with roomLum
+            // (voxel-shader.ts multiplies baseAlbedo * signedEmit, so split via sqrt(roomLum) to prevent quadratic HDR blowout).
             float roomBright = .84 + .28 * fract(roomHash * 9.37);
-            float roomLum = mix(1.0, (.76 + .32 * ceilBand + .38 * trofferGlow - .22 * floorShade - .16 * sideShade) * (1. - .38 * inBlind), roomDetail);
+            float roomLum = mix(1.0, clamp(.78 + .26 * ceilBand + .28 * trofferGlow - .22 * floorShade - .16 * sideShade, .38, 1.30) * (1. - .38 * inBlind), roomDetail);
+            float roomLumHalf = sqrt(max(roomLum, .16));
             vec3 glassCol = dayGlass;
             glassSpecMask = winMask * mix(.84, 1.24, urbanTall) * (1. + .52 * curtain) * (1. - .35 * inBlind);
             if (uCity > .02 && litRoom > .5 && (winMask > .32 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
-              glassCol = mix(dayGlass, glowCol * roomLum, smoothstep(.05, .40, uCity));
-              signedEmit = litRoom * winMask * 1.06 * roomLum * roomBright * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
+              glassCol = mix(dayGlass, glowCol * roomLumHalf, smoothstep(.05, .40, uCity));
+              signedEmit = litRoom * winMask * 1.06 * roomLumHalf * roomBright * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
             }
             albedo = mix(albedo, glassCol, winMask);
             ao *= mix(1., mix(mix(f.y > .68 ? .36 : .48, .46, tinyY), .76, curtain), winMask);

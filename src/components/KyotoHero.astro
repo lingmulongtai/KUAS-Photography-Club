@@ -1972,7 +1972,7 @@ const kuasGalleryHref =
   .hero:not(.is-exploring):not(.is-flying) .scouting-layers-toggle,
   .hero:not(.is-exploring):not(.is-flying) .scouting-layers-panel { display: none; }
   .no-3d .scouting-layers-toggle, .no-3d .scouting-layers-panel { display: none; }
-  .hero.is-pins-hidden .hero-pin { opacity: 0 !important; pointer-events: none !important; }
+  .hero.is-pins-hidden:is(.is-exploring, .is-flying) :global(.hero-pin) { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }
   .spot-nav:has(.scouting-layers-panel:not([hidden])) { z-index: 24; }
   .scouting-layers-panel {
     position: absolute;
@@ -1981,6 +1981,8 @@ const kuasGalleryHref =
     right: 0;
     z-index: 28;
     width: min(286px, calc(100vw - var(--gutter) * 2));
+    max-height: calc(100svh - 196px);
+    overflow-y: auto;
     display: grid;
     gap: 8px;
     padding: 12px 14px 14px;
@@ -3884,6 +3886,7 @@ const kuasGalleryHref =
     .atlas-toggle,
     .ride-toggle,
     .cinema-toggle,
+    .scouting-layers-toggle,
     .explore-help {
       min-height: 32px;
       padding: 5px 11px;
@@ -4253,6 +4256,11 @@ const kuasGalleryHref =
       z-index: 7;
     }
 
+    .hero:not(.is-minimal) .hero-controls:has(.scouting-layers-panel:not([hidden])),
+    .hero:not(.is-minimal) .hero-controls:has(.spacemouse-panel:not([hidden])) {
+      z-index: 24;
+    }
+
     .hero.is-exploring:not(.is-minimal) .hero-controls,
     .hero.is-flying:not(.is-minimal) .hero-controls {
       top: calc(env(safe-area-inset-top, 0px) + 8px);
@@ -4348,6 +4356,7 @@ const kuasGalleryHref =
     .hero:not(.is-minimal) .atlas-toggle,
     .hero:not(.is-minimal) .bird-toggle,
     .hero:not(.is-minimal) .cinema-toggle,
+    .hero:is(.is-exploring, .is-flying):not(.is-minimal) .scouting-layers-toggle,
     .hero:not(.is-minimal) .explore-help {
       display: inline-flex;
       align-items: center;
@@ -4472,6 +4481,7 @@ const kuasGalleryHref =
     .hero:not(.is-minimal) .atlas-toggle,
     .hero:not(.is-minimal) .bird-toggle,
     .hero:not(.is-minimal) .cinema-toggle,
+    .hero:is(.is-exploring, .is-flying):not(.is-minimal) .scouting-layers-toggle,
     .hero:not(.is-minimal) .explore-help {
       padding: 0 7px;
       gap: 4px;

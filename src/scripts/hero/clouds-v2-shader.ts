@@ -217,15 +217,15 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
           float detailFade = 1. - smoothstep(detailStart, detailEnd, dist);
           if (detailFade > .001){
             // Curl-like 3D distortion from shape bands + buoyant vertical convective boiling
-            // (strictly wrapped phase so zero secular uTime precision drift; freezes under reducedMotion).
-            float boilPhase = mod(uTime * .0085, 64.0);
+            // (driven by cloud-clock uWind so it freezes cleanly under reducedMotion; 320 * 0.0625 = 20.0 exact integer UV wrap).
+            float boilPhase = mod(length(uWind) * .00062, 320.0);
             float boilWave = sin(boilPhase * .39269908 + h * 3.14159);
             vec3 curl = vec3(
               shapeN.g - shapeN.b + boilWave * .035,
               shapeN.b - shapeN.a,
               shapeN.a - shapeN.g - boilWave * .035
             ) * (tower ? .38 : .30);
-            vec3 detailQ = q * (tower ? 3.2 : 3.8) + curl + vec3(0., -h * .24 - boilPhase * .065, 0.);
+            vec3 detailQ = q * (tower ? 3.2 : 3.8) + curl + vec3(0., -h * .24 - boilPhase * .0625, 0.);
             vec3 detailN = sampleDetailV2(detailQ);
             float detailFbm = detailN.r * .625 + detailN.g * .25 + detailN.b * .125;
             // Invert toward the base for wispy frayed undersides and crisp cauliflower tops (HZD).
