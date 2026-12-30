@@ -553,6 +553,32 @@ export function waterMaterial(
             vec3 wakeLit = vec3(.86, .91, .95) * (skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * directVis + uMoonLight * .65);
             col = mix(col, wakeLit, wake.x * .86);
           }
+          // Spring Hanaikada (花筏): drifting pearl-pink cherry petal ribbons along Kamo River & canals (0 draw calls)
+          if (uSpring > .14 && !lake && distToCam < 380.) {
+            float hanaNyquist = 1. - smoothstep(.35, 1.6, footprint);
+            float hanaFade = smoothstep(.14, .70, uSpring)
+              * (1. - smoothstep(140., 360., distToCam))
+              * (1. - smoothstep(.20, .65, uSnow))
+              * (1. - vTidal)
+              * hanaNyquist;
+            if (hanaFade > .01) {
+              // Use rebase-invariant vGeo projected along the river channel (near-still eddies on ponds/moats)
+              vec2 geoAlong = river ? vec2(dot(vGeo, axis), dot(vGeo, crosswind)) : vGeo;
+              float flowSpeed = river ? .28 : .03;
+              float tWrap = mod(uTime, 6283.1853);
+              vec2 flowP = geoAlong * .28 + vec2(-tWrap * flowSpeed, sin(geoAlong.x * .055 + tWrap * .12) * .65);
+              float ribbon = smoothstep(.48, .78, vnoise(flowP * vec2(.45, 1.4)));
+              float petals = smoothstep(.56, .86, vnoise(flowP * 4.2 + vec2(-tWrap * flowSpeed * 1.4, 9.3)));
+              float hanaCov = clamp(ribbon * petals * hanaFade * .60, 0., .50);
+              vec3 hanaCol = vec3(.56, .40, .46) * (ambient * .88 + vec3(.12, .08, .08) * uCity);
+              float hLuma = dot(hanaCol, vec3(.2126, .7152, .0722));
+              if (hLuma > .88) {
+                float hSoft = .88 + (.14 * (hLuma - .88)) / (.14 + (hLuma - .88));
+                hanaCol *= hSoft / max(hLuma, 1e-4);
+              }
+              col = mix(col, hanaCol, hanaCov);
+            }
+          }
         }
         #ifdef WATER_TIDAL_SEA
         // Single seaSurface call site prevents FXC from inlining two full copies of the sea shader.

@@ -1006,6 +1006,7 @@ ${allowDiscard ? `
     float ao = vAux.y;
     float signedEmit = 0.;
     float glassSpecMask = 0.;
+    float paneWobbleSeed = 0.;
     float curtain = 0.;
     vec3 albedo = C_PLASTER;
 
@@ -1604,6 +1605,7 @@ ${allowDiscard ? `
 
           if (winMask > .001) {
             float roomHash = hash12(bayId + seed * 19.3);
+            paneWobbleSeed = roomHash;
             float paneJitter = 1. + (.26 * roomHash - .13) * (1. - midMask);
             float winNormX = clamp((f.x - inset) / max(1. - 2. * inset, .01), 0., 1.);
             float winNormY = clamp((f.y - sill) / max(head - sill, .01), 0., 1.);
@@ -1681,6 +1683,25 @@ ${allowDiscard ? `
             albedo = mix(albedo, glassCol, winMask);
             ao *= mix(1., mix(mix(f.y > .68 ? .36 : .48, .46, tinyY), .76, curtain), winMask);
           }
+          // Subtle warm horizontal cornice / terrace cove accent strip on select tall commercial complexes at night
+          if (
+            uCity > .05 &&
+            H >= 14. &&
+            (abs(use - 3.) < .5 || abs(use - 4.) < .5 || abs(use - 5.) < .5) &&
+            fract(seed * 23.7) > .52
+          ) {
+            float coveFade = (1. - smoothstep(.04, .12, fwB.y)) * (1. - winMask);
+            if (coveFade > .01) {
+              float coveAA = max(fwB.y * .6, .015);
+              float terraceCove = smoothstep(.03 - coveAA, .03 + coveAA, f.y)
+                * (1. - smoothstep(.095 - coveAA, .095 + coveAA, f.y))
+                * coveFade * valid;
+              if (terraceCove > .02) {
+                albedo = mix(albedo, vec3(.94, .66, .34), terraceCove * smoothstep(.05, .38, uCity) * .62);
+                signedEmit = max(signedEmit, terraceCove * .34 * nightOn);
+              }
+            }
+          }
         }
       }
     }
@@ -1706,12 +1727,25 @@ ${allowDiscard ? `
 
     vec3 col = shadeVoxelSurface(albedo, vWorld, shadeNormalW, shadeNormalL, shadeUv, ao, signedEmit, sh, shadeFw, shadeFwv);
     if (glassSpecMask > .001) {
-      vec3 viewW = normalize(vWorld - cameraPosition);
-      float ndotv = clamp(dot(-viewW, n), 0., 1.);
+      vec3 vDeltaG = vWorld - cameraPosition;
+      float vDistG = length(vDeltaG);
+      vec3 viewW = vDeltaG / max(vDistG, 1e-4);
+      // Subtle per-pane glass normal wobble (~0.8-1.5 deg) breaks flat mirror slabs into architectural curtain-wall panes
+      vec3 nRefl = n;
+      float wobbleFade = 1. - smoothstep(140., 460., vDistG);
+      if (wobbleFade > .01 && paneWobbleSeed > .0001) {
+        vec2 wtG = vec2(-n.z, n.x);
+        float wtGLen = length(wtG);
+        vec3 tanG = wtGLen > 1e-4 ? vec3(wtG.x, 0., wtG.y) / wtGLen : vec3(1., 0., 0.);
+        float tiltU = (fract(paneWobbleSeed * 17.3) - .5) * mix(.028, .048, curtain) * wobbleFade;
+        float tiltV = (fract(paneWobbleSeed * 31.7) - .5) * mix(.020, .036, curtain) * wobbleFade;
+        nRefl = normalize(n + tanG * tiltU + vec3(0., tiltV, 0.));
+      }
+      float ndotv = clamp(dot(-viewW, nRefl), 0., 1.);
       float omv = 1. - ndotv;
       float omv2 = omv * omv;
       float fres = .035 + .40 * (omv2 * omv2 * omv) + .08 * curtain;
-      vec3 reflDir = reflect(viewW, n);
+      vec3 reflDir = reflect(viewW, nRefl);
       float reflElev = reflDir.y;
       reflDir.y = clamp(reflDir.y + .06, .01, 1.);
       vec3 rNorm = normalize(reflDir);
