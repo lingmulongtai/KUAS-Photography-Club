@@ -171,6 +171,28 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
       }
 
       /**
+       * Smooth bilinear cumulus cell lifecycle (birth -> buoyant growth -> dissipation) driven strictly
+       * by the cloud-clock uWind vector so reducedMotion & World Freeze pause evolution cleanly.
+       * Zero extra raymarch steps and strictly <= col.r so emptyColumnRun acceleration stays exact.
+       */
+      float cumulusCellLife(vec2 windPosXZ){
+        vec2 cp = windPosXZ * .00072;
+        vec2 ci = floor(cp);
+        vec2 cf = fract(cp);
+        vec2 u = cf * cf * (3. - 2. * cf);
+        float lifeClock = mod(length(uWind) * .00032, 6283.1853);
+        float p00 = hash12(ci + vec2(3.1, 7.7));
+        float p10 = hash12(ci + vec2(4.1, 7.7));
+        float p01 = hash12(ci + vec2(3.1, 8.7));
+        float p11 = hash12(ci + vec2(4.1, 8.7));
+        float v00 = .5 + .5 * sin(lifeClock * (.78 + .46 * fract(p00 * 13.7)) + p00 * 6.2831853);
+        float v10 = .5 + .5 * sin(lifeClock * (.78 + .46 * fract(p10 * 13.7)) + p10 * 6.2831853);
+        float v01 = .5 + .5 * sin(lifeClock * (.78 + .46 * fract(p01 * 13.7)) + p01 * 6.2831853);
+        float v11 = .5 + .5 * sin(lifeClock * (.78 + .46 * fract(p11 * 13.7)) + p11 * 6.2831853);
+        return mix(mix(v00, v10, u.x), mix(v01, v11, u.x), u.y);
+      }
+
+      /**
        * Full 3D HZD/Nubis volumetric density with coverage-faithful erosion.
        * detailLevel: 0 = shape only (far sun sample), 1 = shape + 32^3 detail (near sun samples),
        * 2 = shape + 32^3 detail + close-range fine florets (primary raymarch step).
@@ -187,10 +209,22 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
         // smoothly rising toward 1 in overcast decks so heavy weather stays closed with soft lumpy bellies.
         float deckFill = smoothstep(isDeck ? .44 : .60, .92, effCov);
 
+        // Staggered independent cumulus cell birth/growth/decay (suppressed in solid overcast decks)
+        vec3 effCol = col;
+        if (!isDeck && deckFill < .95) {
+          vec2 windPosXZ = pos.xz - uWind / K;
+          float cellLife = cumulusCellLife(windPosXZ);
+          float lifeW = (1. - deckFill * .88) * (tower ? .55 : .82);
+          // Modulate topH strictly <= col.r so lookupColumnV2 emptyColumnRun remains conservative
+          effCol.r = col.r * mix(1., mix(.76, 1., cellLife), lifeW);
+          effCov = clamp(effCov * mix(1., mix(.82, 1.08, cellLife), lifeW), 0., 1.);
+          if (h >= effCol.r && !(isStyle(4.) && col.b > .001 && h > .74)) return 0.;
+        }
+
         vec3 q = cloudCoordV2(pos);
         vec4 shapeN = sampleShapeV2(q);
 
-        float hGrad = heightGradientV2(h, col, shapeN.r, deckFill);
+        float hGrad = heightGradientV2(h, effCol, shapeN.r, deckFill);
         if (hGrad <= .001) return 0.;
 
         // HZD base shape: remap(perlinWorley, -(1 - worleyFBM), 1, 0, 1)
@@ -209,7 +243,7 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
         if (d <= .0005) return 0.;
 
         float highAlt = smoothstep(uTop + 200., uTop + 3200., cameraPosition.y);
-        float hn = clamp(h / max(col.r, .08), 0., 1.);
+        float hn = clamp(h / max(effCol.r, .08), 0., 1.);
         if (detailLevel > 0){
           // Keep 3D cauliflower sculpting crisp out to 72 km when cruising above the cloud deck.
           float detailStart = tower ? 18000. : mix(9000., 28000., highAlt);

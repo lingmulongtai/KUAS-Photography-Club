@@ -793,6 +793,7 @@ function buildMosaicFragmentShader(
       float lowlandUrban = clamp(max(urban, (1. - basinSurface.a) * basin), 0., 1.);
       float snowCover = 0.;
       float snowSheenCover = 0.;
+      float snowWetRut = 0.;
       if (uSnow > .001) {
         albedo = mix(albedo, albedo * vec3(.86, .74, .68) + vec3(.018, .014, .012), green * (1. - evgCached) * uSnow * .52);
         float smoothSnowMottle = vnoise(p * .022 + 41.3) * .64 + vnoise(p * .065 + 17.1) * .36;
@@ -802,6 +803,18 @@ function buildMosaicFragmentShader(
                   * (1. - green * evgCached * .26 * (1. - smoothstep(.78, .96, n.y)));
         snowCover *= 1. - smoothstep(.05, .32, lowlandUrban) * (1. - smoothstep(95., 210., vElevRaw)) * .80;
         snowCover *= mix(1., mix(.28, .11, evgCached), farForest);
+        // Winter snowy-road slush + dual wet tire ruts (雪道タイヤ轍, 0 extra draw calls)
+        float snowRoadAmt = smoothstep(.22, .75, uSnow * uSnowLatScale) * onRoad * (1. - smoothstep(1.8, 10., fwWorld));
+        if (snowRoadAmt > .01) {
+          float narrowRutD = (abs(rd.centre) - .72) / .26;
+          float narrowRut = exp(-(narrowRutD * narrowRutD)) * step(.32, rd.centre) * step(rd.centre, 1.35)
+            * (1. - onAve) * straight * (1. - smoothstep(1.2, 5.5, fwWorld));
+          float snowTireRut = clamp(max(tireRut, narrowRut * .88), 0., 1.);
+          float roadSlush = snowRoadAmt * (.46 + .30 * smoothSnowMottle);
+          snowCover = max(snowCover, roadSlush) * (1. - snowTireRut * .86);
+          snowWetRut = snowTireRut * snowRoadAmt;
+          albedo *= 1. - snowWetRut * .32;
+        }
         snowSheenCover = snowCover * (1. - farForest * .78) * (1. - uCity * .78);
       }
 
@@ -1071,6 +1084,16 @@ function buildMosaicFragmentShader(
             col = mix(col, petalLit, pCov);
           }
         }
+      }
+
+      if (snowWetRut > .01) {
+        // Subtle icy-slush grazing sky sheen inside carved winter tire ruts
+        vec3 dCamR = cameraPosition - vWorld;
+        vec3 vDirR = dCamR * inversesqrt(max(dot(dCamR, dCamR), 1e-6));
+        float omvR = 1. - clamp(dot(n, vDirR), 0., 1.);
+        float fresR = .04 + .52 * (omvR * omvR * omvR);
+        vec3 rutRefl = skyColor(vec3(-vDirR.x, max(vDirR.y, .05), -vDirR.z));
+        col = mix(col, rutRefl * .82, clamp(fresR * snowWetRut * .44, 0., .42));
       }
 
       if (uWetness > .004) {
