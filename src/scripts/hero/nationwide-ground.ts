@@ -475,13 +475,20 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     return fade > 0.0 ? mix(color, skyBackground(vDir), fade) : color;
   }
 
-  // Rebase-invariant 4-octave directional ocean swell + wind-chop wave gradient (exact-periodic over 2,048 m).
-  // Physically calibrated slopes (~0.065..0.105 open sea; calmer ~0.025..0.04 on inland lakes) so waves
-  // authentically break up sky/skyline reflections instead of turning the ocean into flat glass.
-  vec2 seaWaveGrad(vec2 q, vec2 drift, float fine, float med, float broad) {
+  vec2 stokesWaveP(vec2 p, vec2 kn, float spd, float amp) {
+    // Exact-periodic over 2048 m (kn = integer cycles per 2048 m -> zero rebase seam!)
+    vec2 k = kn * (6.2831853 / 2048.0);
+    float ph = dot(p, k) - uTime * spd;
+    vec2 dir = normalize(kn);
+    return dir * ((-sin(ph) - 0.34 * sin(2.0 * ph)) * amp);
+  }
+
+  // Rebase-invariant 5-octave directional ocean Stokes swell + wind-chop wave gradient (exact-periodic over 2,048 m).
+  // Physically calibrated slopes so open ocean waves & macro swells read crisply from airliner approach altitude.
+  vec2 seaWaveGrad(vec2 q, vec2 drift, float fine, float med, float broad, float macro) {
     const mat2 R1 = mat2(0.8, 0.6, -0.6, 0.8);
     const mat2 R1T5 = mat2(4.0, -3.0, 3.0, 4.0);
-    // Exact integer unrotations for 1:2 anisotropic wind swells: diag(1,2)*R1 -> inv*10 = mat2(8,-6,3,4), period 10*65 = 650
+    // Exact integer unrotations for 1:2 anisotropic wind swells: diag(1,2)*R1 -> inv*10 = mat2(8,-6,3,4), period 10*k
     const mat2 R1T5_A = mat2(8.0, -6.0, 3.0, 4.0);
     const mat2 R2 = mat2(5.0 / 13.0, 12.0 / 13.0, -12.0 / 13.0, 5.0 / 13.0);
     // diag(1,2)*R2 -> inv*26 = mat2(10,-24,12,5), period 26*143 = 3718
@@ -489,40 +496,51 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     const mat2 R3 = mat2(-8.0 / 17.0, 15.0 / 17.0, -15.0 / 17.0, -8.0 / 17.0);
     const mat2 R3T17 = mat2(-8.0, -15.0, 15.0, -8.0);
     vec2 warp = vec2(
-      vnoiseP(q * (28.0 / 2048.0) + drift * 0.18, 28.0),
-      vnoiseP(q * (28.0 / 2048.0) - drift * 0.15 + 13.7, 28.0)
+      vnoiseP(q * (22.0 / 2048.0) + drift * 0.12, 22.0),
+      vnoiseP(q * (22.0 / 2048.0) - drift * 0.10 + 13.7, 22.0)
     ) - 0.5;
-    vec2 q0 = q + warp * 5.2;
+    vec2 q0 = q + warp * 10.0;
     vec2 g = vec2(0.0);
+    if (macro > 0.001) {
+      g += stokesWaveP(q0, vec2(32.0, -20.0), 0.95, 0.062 * macro);
+      g += stokesWaveP(q0, vec2(37.0, -54.0), 1.18, 0.056 * macro);
+      vec2 m0 = vnoiseDRotP(R1 * (q0 * (38.0 / 2048.0)) * vec2(1.0, 2.0) + drift * 0.22, R1T5_A, 380.0).yz;
+      g += ((m0 * vec2(1.0, 2.0)) * R1) * (0.058 * macro);
+    }
     if (broad > 0.001) {
-      // Exact-periodic 1:2 anisotropic wind swells (31.5 m & 14.3 m wavelengths, zero 2048 m grid seams)
+      g += stokesWaveP(q0, vec2(94.0, -85.0), 1.52, 0.072 * broad);
+      g += stokesWaveP(q0, vec2(211.0, -68.0), 1.88, 0.060 * broad);
       vec2 b1 = vnoiseDRotP(R1 * (q0 * (65.0 / 2048.0)) * vec2(1.0, 2.0) + drift * 0.34, R1T5_A, 650.0).yz;
-      g += ((b1 * vec2(1.0, 2.0)) * R1) * (0.056 * broad);
+      g += ((b1 * vec2(1.0, 2.0)) * R1) * (0.070 * broad);
       vec2 b2 = vnoiseDRotP(R2 * (q0 * (143.0 / 2048.0)) * vec2(1.0, 2.0) - drift * 0.44 + 9.4, R2T13_A, 3718.0).yz;
-      g += ((b2 * vec2(1.0, 2.0)) * R2) * (0.044 * broad);
+      g += ((b2 * vec2(1.0, 2.0)) * R2) * (0.058 * broad);
     }
     if (med > 0.001) {
       vec2 m1 = vnoiseDRotP(R3 * (q0 * (391.0 / 2048.0)) + drift * 0.78 + 24.1, R3T17, 6647.0).yz;
-      g += (m1 * R3) * (0.058 * med);
+      g += (m1 * R3) * (0.068 * med);
     }
     if (fine > 0.001) {
       vec2 f1 = vnoiseDRotP(R1 * (q * (1180.0 / 2048.0)) - drift * 1.35 + 47.1, R1T5, 5900.0).yz;
-      g += (f1 * R1) * (0.036 * fine);
+      g += (f1 * R1) * (0.050 * fine);
     }
     return g;
   }
 
   vec3 renderSea(vec3 wp, vec2 geoXZ, vec2 q, float fp, float isInland, float waterAlpha, float lat) {
+    float macro = (1.0 - smoothstep(8.0, 54.0, fp)) * (1.0 - isInland * 0.85);
     float broad = 1.0 - smoothstep(5.0, 34.0, fp);
     float med = 1.0 - smoothstep(1.2, 11.5, fp);
     float fine = 1.0 - smoothstep(0.18, 2.2, fp);
     vec2 drift = vec2(uTime * 0.38, uTime * 0.26) * mix(1.0, 0.55, isInland);
-    // Gentle ragged wind-breeze modulation (sundown-slide inspired) without giant blotchy patch artifacts
-    float gustA = vnoiseP(q * (5.0 / 2048.0) + vec2(uTime * 0.012, -uTime * 0.009), 5.0);
-    float gustB = vnoiseP(q * (14.0 / 2048.0) - vec2(uTime * 0.018, uTime * 0.014) + 3.7, 14.0);
-    float gust = mix(0.84 + 0.36 * (gustA * 0.65 + gustB * 0.35), 0.68 + 0.24 * gustA, isInland);
+    // Elongated periodic wind-slick vs wind-gust lanes (calm glassy sky-mirror bands next to choppy troughs)
+    const mat2 R1W = mat2(0.8, 0.6, -0.6, 0.8);
+    vec2 wq = R1W * q;
+    float gustA = vnoiseP(wq * vec2(2.0 / 2048.0, 6.0 / 2048.0) + vec2(uTime * 0.010, -uTime * 0.007), 10.0);
+    float gustB = vnoiseP(wq * vec2(6.0 / 2048.0, 14.0 / 2048.0) - vec2(uTime * 0.016, uTime * 0.012) + 3.7, 28.0);
+    float windSlick = smoothstep(0.30, 0.76, gustA * 0.66 + gustB * 0.34) * (1.0 - isInland);
+    float gust = mix(mix(1.36, 0.50, windSlick), 0.68 + 0.24 * gustA, isInland);
     float openScale = mix(1.0, 0.30, isInland) * gust;
-    vec2 slope = seaWaveGrad(q, drift, fine, med, broad) * openScale;
+    vec2 slope = seaWaveGrad(q, drift, fine, med, broad, macro) * openScale;
     vec3 wake = evalWaterWake(wp.xz, uTime);
     slope += wake.yz;
 
@@ -532,7 +550,8 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     float slopeVar = (
       (1.0 - fine) * 0.0018 +
       (1.0 - med) * 0.0032 +
-      (1.0 - broad) * 0.0048
+      (1.0 - broad) * 0.0044 +
+      (1.0 - macro) * 0.0024
     ) * (openScale * openScale);
     float sig = sqrt(max(slopeVar, 1e-6));
     vec3 view = normalize(wp - cameraPosition);
@@ -544,28 +563,29 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     vec2 effSlope = slope + hv * (slopeVar / (viewElev + 1.2 * sig));
     vec3 n = normalize(vec3(effSlope.x, 1.0, effSlope.y));
     vec3 r = reflect(view, n);
-    r.y = clamp(abs(r.y) + mix(0.032, 0.012, isInland), 0.012, 1.0);
+    r.y = clamp(abs(r.y) + mix(0.024, 0.012, isInland), 0.012, 1.0);
     vec3 rn = normalize(r);
     float facing = clamp(dot(V, n), 0.0, 1.0);
-    // Roughness-aware Fresnel: open ocean keeps rich marine blue body visible instead of turning flat beige-grey
-    float openFresGain = mix(0.74, 0.94, isInland);
-    float fres = 0.024 + openFresGain * pow(max(1.0 - min(facing + 0.52 * sig, 1.0), 1e-5), 4.6);
-    vec3 sky = skyColor(rn);
-    // Keep cloud shadows gentle on open sea so Tokyo Bay never shows dark oil puddles
-    float csh = mix(0.88, 1.0, cloudShadow(wp));
+    // Roughness-aware Fresnel: calm wind-slicks catch bright live sky/cloud reflections while chop shows deep sea
+    float openFresGain = mix(mix(0.78, 0.94, windSlick), 0.94, isInland);
+    float fres = 0.024 + openFresGain * pow(max(1.0 - min(facing + 0.44 * sig, 1.0), 1e-5), 4.6);
+    float surfRough = clamp(sig * 3.2 + (1.0 - windSlick) * (1.0 - isInland) * 0.34, 0.0, 1.0);
+    vec3 sky = reflectSkyAndClouds(rn, wp, surfRough);
+    // Natural cloud shadow contrast pools across open sea (stronger than flat 0.88 without dark oil puddles)
+    float csh = mix(0.60, 1.0, cloudShadow(wp));
     float localOcc = 1.0 - smoothstep(4500.0, 14000.0, length(wp.xz - uWaterSunOrigin));
     float sunVis = mix(1.0, clamp(uWaterSunVis, 0.0, 1.0), localOcc);
     float directVis = csh * sunVis;
-    float sunSpark = directVis * (1.0 + 0.30 * smoothstep(0.68, 0.96, directVis) * uSunbreak);
+    float sunSpark = directVis * (1.0 + 0.32 * smoothstep(0.68, 0.96, directVis) * uSunbreak);
     float az = atan(rn.x, rn.z);
     float ridge = 0.035 + 0.025 * vnoise(vec2(az * 3.2 + geoXZ.x * 0.00003, geoXZ.y * 0.00003 + 3.7));
     float sill = 1.0 - smoothstep(ridge * 0.6, ridge * 1.15 + 0.015, rn.y);
-    vec3 shoreCol = vec3(0.08, 0.10, 0.12) * (skyLight(vec3(0.0, 0.7, 0.7)) + uSunLight * max(uSunDir.y, 0.0) * 0.48 * directVis);
+    vec3 shoreCol = vec3(0.075, 0.092, 0.110) * (skyLight(vec3(0.0, 0.7, 0.7)) + uSunLight * max(uSunDir.y, 0.0) * 0.48 * directVis);
     if (uCity > 0.01) {
       float glow = exp(-rn.y * 16.0) * (0.45 + 0.55 * vnoise(vec2(az * 12.0 + geoXZ.x * 0.0003, geoXZ.y * 0.0003)));
       shoreCol += vec3(1.0, 0.64, 0.32) * glow * uCity * 0.24;
     }
-    vec3 envRefl = mix(sky, shoreCol, sill * mix(0.36, 0.54, isInland));
+    vec3 envRefl = mix(sky, shoreCol, sill * mix(0.34, 0.54, isInland));
     float planarBlend = 0.0;
     if (uReflectPass < 0.5 && uPlanarMix > 0.001) {
       vec4 reflClip = uPlanarVP * vec4(wp.x, uPlanarPlaneY, wp.z, 1.0);
@@ -596,23 +616,23 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
       }
     }
     vec3 ambient = skyLight(vec3(0.0, 1.0, 0.0)) + uSunLight * max(uSunDir.y, 0.0) * (directVis + 0.18 * sunSpark);
-    float seaUnresolved = clamp((1.0 - fine) * 0.24 + (1.0 - med) * 0.36 + (1.0 - broad) * 0.40, 0.0, 1.0);
-    // Latitude-driven ocean absorption palette: rich deep Japanese coastal marine blue-teal
+    float seaUnresolved = clamp((1.0 - fine) * 0.20 + (1.0 - med) * 0.32 + (1.0 - broad) * 0.32 + (1.0 - macro) * 0.16, 0.0, 1.0);
+    // Latitude-driven ocean absorption palette: authentic deep Japanese coastal slate-teal
     // transitioning to turquoise coral reefs in Okinawa (>=32N -> 26N), distinct from alpine inland lakes.
     float tropical = (1.0 - smoothstep(26.0, 32.0, lat)) * (1.0 - isInland);
     float shallowProx = (1.0 - smoothstep(0.38, 0.985, waterAlpha)) * (1.0 - isInland);
     float reefPatch = vnoiseP(q * (5.0 / 2048.0) + 4.1, 5.0) * 0.58 + vnoiseP(q * (14.0 / 2048.0) + 9.2, 14.0) * 0.42;
     float shallowMix = clamp(shallowProx + tropical * smoothstep(0.56, 0.90, reefPatch) * 0.28, 0.0, 1.0);
-    vec3 northOcean = mix(vec3(0.014, 0.078, 0.136), vec3(0.022, 0.114, 0.158), shallowProx * 0.55);
+    vec3 northOcean = mix(vec3(0.008, 0.025, 0.032), vec3(0.015, 0.044, 0.052), shallowProx * 0.55);
     vec3 tropOcean = mix(vec3(0.012, 0.078, 0.128), vec3(0.032, 0.175, 0.182), shallowMix);
     vec3 oceanBase = mix(northOcean, tropOcean, tropical);
     vec3 lakeBase = vec3(0.010, 0.044, 0.072);
     vec3 waterBase = mix(oceanBase, lakeBase, isInland);
     float calmLakeFres = mix(fres, 0.24 + 0.72 * pow(1.0 - facing, 3.0), isInland * planarBlend);
-    float seaFres = calmLakeFres * mix(1.0, 0.80, seaUnresolved * (1.0 - isInland * planarBlend * 0.65)) * mix(1.0, 0.74, tropical * shallowMix);
+    float seaFres = calmLakeFres * mix(1.0, 0.84, seaUnresolved * (1.0 - isInland * planarBlend * 0.65) * (1.0 - windSlick * 0.50)) * mix(1.0, 0.74, tropical * shallowMix);
     // Crisp directional wave-facet shading (sun-facing swells catch marine teal light, leeward troughs stay deep navy)
     float facetLit = clamp(dot(n, uSunDir), 0.0, 1.0);
-    float waveRelief = mix(1.0, 0.76 + 0.52 * facetLit + 0.18 * clamp(slope.x * 3.5 + slope.y * 3.5, -0.5, 0.6), (1.0 - isInland));
+    float waveRelief = mix(1.0, 0.72 + 0.56 * facetLit + 0.22 * clamp(slope.x * 2.8 + slope.y * 2.8, -0.55, 0.65), (1.0 - isInland));
     vec3 waterBody = waterBase * ambient * waveRelief;
     vec3 col = mix(waterBody, envRefl, seaFres);
     // Match Kansai regional-ground / water.ts ocean unresolved ratio on open sea so coastal boundaries stay seamless
@@ -751,7 +771,7 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     // ridges (Hotaka Peaks at Kamikochi, Mt. Fuji gullies, Daisetsuzan, Nachi/Misen/Takachiho crags).
     vec2 fujiDelta = vGeoXZ - vec2(${FUJI_LOCAL.x.toFixed(1)}, ${FUJI_LOCAL.z.toFixed(1)});
     float fujiProx = exp(-dot(fujiDelta, fujiDelta) / (18000.0 * 18000.0));
-    float cliffSlope = smoothstep(0.84, 0.48, geomN.y) * (1.0 - waterAlpha);
+    float cliffSlope = (1.0 - smoothstep(0.48, 0.84, geomN.y)) * (1.0 - waterAlpha);
     float alpineTreeLine = mix(2280.0, 1620.0, smoothstep(35.0, 44.0, lat))
       + (vnoiseP(q * (12.0 / 2048.0) + 5.7, 12.0) - 0.5) * 260.0;
     float alpineRock = smoothstep(alpineTreeLine - 220.0, alpineTreeLine + 245.0, vElev) * (1.0 - waterAlpha);
