@@ -4308,14 +4308,20 @@ export function createHero(
     // shaders are ready. Stream any outer opening city region (e.g. Tennozan / Kameoka Campus) FIRST
     // at Priority -3 so foreground 3D cities mount within ~1-3 s ahead of distant/core cosmetics.
     const shareFreePos =
-      opts.initialShare?.v === 'free' && opts.initialShare.fp
+      opts.initialShare?.m === 'free' && opts.initialShare.fp
         ? { x: opts.initialShare.fp[0], z: opts.initialShare.fp[2] }
         : null;
     const openingViewCenter = shareFreePos ?? landscapeCenter(VIEW);
     const openingCityRegion = resolveCityRegion(openingViewCenter);
     const openingInCore = isViewInCore(openingViewCenter);
+    const openingLowBasin = Boolean(
+      shareFreePos &&
+        Math.abs(shareFreePos.x) < 12_200 &&
+        Math.abs(shareFreePos.z) < 12_200 &&
+        (opts.initialShare?.fp?.[1] ?? 999) < 260,
+    );
     const coreBridgePrio = openingInCore ? -1 : 2;
-    const coreDecorPrio = openingInCore ? 0 : 2;
+    const coreDecorPrio = openingLowBasin ? -2 : openingInCore ? 0 : 2;
     const openingRegionalPhotoTracked = loading.track(openingRegionalPhoto, 2);
     const shadersReady = Promise.all([Promise.all(earlyPrograms), scenePrograms, streetPrograms]).finally(() => {
       reportShaderProgress(1);
