@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { ENV_GLSL, type Env } from './env';
+import { CLOUD_SHADOW_GLSL, ENV_GLSL, WEATHER_SCALE, type Env } from './env';
 import { M_PER_DEG_LAT, M_PER_DEG_LON, fromLocal } from './geo';
 import { KANSAI_BLEND_BAND_M, KANSAI_CORE_BOX, distOutsideBox, tileMetresPerDegree } from './render-origin';
 import { SHADOW_LAYER } from './shadow';
@@ -1803,6 +1803,7 @@ function createAirlinerMaterials(env: Env): {
     vertexShader,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
+      ${CLOUD_SHADOW_GLSL}
       uniform float uLandingGlow;
       uniform sampler2D uLiveryTex;
       varying vec3 vWorld;
@@ -1846,16 +1847,17 @@ function createAirlinerMaterials(env: Env): {
         float ndv = clamp(dot(n, viewDir), 0.0, 1.0);
         float fres = pow(max(1.0 - ndv, 1e-4), 3.6);
         vec3 refl = reflect(-viewDir, n);
-        // 3-band analytic Sky / Horizon / Earth procedural PBR IBL (zero extra textures or draw calls)
-        vec3 upperSky = skyColor(normalize(vec3(refl.x, max(refl.y, 0.02), refl.z)));
+        // Live Sky + Volumetric Cloud Deck / Horizon / Ocean-Urban Earth PBR IBL (0 extra render passes)
+        vec3 upperSky = reflectSkyAndClouds(normalize(vec3(refl.x, max(refl.y, 0.02), refl.z)), vWorld, 0.14);
         float dayEnv = smoothstep(-0.08, 0.22, uSunDir.y);
         float lowSunEnv = (1.0 - smoothstep(0.03, 0.34, uSunDir.y)) * smoothstep(-0.04, 0.02, uSunDir.y);
-        float horizBand = exp(-abs(refl.y) * 9.5);
-        vec3 lowerGround = mix(vec3(0.065, 0.072, 0.082), uHorizon * 0.44, smoothstep(-0.72, 0.04, refl.y))
+        float horizBand = exp(-abs(refl.y) * 14.0);
+        vec3 deepSeaUrban = mix(vec3(0.016, 0.056, 0.078), vec3(0.11, 0.13, 0.15), 0.24 + 0.30 * uSnow);
+        vec3 lowerGround = mix(deepSeaUrban, uHorizon * 0.48, smoothstep(-0.72, 0.04, refl.y))
           * (0.28 + 0.72 * dayEnv)
-          + vec3(0.32, 0.19, 0.08) * uCity * smoothstep(-0.68, -0.02, refl.y);
-        vec3 skyRefl = mix(lowerGround, upperSky, smoothstep(-0.06, 0.08, refl.y))
-          + uHorizon * horizBand * (0.14 + 0.22 * lowSunEnv);
+          + vec3(0.45, 0.27, 0.11) * uCity * smoothstep(-0.68, -0.02, refl.y);
+        vec3 skyRefl = mix(lowerGround, upperSky, smoothstep(-0.05, 0.07, refl.y))
+          + uHorizon * horizBand * (0.18 + 0.24 * lowSunEnv);
 
         if (sf == 3.0) {
           // Work directly on the curved Boeing 787-8 pressure shell in metres:
@@ -3127,6 +3129,176 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
           const seenGeos = new Set<THREE.BufferGeometry>();
           const seenTex = new Set<THREE.Texture>();
           const brightPaintMats = new Set(['KPC_Fuselage', 'KPC_WhitePaint', 'KPC_BellyFairing', 'KPC_WingComposite']);
+          const glossyPaintMats = new Set(['KPC_Fuselage', 'KPC_WhitePaint', 'KPC_Tail', 'KPC_EngineCowling']);
+          const kpcCloudGrid = (1 / (96 * WEATHER_SCALE)).toFixed(7);
+          const kpcWeatherScale = WEATHER_SCALE.toFixed(7);
+
+          const applyLiveSceneryClearcoat = (
+            matStd: THREE.MeshStandardMaterial,
+            coatStrength: number,
+            coatRough: number,
+            cacheKey: string,
+          ) => {
+            matStd.customProgramCacheKey = () => `airliner-glb-scenery-coat-v1:${cacheKey}`;
+            matStd.onBeforeCompile = (shader) => {
+              shader.uniforms.uSunDir = env.uSunDir;
+              shader.uniforms.uZenith = env.uZenith;
+              shader.uniforms.uMid = env.uMid;
+              shader.uniforms.uHorizon = env.uHorizon;
+              shader.uniforms.uSunLight = env.uSunLight;
+              shader.uniforms.uCloudLight = env.uCloudLight;
+              shader.uniforms.uMoonLight = env.uMoonLight;
+              shader.uniforms.uCity = env.uCity;
+              shader.uniforms.uSnow = env.uSnow;
+              shader.uniforms.uCloudShadowColumns = env.uCloudShadowColumns;
+              shader.uniforms.uCloudShadowAnchor = env.uCloudShadowAnchor;
+              shader.uniforms.uCloudShadowEye = env.uCloudShadowEye;
+              shader.uniforms.uCloudShadowReady = env.uCloudShadowReady;
+              shader.uniforms.uCloudShadowCover = env.uCloudShadowCover;
+              shader.uniforms.uCloudShadowClear = env.uCloudShadowClear;
+              shader.uniforms.uCloudShadowStyle = env.uCloudShadowStyle;
+              shader.uniforms.uCloudShadowBase = env.uCloudShadowBase;
+              shader.uniforms.uCloudShadowTop = env.uCloudShadowTop;
+              shader.uniforms.uCloudShadowWind = env.uCloudShadowWind;
+              shader.uniforms.uCloudShadowOffset = env.uCloudShadowOffset;
+              shader.uniforms.uCloudShadowSun = env.uCloudShadowSun;
+              shader.uniforms.uKpcCoatStrength = { value: coatStrength };
+              shader.uniforms.uKpcCoatRough = { value: coatRough };
+
+              shader.vertexShader = shader.vertexShader
+                .replace(
+                  '#include <common>',
+                  `#include <common>
+varying vec3 vKpcWorldPos;
+varying vec3 vKpcWorldNormal;`,
+                )
+                .replace(
+                  '#include <project_vertex>',
+                  `#include <project_vertex>
+vec4 kpcWorldPos4 = modelMatrix * vec4(transformed, 1.0);
+vKpcWorldPos = kpcWorldPos4.xyz;
+vKpcWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`,
+                );
+
+              shader.fragmentShader = shader.fragmentShader
+                .replace(
+                  '#include <common>',
+                  `#include <common>
+varying vec3 vKpcWorldPos;
+varying vec3 vKpcWorldNormal;
+uniform vec3 uSunDir;
+uniform vec3 uZenith;
+uniform vec3 uMid;
+uniform vec3 uHorizon;
+uniform vec3 uSunLight;
+uniform vec3 uCloudLight;
+uniform vec3 uMoonLight;
+uniform float uCity;
+uniform float uSnow;
+uniform sampler2D uCloudShadowColumns;
+uniform vec2 uCloudShadowAnchor;
+uniform vec2 uCloudShadowEye;
+uniform float uCloudShadowReady;
+uniform float uCloudShadowCover;
+uniform float uCloudShadowClear;
+uniform float uCloudShadowStyle;
+uniform float uCloudShadowBase;
+uniform float uCloudShadowTop;
+uniform vec2 uCloudShadowWind;
+uniform vec2 uCloudShadowOffset;
+uniform vec3 uCloudShadowSun;
+uniform float uKpcCoatStrength;
+uniform float uKpcCoatRough;
+
+float kpcHash12(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+float kpcVnoise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3. - 2. * f);
+  return mix(mix(kpcHash12(i), kpcHash12(i + vec2(1., 0.)), u.x), mix(kpcHash12(i + vec2(0., 1.)), kpcHash12(i + vec2(1., 1.)), u.x), u.y);
+}
+vec3 kpcCloudCol(vec2 p){
+  vec2 local = p * ${kpcCloudGrid} - uCloudShadowAnchor;
+  float r = max(abs(local.x), abs(local.y));
+  float edge = uCloudShadowReady > .5 ? smoothstep(464., 510., r) : 1.;
+  vec3 baked = vec3(0.);
+  if (edge < 1.) {
+    vec2 fromEye = abs(local - uCloudShadowEye);
+    float farW = smoothstep(128., 148., max(fromEye.x, fromEye.y));
+    vec2 uvScale = vec2(1. / 2048., 1. / 1024.);
+    vec3 nearCol = farW < 1. ? textureLod(uCloudShadowColumns, clamp((3. * local + 512.) * uvScale, vec2(.00025, .0005), vec2(.49975, .9995)), 0.).rgb : vec3(0.);
+    baked = farW <= 0. ? nearCol : mix(nearCol, textureLod(uCloudShadowColumns, clamp((local + vec2(1536., 512.)) * uvScale, vec2(.50025, .0005), vec2(.99975, .9995)), 0.).rgb, farW);
+  }
+  if (edge <= 0.) return baked;
+  float n = kpcVnoise(p * 3.8 + 5.5) * .65 + kpcVnoise(p * 9.5 - 2.2) * .35;
+  float th = 1. - uCloudShadowCover * .95 + uCloudShadowClear * .25;
+  float c = clamp((n - th) / max(1. - th, .05), 0., 1.);
+  vec3 fb = c > 0. ? vec3(.25 + .75 * sqrt(c), smoothstep(0., .45, c), 0.) : vec3(0.);
+  return mix(baked, fb, edge);
+}
+vec3 kpcSceneryRefl(vec3 refl, vec3 wp, float rough){
+  float h = max(refl.y, 0.);
+  vec3 upper = mix(uHorizon, uMid, smoothstep(0., .28, h));
+  upper = mix(upper, uZenith, smoothstep(.20, .74, h));
+  float dayEnv = smoothstep(-.08, .22, uSunDir.y);
+  if (refl.y > .012 && uCloudShadowCover > .02) {
+    float yCloud = mix(uCloudShadowBase, uCloudShadowTop, .36);
+    float tC = min(max(yCloud - wp.y, 140.) / max(refl.y, .04), 68000.);
+    vec2 pC = (wp.xz + refl.xz * tC) * ${kpcWeatherScale} - uCloudShadowWind + uCloudShadowOffset;
+    vec3 col = kpcCloudCol(pC);
+    float billow = mix(.5, kpcVnoise(pC * 16. + 3.1) * .62 + kpcVnoise(pC * 36. - 7.4) * .38, 1. - smoothstep(.12, .78, rough) * .65);
+    float cCov = clamp(smoothstep(.08, .70, col.g * smoothstep(.02, .48, col.r) * (.72 + .56 * billow)), 0., 1.);
+    if (cCov > .004) {
+      vec2 sStep = clamp(uCloudShadowSun.xz * (.018 / max(uCloudShadowSun.y, .22)), vec2(-.045), vec2(.045));
+      vec3 cSun = kpcCloudCol(pC + sStep);
+      float sOcc = clamp(cSun.g * smoothstep(.04, .58, cSun.r), 0., 1.);
+      float sLit = clamp((1. - sOcc * .68) * (.52 + .48 * billow), 0., 1.2);
+      vec3 cCrest = mix(uHorizon * .96, uCloudLight * 1.36, .72 + .28 * dayEnv);
+      vec3 cBelly = mix(uHorizon, uZenith, .52) * mix(.44, .68, dayEnv) * vec3(.84, .90, 1.05);
+      vec3 cCol = mix(cBelly, cCrest, smoothstep(.16, .90, sLit));
+      vec3 nCol = mix(uHorizon * .42, uZenith * .65, .35) + uMoonLight * .18;
+      cCol = mix(cCol, nCol, smoothstep(.10, .82, uCity));
+      cCol = mix(cCol, mix(uHorizon, upper, .35), smoothstep(26000., 68000., tC) * .38);
+      upper = mix(upper, cCol, cCov * smoothstep(.004, .065, refl.y) * .95);
+    }
+  }
+  // High-contrast dark marine ocean / distant shoreline silhouette band wrapping around the glossy 787 flanks
+  float lowSunEnv = (1. - smoothstep(.03, .34, uSunDir.y)) * smoothstep(-.04, .02, uSunDir.y);
+  vec3 seaGround = mix(vec3(.008, .030, .044), vec3(.085, .105, .125), .16 + .24 * uSnow);
+  vec3 lower = mix(seaGround, vec3(.048, .068, .086), smoothstep(-.55, -.02, refl.y)) * (.24 + .76 * dayEnv)
+    + vec3(.52, .32, .14) * uCity * smoothstep(-.68, -.02, refl.y);
+  // Crisp dark horizon shoreline silhouette right below the luminous horizon rim (iconic glossy fuselage mirror wrap!)
+  float shoreBand = exp(-pow((refl.y + .018) * 28.0, 2.0)) * (.35 + .65 * dayEnv);
+  float horizRim = exp(-pow((refl.y - .032) * 22.0, 2.0));
+  vec3 blended = mix(lower, upper, smoothstep(-.02, .05, refl.y));
+  blended = mix(blended, vec3(.032, .046, .060) * (.25 + .75 * dayEnv), shoreBand * .42);
+  return blended + uHorizon * horizRim * (.22 + .24 * lowSunEnv) * (.32 + .68 * dayEnv);
+}`,
+                )
+                .replace(
+                  '#include <opaque_fragment>',
+                  `{
+  vec3 kN = normalize(vKpcWorldNormal);
+  vec3 kV = normalize(cameraPosition - vKpcWorldPos);
+  float kNdv = clamp(dot(kN, kV), 0.0, 1.0);
+  vec3 kR = reflect(-kV, kN);
+  // Glossy lacquered aviation clearcoat: visible sky/cloud reflection on crown ramping to strong dark-ocean/horizon wrap on flanks!
+  float kFres = (0.14 + 0.78 * pow(max(1.0 - kNdv, 1e-4), 2.6)) * uKpcCoatStrength;
+  vec3 kEnv = kpcSceneryRefl(kR, vKpcWorldPos, uKpcCoatRough);
+  vec3 kH = normalize(uSunDir + kV);
+  float kNdh = max(dot(kN, kH), 0.0);
+  float kSunDay = smoothstep(-0.04, 0.16, uSunDir.y);
+  float kSpec = pow(kNdh, mix(110.0, 42.0, uKpcCoatRough)) * 0.20 * kSunDay * uKpcCoatStrength;
+  outgoingLight = mix(outgoingLight, kEnv, clamp(kFres * 0.72, 0.0, 0.82)) + uSunLight * kSpec;
+  float kLuma = dot(outgoingLight, vec3(0.2126, 0.7152, 0.0722));
+  if (kLuma > 0.80) {
+    float kSoft = 0.80 + (0.11 * (kLuma - 0.80)) / (0.11 + (kLuma - 0.80));
+    outgoingLight *= kSoft / max(kLuma, 1e-4);
+  }
+}
+#include <opaque_fragment>`,
+                );
+            };
+          };
 
           const container = new THREE.Group();
           container.name = 'airliner-glb-kpc';
@@ -3165,12 +3337,19 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
                   // so midday white fuselage stays crisp below post.bloom.threshold (1.05 HDR) with zero white halo.
                   if (brightPaintMats.has(m.name)) {
                     m.color.multiplyScalar(0.66);
-                    m.roughness = Math.max(m.roughness, 0.50);
+                    m.roughness = glossyPaintMats.has(m.name) ? Math.max(m.roughness, 0.36) : Math.max(m.roughness, 0.40);
                     m.metalness = Math.min(m.metalness, 0.04);
                   }
                   m.envMap = skyCube;
                   const isReflective = m.name === 'KPC_PolishedMetal' || m.name === 'KPC_CockpitGlass' || m.name === 'KPC_Exhaust';
-                  m.envMapIntensity = isReflective ? 0.94 : 0.26;
+                  m.envMapIntensity = isReflective ? 0.94 : 0.32;
+                  if (isReflective) {
+                    applyLiveSceneryClearcoat(m, 0.94, 0.08, 'metal-glass');
+                  } else if (glossyPaintMats.has(m.name)) {
+                    applyLiveSceneryClearcoat(m, 0.82, 0.16, 'gloss-paint');
+                  } else if (brightPaintMats.has(m.name)) {
+                    applyLiveSceneryClearcoat(m, 0.56, 0.24, 'wing-belly');
+                  }
                   m.needsUpdate = true;
                   glbMaterials.push(m);
                   if (m.name === 'KPC_Fuselage') glbFuselageMat = m;
