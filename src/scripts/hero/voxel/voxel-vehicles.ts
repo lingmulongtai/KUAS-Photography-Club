@@ -1825,8 +1825,15 @@ function* buildVoxelRailwaysSteps(
       const mx = (a.x + b.x) * 0.5;
       const mz = (a.z + b.z) * 0.5;
       const surveyed = a.state === 0 && trackBox && mx >= trackBox[0] && mz >= trackBox[1] && mx < trackBox[2] && mz < trackBox[3];
+      const randenSanjoShared =
+        a.state === 0 &&
+        route.id === 'randen-main' &&
+        mx >= -3710 &&
+        mx <= -2528 &&
+        mz >= -544 &&
+        mz <= -506;
       if (surveyed) grades.add(a, b);
-      else track(a, b, path.distances[i], path.distances[i + 1], width, a.tracks, gauge);
+      else if (!randenSanjoShared) track(a, b, path.distances[i], path.distances[i + 1], width, a.tracks, gauge);
 
       if (a.state === 1) {
         const span = route.viaduct;
@@ -1961,7 +1968,11 @@ function* buildVoxelRailwaysSteps(
         const x = ax + (vx * j) / steps;
         const z = az + (vz * j) / steps;
         const b = { x, z, y: railHeight(x, z), dx, dz };
-        track(a, b, distance + (length * (j - 1)) / steps, distance + (length * j) / steps, 3.3, 1, attr & RAIL.standardGauge ? 1.435 : 1.067);
+        const smx = (a.x + b.x) * 0.5;
+        const smz = (a.z + b.z) * 0.5;
+        if (!(smx >= -3710 && smx <= -2528 && smz >= -544 && smz <= -506)) {
+          track(a, b, distance + (length * (j - 1)) / steps, distance + (length * j) / steps, 3.3, 1, attr & RAIL.standardGauge ? 1.435 : 1.067);
+        }
         a = b;
       }
       distance += length;

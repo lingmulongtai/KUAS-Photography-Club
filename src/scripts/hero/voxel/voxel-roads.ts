@@ -1000,6 +1000,12 @@ interface RoadSpanRecord {
   curbRight: boolean;
   cobbleZone: HistoricCobbleZoneId | null;
   alongOffset: number;
+  /** Lazy per-tile clearance fields (computed on-demand when a tile first builds geometry). */
+  rawClearL?: number;
+  rawClearR?: number;
+  polySpans?: RoadSpanRecord[];
+  polyIndex?: number;
+  clamped?: boolean;
 }
 
 interface MinorNodePoint {
@@ -1686,8 +1692,10 @@ function buildRoadTileGeometry(
       const firstDash = Math.ceil((alongStart + 1.5) / dashPeriod) * dashPeriod;
 
       if (sp.rank >= 3) {
+        // Skip amber center divider inside Kyoto Randen Sanjo-dori shared-road tramway corridor (`嵐電 併用軌道`)
+        const inRandenSanjo = sp.mx >= -3710 && sp.mx <= -2528 && sp.mz >= -544 && sp.mz <= -506;
         // Continuous raised amber center median bar on wide 4-6 lane avenues (skip zebra median clearance zone!)
-        if (sp.halfLeft >= 2.4 && sp.halfRight >= 2.4 && !isInsideJunction(sp.mx, sp.mz, 7.6)) {
+        if (!inRandenSanjo && sp.halfLeft >= 2.4 && sp.halfRight >= 2.4 && !isInsideJunction(sp.mx, sp.mz, 7.6)) {
           emitExtrudedBox(
             out,
             sp.mx,
@@ -2118,14 +2126,10 @@ export function buildVoxelRoads(
 
     const width = VOXEL_ROAD_WIDTH[rank];
     const nominalHalfW = width * 0.5;
-    const curbW = rank >= 2 ? 0.44 : 0.34;
     const nominalWalkW = rank >= 3 ? 2.2 : rank === 2 ? 1.5 : 0;
-    const maxProbe = nominalHalfW + curbW + nominalWalkW + 0.4;
     const pts = f.pts;
     let cumulative = 0;
     const featureSpans: RoadSpanRecord[] = [];
-    const rawClearL: number[] = [];
-    const rawClearR: number[] = [];
 
     for (let i = 0; i < pts.length - 2; i += 2) {
       const ax = pts[i];
@@ -2190,27 +2194,16 @@ export function buildVoxelRoads(
           cobbleZone,
           alongOffset: cumulative + (k + 0.5) * subLen,
         });
-        if (isBuilding) {
-          rawClearL.push(probeSpanSideClearance(mx, mz, ux, uz, subLen, -1, maxProbe, isBuilding));
-          rawClearR.push(probeSpanSideClearance(mx, mz, ux, uz, subLen, 1, maxProbe, isBuilding));
-        }
       }
       cumulative += segLen;
     }
 
     if (isBuilding && featureSpans.length > 0) {
-      const envL = smoothPolylineClearances(featureSpans, rawClearL, 2);
-      const envR = smoothPolylineClearances(featureSpans, rawClearR, 2);
       for (let k = 0; k < featureSpans.length; k++) {
         const sp = featureSpans[k];
-        const clL = resolveClampedSideClearance(envL[k], rank, nominalHalfW, curbW, nominalWalkW);
-        const clR = resolveClampedSideClearance(envR[k], rank, nominalHalfW, curbW, nominalWalkW);
-        sp.halfLeft = clL.half;
-        sp.curbLeft = clL.curb;
-        sp.walkLeft = clL.walk;
-        sp.halfRight = clR.half;
-        sp.curbRight = clR.curb;
-        sp.walkRight = clR.walk;
+        sp.polySpans = featureSpans;
+        sp.polyIndex = k;
+        sp.clamped = false;
       }
     }
     for (let k = 0; k < featureSpans.length; k++) {
@@ -2326,7 +2319,49 @@ function createVoxelRoadsController(
     activeSet.clear();
   };
 
+  const ensureSpanClamped = (sp: RoadSpanRecord) => {
+    if (!isBuilding || sp.clamped || !sp.polySpans || sp.polyIndex === undefined) return;
+    const poly = sp.polySpans;
+    const idx = sp.polyIndex;
+    const rank = sp.rank;
+    const nominalHalfW = sp.width * 0.5;
+    const curbW = rank >= 2 ? 0.44 : 0.34;
+    const nominalWalkW = rank >= 3 ? 2.2 : rank === 2 ? 1.5 : 0;
+    const maxProbe = nominalHalfW + curbW + nominalWalkW + 0.4;
+    const lo = Math.max(0, idx - 2);
+    const hi = Math.min(poly.length - 1, idx + 2);
+    const ensureRaw = (s: RoadSpanRecord) => {
+      if (s.rawClearL === undefined) {
+        s.rawClearL = probeSpanSideClearance(s.mx, s.mz, s.ux, s.uz, s.len, -1, maxProbe, isBuilding);
+        s.rawClearR = probeSpanSideClearance(s.mx, s.mz, s.ux, s.uz, s.len, 1, maxProbe, isBuilding);
+      }
+    };
+    ensureRaw(sp);
+    let envL = sp.rawClearL!;
+    let envR = sp.rawClearR!;
+    for (let j = lo; j <= hi; j++) {
+      if (j === idx) continue;
+      const nb = poly[j];
+      if (nb.ux * sp.ux + nb.uz * sp.uz <= 0.85) continue;
+      ensureRaw(nb);
+      if (nb.rawClearL! < envL) envL = nb.rawClearL!;
+      if (nb.rawClearR! < envR) envR = nb.rawClearR!;
+    }
+    const clL = resolveClampedSideClearance(envL, rank, nominalHalfW, curbW, nominalWalkW);
+    const clR = resolveClampedSideClearance(envR, rank, nominalHalfW, curbW, nominalWalkW);
+    sp.halfLeft = clL.half;
+    sp.curbLeft = clL.curb;
+    sp.walkLeft = clL.walk;
+    sp.halfRight = clR.half;
+    sp.curbRight = clR.curb;
+    sp.walkRight = clR.walk;
+    sp.clamped = true;
+  };
+
   const buildSingleTile = (tile: RoadTileData) => {
+    if (isBuilding) {
+      for (let i = 0; i < tile.spans.length; i++) ensureSpanClamped(tile.spans[i]);
+    }
     const raw = buildRoadTileGeometry(tile, hf, roadHeight, isInsideJunction, isNearCrossStreet, isBuilding);
     const geo = voxelMeshToGeometry(raw);
     releaseGeometryOnUpload(geo);
@@ -2725,14 +2760,10 @@ export async function buildVoxelRoadsAsync(
       if (rank < VOXEL_ROAD_WIDTH.length && !motorway) {
         const width = VOXEL_ROAD_WIDTH[rank];
         const nominalHalfW = width * 0.5;
-        const curbW = rank >= 2 ? 0.44 : 0.34;
         const nominalWalkW = rank >= 3 ? 2.2 : rank === 2 ? 1.5 : 0;
-        const maxProbe = nominalHalfW + curbW + nominalWalkW + 0.4;
         const pts = f.pts;
         let cumulative = 0;
         const featureSpans: RoadSpanRecord[] = [];
-        const rawClearL: number[] = [];
-        const rawClearR: number[] = [];
 
         for (let i = 0; i < pts.length - 2; i += 2) {
           const ax = pts[i];
@@ -2796,11 +2827,7 @@ export async function buildVoxelRoadsAsync(
               cobbleZone,
               alongOffset: cumulative + (k + 0.5) * subLen,
             });
-            if (isBuilding) {
-              rawClearL.push(probeSpanSideClearance(mx, mz, ux, uz, subLen, -1, maxProbe, isBuilding));
-              rawClearR.push(probeSpanSideClearance(mx, mz, ux, uz, subLen, 1, maxProbe, isBuilding));
-            }
-            if ((++spanSteps & 63) === 0 && shouldYieldRoadSlice(sliceStart)) {
+            if ((++spanSteps & 255) === 0 && shouldYieldRoadSlice(sliceStart)) {
               await yieldSlice();
               yielded = true;
               sliceStart = performance.now();
@@ -2810,18 +2837,11 @@ export async function buildVoxelRoadsAsync(
         }
 
         if (isBuilding && featureSpans.length > 0) {
-          const envL = smoothPolylineClearances(featureSpans, rawClearL, 2);
-          const envR = smoothPolylineClearances(featureSpans, rawClearR, 2);
           for (let k = 0; k < featureSpans.length; k++) {
             const sp = featureSpans[k];
-            const clL = resolveClampedSideClearance(envL[k], rank, nominalHalfW, curbW, nominalWalkW);
-            const clR = resolveClampedSideClearance(envR[k], rank, nominalHalfW, curbW, nominalWalkW);
-            sp.halfLeft = clL.half;
-            sp.curbLeft = clL.curb;
-            sp.walkLeft = clL.walk;
-            sp.halfRight = clR.half;
-            sp.curbRight = clR.curb;
-            sp.walkRight = clR.walk;
+            sp.polySpans = featureSpans;
+            sp.polyIndex = k;
+            sp.clamped = false;
           }
         }
         for (let k = 0; k < featureSpans.length; k++) {

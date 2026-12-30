@@ -128,15 +128,19 @@ export function buildRoadField(
           const ax = x0 + dx * t0, az = z0 + dz * t0;
           const bx = x0 + dx * t1, bz = z0 + dz * t1;
           const mx = 0.5 * (ax + bx), mz = 0.5 * (az + bz);
+          if (mx < minX - 40 || mx > maxX + 40 || mz < minZ - 40 || mz > maxZ + 40) {
+            chunks.push({ ax, az, bx, bz, ux, uz, rawClear: probeMax });
+            continue;
+          }
           const subLen = segLen / subCount;
           let minSide = probeMax;
           for (const alongFrac of [-0.36, 0, 0.36]) {
             const sx = mx + ux * (subLen * alongFrac);
             const sz = mz + uz * (subLen * alongFrac);
             for (const side of [-1, 1] as const) {
-              for (let d = 1.5; d < minSide; d += 0.5) {
+              for (let d = 1.5; d < minSide; d += 1.0) {
                 if (isBuilding(sx + rx * (side * d), sz + rz * (side * d))) {
-                  minSide = d;
+                  minSide = d > 1.5 && isBuilding(sx + rx * (side * (d - 0.5)), sz + rz * (side * (d - 0.5))) ? d - 0.5 : d;
                   break;
                 }
               }
@@ -158,8 +162,15 @@ export function buildRoadField(
         segs.push(c.ax, c.az, c.bx, c.bz, effHalf, kind);
       }
     } else {
+      const skipSanjoRandenBallast = kind === 2;
       for (let i = 0; i < p.length - 2; i += 2) {
         if (p[i] === p[i + 2] && p[i + 1] === p[i + 3]) continue;
+        if (skipSanjoRandenBallast) {
+          const rmx = 0.5 * (p[i] + p[i + 2]);
+          const rmz = 0.5 * (p[i + 1] + p[i + 3]);
+          // Sanjo-dori Randen shared-road tramway (`嵐電 併用軌道`): inlaid street rails on asphalt, not gravel ballast
+          if (rmx >= -3710 && rmx <= -2528 && rmz >= -544 && rmz <= -506) continue;
+        }
         segs.push(p[i], p[i + 1], p[i + 2], p[i + 3], half, kind);
       }
     }

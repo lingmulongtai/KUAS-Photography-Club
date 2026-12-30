@@ -51,15 +51,15 @@ export function japaneseStreetBudgetForTier(tier: number): JapaneseStreetBudget 
     return { cullRadius: 0, maxPoles: 0, maxMirrors: 0, maxGuardrails: 0, maxSigns: 0, maxStencils: 0, maxBikeArrows: 0, maxPylons: 0 };
   }
   if (t === 1) {
-    return { cullRadius: 210, maxPoles: 650, maxMirrors: 180, maxGuardrails: 550, maxSigns: 160, maxStencils: 320, maxBikeArrows: 90, maxPylons: 28 };
+    return { cullRadius: 210, maxPoles: 650, maxMirrors: 180, maxGuardrails: 700, maxSigns: 160, maxStencils: 320, maxBikeArrows: 240, maxPylons: 28 };
   }
   if (t === 2) {
-    return { cullRadius: 270, maxPoles: 1400, maxMirrors: 360, maxGuardrails: 1100, maxSigns: 320, maxStencils: 640, maxBikeArrows: 180, maxPylons: 48 };
+    return { cullRadius: 270, maxPoles: 1400, maxMirrors: 360, maxGuardrails: 1500, maxSigns: 320, maxStencils: 640, maxBikeArrows: 550, maxPylons: 48 };
   }
   if (t === 3) {
-    return { cullRadius: 340, maxPoles: 2400, maxMirrors: 600, maxGuardrails: 1800, maxSigns: 520, maxStencils: 1000, maxBikeArrows: 280, maxPylons: 68 };
+    return { cullRadius: 340, maxPoles: 2400, maxMirrors: 600, maxGuardrails: 2600, maxSigns: 520, maxStencils: 1000, maxBikeArrows: 900, maxPylons: 68 };
   }
-  return { cullRadius: 420, maxPoles: 3400, maxMirrors: 850, maxGuardrails: 2600, maxSigns: 720, maxStencils: 1400, maxBikeArrows: 400, maxPylons: 84 };
+  return { cullRadius: 420, maxPoles: 3400, maxMirrors: 850, maxGuardrails: 3800, maxSigns: 720, maxStencils: 1400, maxBikeArrows: 1400, maxPylons: 84 };
 }
 
 export interface UtilityPolePlacement {
@@ -780,25 +780,31 @@ export async function planJapaneseStreetKitAsync(
         continue;
       }
 
-      // Measure clear road half-width per side along this segment so street furniture stays strictly outside facades
+      // Measure clear road half-width lazily per side ONLY when a street element actually uses this segment
+      let clearPosVal = NaN;
+      let clearNegVal = NaN;
       const clearSideHalf = (sideSign: -1 | 1): number => {
         if (!isBuilding) return halfW;
+        const cached = sideSign > 0 ? clearPosVal : clearNegVal;
+        if (!Number.isNaN(cached)) return cached;
         const probeMax = halfW + 1.8;
         let hit = probeMax;
         for (const frac of [0.18, 0.5, 0.82]) {
           const sx = ax + dx * frac;
           const sz = az + dz * frac;
-          for (let d = 2.0; d < hit; d += 0.5) {
+          for (let d = 2.0; d < hit; d += 1.0) {
             if (isBuilding(sx + rx * (sideSign * d), sz + rz * (sideSign * d))) {
-              hit = d;
+              // Refine backward by 0.5 m for sub-metre accuracy at half the probe cost
+              hit = d > 2.0 && isBuilding(sx + rx * (sideSign * (d - 0.5)), sz + rz * (sideSign * (d - 0.5))) ? d - 0.5 : d;
               break;
             }
           }
         }
-        return Math.max(2.6, Math.min(halfW, hit - 0.55));
+        const res = Math.max(2.6, Math.min(halfW, hit - 0.55));
+        if (sideSign > 0) clearPosVal = res;
+        else clearNegVal = res;
+        return res;
       };
-      const clearHalfPos = isBuilding ? clearSideHalf(1) : halfW;
-      const clearHalfNeg = isBuilding ? clearSideHalf(-1) : halfW;
 
       // (a) Concrete Utility Poles (`電柱`) + Catenary Power Lines (`架空電線`)
       const allowPoles =
@@ -806,7 +812,7 @@ export async function planJapaneseStreetKitAsync(
         (rank === 1 || rank === 2 || (rank === 3 && midX * midX + midZ * midZ > 3200 * 3200));
 
       if (allowPoles) {
-        const poleHalf = poleSide > 0 ? clearHalfPos : clearHalfNeg;
+        const poleHalf = clearSideHalf(poleSide > 0 ? 1 : -1);
         let s = poleAccum;
         while (s <= segLen && poles.length < budget.maxPoles) {
           const latPole = poleHalf + (rank >= 2 ? 1.15 : 0.65);
@@ -868,7 +874,7 @@ export async function planJapaneseStreetKitAsync(
           // Leave clean pedestrian openings (~55% coverage on avenues, ~40% on rank-2 roads)
           const runSeed = hash1(((fIdx * 97 + i * 13 + (side > 0 ? 7 : 3)) | 0));
           if (runSeed > (rank >= 3 ? 0.58 : 0.42)) continue;
-          const sideHalf = side > 0 ? clearHalfPos : clearHalfNeg;
+          const sideHalf = clearSideHalf(side);
           const latOff = side * (sideHalf + 0.42);
           for (let gAlong = startOff; gAlong + GUARDRAIL_PANEL_M <= endOff && guardrails.length < budget.maxGuardrails; gAlong += GUARDRAIL_PANEL_M) {
             const gx = ax + ux * (gAlong + GUARDRAIL_PANEL_M * 0.5) + rx * latOff;
@@ -896,7 +902,7 @@ export async function planJapaneseStreetKitAsync(
         for (const dirSign of [1, -1] as const) {
           // In right-handed Y-up Kyoto coords (+X east, +Z south), (rx, rz) = (uz, -ux) is ALREADY 90 deg CCW
           // (LEFT) of +(ux, uz). Thus left-hand traffic traveling along +dirSign*(ux, uz) hugs +dirSign*(rx, rz).
-          const laneHalf = dirSign > 0 ? clearHalfPos : clearHalfNeg;
+          const laneHalf = clearSideHalf(dirSign);
           if (laneHalf < 3.4) continue;
           const curbInset = Math.max(2.2, laneHalf - 1.15);
           const bxOff = dirSign * rx * curbInset;
@@ -1759,18 +1765,18 @@ export function buildRandenTramTrackGeometry(
   let vOff = 0;
   let segmentCount = 0;
 
-  // Dual standard-gauge (1.435 m) tracks centered at +/-1.55 m inside Sanjo-dori (clears +0.05 m center median cleanly)
+  // Dual standard-gauge (1.435 m) tracks centered at +/-1.55 m inside Sanjo-dori (clears +0.135 m asphalt deck cleanly)
   const strips: readonly { offset: number; halfW: number; yLift: number; rgb: readonly [number, number, number]; meta: number }[] = [
     // Recessed dark granite paving stone shared-tramway bed
-    { offset: 0.0, halfW: 2.52, yLift: 0.075, rgb: [0.16, 0.165, 0.175], meta: 0.0 },
+    { offset: 0.0, halfW: 2.52, yLift: 0.082, rgb: [0.16, 0.165, 0.175], meta: 0.0 },
     // 4 brushed grooved steel street-tram rails (meta = 0.9 -> metallic sky specular sheen!)
-    { offset: -2.27, halfW: 0.075, yLift: 0.105, rgb: [0.58, 0.62, 0.66], meta: 0.9 },
-    { offset: -0.83, halfW: 0.075, yLift: 0.105, rgb: [0.58, 0.62, 0.66], meta: 0.9 },
-    { offset: 0.83, halfW: 0.075, yLift: 0.105, rgb: [0.58, 0.62, 0.66], meta: 0.9 },
-    { offset: 2.27, halfW: 0.075, yLift: 0.105, rgb: [0.58, 0.62, 0.66], meta: 0.9 },
+    { offset: -2.27, halfW: 0.082, yLift: 0.114, rgb: [0.60, 0.64, 0.68], meta: 0.9 },
+    { offset: -0.83, halfW: 0.082, yLift: 0.114, rgb: [0.60, 0.64, 0.68], meta: 0.9 },
+    { offset: 0.83, halfW: 0.082, yLift: 0.114, rgb: [0.60, 0.64, 0.68], meta: 0.9 },
+    { offset: 2.27, halfW: 0.082, yLift: 0.114, rgb: [0.60, 0.64, 0.68], meta: 0.9 },
     // Amber-yellow tramway lane border stripes flanking the shared corridor
-    { offset: -2.70, halfW: 0.095, yLift: 0.092, rgb: [0.80, 0.56, 0.09], meta: 0.25 },
-    { offset: 2.70, halfW: 0.095, yLift: 0.092, rgb: [0.80, 0.56, 0.09], meta: 0.25 },
+    { offset: -2.70, halfW: 0.10, yLift: 0.098, rgb: [0.80, 0.56, 0.09], meta: 0.25 },
+    { offset: 2.70, halfW: 0.10, yLift: 0.098, rgb: [0.80, 0.56, 0.09], meta: 0.25 },
   ];
 
   const sampleY = (x: number, z: number, ux: number, uz: number) =>

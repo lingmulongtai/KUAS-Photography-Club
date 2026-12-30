@@ -5204,7 +5204,27 @@ export function createHero(
       updateSakuraGionDetails = null;
     };
 
-    // Priority 0a: Deferred Kyoto landmark compounds (pre-baked VXB1 incl. Katsura Station -> 0ms live voxelization).
+    // Priority 0a: Raised 3D voxel roads + Wave Q Japanese street kit + Wave U pedestrians & seasonal illumination
+    // (scheduled ahead of distant deferred landmarks so street-level views mount roads, curbs & tram tracks immediately).
+    schedulePostOpenUpgrade(async () => {
+      if (adaptiveQuality.tier === 0 || (coarse && adaptiveQuality.preset !== 'ultra')) {
+        jpStreetKitDone = true;
+        streetPedsDone = true;
+        maybeReleaseCoreLines();
+        return;
+      }
+      ensureVoxelRoads();
+      ensureJpStreetKit();
+      ensureStreetPedestrians();
+      ensureSeasonalIllumination();
+      ensureSakuraGionDetails();
+    }, coreDecorPrio, false, () => {
+      jpStreetKitDone = true;
+      streetPedsDone = true;
+      maybeReleaseCoreLines();
+    });
+
+    // Priority 0b: Deferred Kyoto landmark compounds (pre-baked VXB1 incl. Katsura Station -> 0ms live voxelization).
     // Skipped on Tier 0 and mobile-safe coarse devices (iconic landmarks already ship in voxel-landmarks-opening.vxb.gz).
     schedulePostOpenUpgrade(async () => {
       if (adaptiveQuality.tier === 0 || (coarse && adaptiveQuality.preset !== 'ultra')) {
@@ -5240,25 +5260,6 @@ export function createHero(
       }
     }, coreDecorPrio, false, () => {
       deferredLandmarkParts.length = 0;
-    });
-
-    // Priority 0b: Raised 3D voxel roads + Wave Q Japanese street kit + Wave U pedestrians & seasonal illumination.
-    schedulePostOpenUpgrade(async () => {
-      if (adaptiveQuality.tier === 0 || (coarse && adaptiveQuality.preset !== 'ultra')) {
-        jpStreetKitDone = true;
-        streetPedsDone = true;
-        maybeReleaseCoreLines();
-        return;
-      }
-      ensureVoxelRoads();
-      ensureJpStreetKit();
-      ensureStreetPedestrians();
-      ensureSeasonalIllumination();
-      ensureSakuraGionDetails();
-    }, coreDecorPrio, false, () => {
-      jpStreetKitDone = true;
-      streetPedsDone = true;
-      maybeReleaseCoreLines();
     });
 
     // Priority 0c: Pre-baked Kyoto street-life props (~4.2ms decode, <= 3ms tile build; skipped on Tier 0 & mobile-safe).
