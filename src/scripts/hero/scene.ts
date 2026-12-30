@@ -4307,7 +4307,11 @@ export function createHero(
     // Open the first complete view and enable controls as soon as core meshes, opening aerials, and Frame-1
     // shaders are ready. Stream any outer opening city region (e.g. Tennozan / Kameoka Campus) FIRST
     // at Priority -3 so foreground 3D cities mount within ~1-3 s ahead of distant/core cosmetics.
-    const openingViewCenter = landscapeCenter(VIEW);
+    const shareFreePos =
+      opts.initialShare?.v === 'free' && opts.initialShare.fp
+        ? { x: opts.initialShare.fp[0], z: opts.initialShare.fp[2] }
+        : null;
+    const openingViewCenter = shareFreePos ?? landscapeCenter(VIEW);
     const openingCityRegion = resolveCityRegion(openingViewCenter);
     const openingInCore = isViewInCore(openingViewCenter);
     const coreBridgePrio = openingInCore ? -1 : 2;
@@ -4773,14 +4777,17 @@ export function createHero(
       deferredLandmarkParts.length = 0;
     });
 
-    // Priority 0b: Raised 3D voxel roads (cooperatively sliced <= 3ms; skipped on Tier 0 & mobile-safe where 2D road SDF suffices).
+    // Priority 0b: Raised 3D voxel roads + Wave Q Japanese street kit (both kick off asynchronously without blocking queue).
     schedulePostOpenUpgrade(async () => {
       if (adaptiveQuality.tier === 0 || (coarse && adaptiveQuality.preset !== 'ultra')) {
+        jpStreetKitDone = true;
         maybeReleaseCoreLines();
         return;
       }
       ensureVoxelRoads();
+      ensureJpStreetKit();
     }, coreDecorPrio, false, () => {
+      jpStreetKitDone = true;
       maybeReleaseCoreLines();
     });
 
@@ -4839,19 +4846,6 @@ export function createHero(
       streetlifeDone = true;
       streetlifeColliderReady = true;
       maybeClearCoreColliderBuffers();
-      maybeReleaseCoreLines();
-    });
-
-    // Priority 0c3 (Wave Q): Japanese street realism kit (utility poles+wires, mirrors, blue gantry signs, guardrails, road stencils, skyline pylons).
-    schedulePostOpenUpgrade(async () => {
-      if (adaptiveQuality.tier === 0 || (coarse && adaptiveQuality.preset !== 'ultra')) {
-        jpStreetKitDone = true;
-        maybeReleaseCoreLines();
-        return;
-      }
-      ensureJpStreetKit();
-    }, coreDecorPrio, false, () => {
-      jpStreetKitDone = true;
       maybeReleaseCoreLines();
     });
 
