@@ -27,6 +27,7 @@ python3 fetch.py plateau      # PLATEAU LOD1 tiles, read straight out of the 2.4
 python3 build_terrain.py
 python3 build_lines.py
 python3 build_tunnels.py     # after build_lines / build_regions; never rewrites lines*.bin
+python3 extract_osm_street_meta.py --input cache/osm/kyoto-street-meta.json --output ../../public/kyoto/street-meta.json.gz # optional OSM lanes / turn:lanes / power=tower sidecar (backward-compatible with lines.bin)
 python3 extract_buildings.py  # decodes the tiles into cache/buildings.pkl
 python3 build_buildings.py
 python3 -m unittest discover -s . -p 'test_*.py'
