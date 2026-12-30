@@ -354,7 +354,7 @@ test('Mobile auto quality pipeline uses 0.72 mobile-atlas auto, 1.5x DPR, tight 
 
   const home = read('src/scripts/hero/home.ts');
   assert.match(home, /detectHeroQuality\(\{\s*coarse,\s*cores,/);
-  assert.match(home, /maxDpr:\s*quality\s*<\s*0\.75\s*\?\s*1\.5\s*:\s*coarse\s*\?\s*2\.0\s*:\s*2\.25/);
+  assert.match(home, /maxDpr:\s*(?:oomSafeLite\s*\?\s*1\.25\s*:\s*)?quality\s*<\s*0\.75\s*\?\s*1\.5\s*:\s*coarse\s*\?\s*2\.0\s*:\s*2\.25/);
   assert.match(home, /demo\?\.invalidateLabels\?\.\(\)/);
   assert.match(home, /requestAnimationFrame\(\(\)\s*=>\s*\{[\s\S]*?demo\?\.invalidateLabels\?\.\(\)/);
 

@@ -165,8 +165,8 @@ test('KyotoHero.astro folds all 8 weather pills into the sky panel and persists 
     assert.match(skyPanel, new RegExp(`data-weather-preset="${choice}"`), `missing weather pill ${choice}`);
   }
   assert.match(skyPanel, /'Live' : 'ライブ'/);
-  assert.match(skyPanel, /Live: current Kyoto weather \(JMA\)/);
-  assert.match(skyPanel, /ライブ：京都の今の天気（気象庁）/);
+  assert.match(skyPanel, /Live: real-time local weather \(JMA \/ Open-Meteo\)/);
+  assert.match(skyPanel, /ライブ：現在地のリアル気象（気象庁 \/ Open-Meteo）/);
   assert.match(hero, /\.no-3d \.sky-weather/);
 
   const home = readFileSync(new URL('../src/scripts/hero/home.ts', import.meta.url), 'utf8');
