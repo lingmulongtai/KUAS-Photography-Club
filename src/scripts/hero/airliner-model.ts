@@ -551,7 +551,7 @@ function buildDetailedTire(
   anim: AnimVec4,
 ): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const segs = 14;
+  const segs = 12;
   const hw = width * 0.5;
   const bevelW = width * 0.34;
   const rInner = radius * 0.50;
@@ -2359,8 +2359,8 @@ function createCabinWindowMaterials(env: Env): {
         vec3 nightCabin = vec3(0.32, 0.23, 0.14) * (0.42 + 0.58 * topGrad) * smoothstep(0.05, 0.65, uCity);
         vec3 col = vColor * (dayBounce * topGrad + nightCabin) * bevelAO * dado * upperArch * panelSeam * wallCurve * (0.76 + 0.24 * abs(n.z));
         // Faint cyan-teal LED ring glint around the lower electrochromic window dimmer button at night
-        float btnDist = length(vLocal.xy - vec2(0.0, -0.495));
-        float btnLed = smoothstep(0.030, 0.020, btnDist) * smoothstep(0.013, 0.020, btnDist) * smoothstep(0.15, 0.7, uCity);
+        float btnDist = length(vLocal.xy - vec2(0.0, -0.430));
+        float btnLed = (1.0 - smoothstep(0.018, 0.028, btnDist)) * smoothstep(0.011, 0.018, btnDist) * smoothstep(0.15, 0.7, uCity);
         col += vec3(0.24, 0.72, 0.85) * btnLed * 0.45;
         gl_FragColor = vec4(col, 1.0);
       }
@@ -2409,8 +2409,8 @@ function createCabinWindowMaterials(env: Env): {
           float rnd = hash12(cell + 13.7);
           vec2 jitter = (vec2(hash12(cell + 3.1), hash12(cell + 29.4)) - 0.5) * 0.42;
           vec2 d = (f - jitter) * vec2(0.72, 1.35);
-          float bead = smoothstep(0.22, 0.05, length(d)) * step(0.42, rnd);
-          float tail = smoothstep(0.10, 0.02, abs(d.y)) * smoothstep(0.0, 0.38, -d.x) * (1.0 - smoothstep(0.32, 0.55, -d.x)) * step(0.55, rnd);
+          float bead = (1.0 - smoothstep(0.05, 0.22, length(d))) * step(0.42, rnd);
+          float tail = (1.0 - smoothstep(0.02, 0.10, abs(d.y))) * smoothstep(0.0, 0.38, -d.x) * (1.0 - smoothstep(0.32, 0.55, -d.x)) * step(0.55, rnd);
           float drop = clamp(bead + tail * 0.55, 0.0, 1.0) * rainAmt;
           vec3 dropCol = mix(vec3(0.72, 0.78, 0.86), vec3(0.95, 0.90, 0.82), uCity * 0.65);
           glassCol = mix(glassCol, dropCol, drop * 0.85);
