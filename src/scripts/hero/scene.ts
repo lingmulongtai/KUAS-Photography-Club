@@ -120,7 +120,7 @@ import type { LiveKyotoWeather, WeatherCategory } from '../../lib/jma-weather';
 import { createLookRotation, createViewZoom, mountLookControls, wheelZoomRatio } from './look-controls';
 import {createKamoChannel,kamoMask} from './kamo-channel';
 import type { TransportSpan } from './transport-spans';
-import { createBuildingMaskAsync, type createBuildingMask } from './vegetation-mask';
+import { createBuildingMaskAsync, createExactBuildingFootprintFromCsr, type createBuildingMask } from './vegetation-mask';
 import type { Woodland } from './woodland';
 import { buildWoodlandTextureAsync, buildWoodlandTextureFromDensity, decodeWoodlandDensity } from './woodland-texture';
 import { decodeForestBiome, sampleForestBiome, type ForestBiome } from './forest-biome';
@@ -2784,6 +2784,7 @@ export function createHero(
     preuploadTexture(coreBuilt);
     setBuiltUniforms(coreBuilt, null);
     const buildingsMask = await createBuildingMaskAsync(buildings.boxes, buildings.polys);
+    const exactBuildingFootprint = createExactBuildingFootprintFromCsr(buildingsMask.toCsr(), 0.25);
     loading.step(3);
     let outerExcluded:(x:number,z:number)=>boolean=()=>false;
     // Defer core Kyoto collider indexing until Priority 0 (time-sliced async), with an instant sync guard
@@ -3327,7 +3328,7 @@ export function createHero(
       const budgetRoad = heroOpened ? getEffectBudget().roadFieldSize : Math.min(2048, getEffectBudget().roadFieldSize);
       const nextSize=Math.min(renderer.capabilities.maxTextureSize,budgetRoad);
       coreRoadField?.dispose();
-      coreRoadField=buildRoadField(renderer,sourceLines,nextSize,roadBox,true);
+      coreRoadField=buildRoadField(renderer,sourceLines,nextSize,roadBox,true,exactBuildingFootprint);
       coreRoadFieldSize=nextSize;
       terrain.uniforms.uRoads.value=coreRoadField.texture;
     };
@@ -3881,6 +3882,7 @@ export function createHero(
               tier: Math.min(adaptiveQuality.tier, 2),
               bounds: r.box,
               includeSkylinePylons: false,
+              isBuilding: mask ? createExactBuildingFootprintFromCsr(mask.toCsr(), 0.25) : undefined,
             });
             if (released || pageHidden || Number(adaptiveQuality.tier) === 0) {
               kit.dispose();
@@ -4775,7 +4777,10 @@ export function createHero(
           await nextAnimationFrame();
           const buildTier = adaptiveQuality.tier;
           if (buildTier === 0 || pageHidden) return;
-          const vRoads = await voxel.buildRoadsAsync(env, hf, roadLines, roadHeight, { tier: buildTier });
+          const vRoads = await voxel.buildRoadsAsync(env, hf, roadLines, roadHeight, {
+            tier: buildTier,
+            isBuilding: exactBuildingFootprint,
+          });
           if (pageHidden) {
             vRoads.dispose();
             return;
@@ -4908,6 +4913,7 @@ export function createHero(
             intersections: vRoadsHandle?.intersections,
             streetMeta: getDefaultKyotoStreetMeta(),
             includeRandenTracks: true,
+            isBuilding: exactBuildingFootprint,
           });
           if (extrasDisposed || pageHidden) {
             kit.dispose();

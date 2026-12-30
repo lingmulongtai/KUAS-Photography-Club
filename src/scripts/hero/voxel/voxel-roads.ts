@@ -50,6 +50,109 @@ const LANE_AMBER_RGB: LinearRGB = [0.68, 0.43, 0.075];
 
 export type RoadHeightFn = (x: number, z: number, dx: number, dz: number) => number;
 export type HeightfieldRoadLike = Pick<Heightfield, 'height'>;
+export type BuildingFootprintFn = (x: number, z: number) => boolean;
+
+export interface ClampedSideClearance {
+  /** Clear carriageway half-width toward this side (m). */
+  half: number;
+  /** Whether a raised curb fits cleanly without colliding with a building facade. */
+  curb: boolean;
+  /** Clear pedestrian sidewalk width outside the curb on this side (m; 0 when pinched tight). */
+  walk: number;
+}
+
+/**
+ * Split a side's total building-facade clearance `totalClear` into carriageway half-width,
+ * curb presence, and sidewalk width so roads, lane lines, curbs & sidewalks fit flush against
+ * real building walls without ever jutting into a building.
+ */
+export function resolveClampedSideClearance(
+  totalClear: number,
+  rank: number,
+  nominalHalfW: number,
+  curbW: number,
+  nominalWalkW: number,
+): ClampedSideClearance {
+  const avail = Math.max(0, totalClear - 0.12);
+  if (avail >= nominalHalfW + curbW + nominalWalkW) {
+    return { half: nominalHalfW, curb: true, walk: nominalWalkW };
+  }
+  if (rank >= 2 && avail >= 5.0) {
+    // Narrowed urban street (e.g. Uzumasa Sanjo-dori): preserve a clean sidewalk + curb inside building facades
+    const walk = Math.min(nominalWalkW, Math.max(1.1, (avail - 4.0) * 0.40));
+    const half = Math.min(nominalHalfW, Math.max(2.5, avail - curbW - walk));
+    const remWalk = Math.max(0, Math.min(walk, avail - half - curbW));
+    return { half, curb: avail >= half + curbW, walk: remWalk >= 0.35 ? remWalk : 0 };
+  }
+  if (avail >= 2.2) {
+    const curb = avail >= 2.8;
+    const half = Math.min(nominalHalfW, Math.max(1.5, avail - (curb ? curbW : 0)));
+    return { half, curb, walk: 0 };
+  }
+  return { half: Math.max(0, avail), curb: false, walk: 0 };
+}
+
+/**
+ * Probe lateral clearance from a road span centerline toward left (`sideSign = -1`) or right (`+1`)
+ * against `isBuilding` across 5 longitudinal stations, returning the tightest building distance.
+ */
+export function probeSpanSideClearance(
+  mx: number,
+  mz: number,
+  ux: number,
+  uz: number,
+  len: number,
+  sideSign: -1 | 1,
+  maxProbe: number,
+  isBuilding: BuildingFootprintFn,
+): number {
+  const rx = uz * sideSign;
+  const rz = -ux * sideSign;
+  let minHit = maxProbe;
+  const stations = len > 6 ? [-0.49, -0.25, 0, 0.25, 0.49] : [-0.48, 0, 0.48];
+  for (let si = 0; si < stations.length; si++) {
+    const a = len * stations[si];
+    const sx = mx + ux * a;
+    const sz = mz + uz * a;
+    for (let d = 0.5; d < minHit; d += 0.5) {
+      if (isBuilding(sx + rx * d, sz + rz * d)) {
+        // Conservative lower bound: last strictly clear step is `d - 0.5`
+        minHit = Math.max(0, d - 0.5);
+        break;
+      }
+    }
+  }
+  return minHit;
+}
+
+/**
+ * Apply a monotonic morphological envelope minimum along contiguous co-directional sub-spans of a
+ * road polyline (`+/-2` spans ≈ 48 m window) so narrow driveway/alley gaps between roadside buildings
+ * never cause sawtooth road bulges while guaranteeing `smoothed[k] <= raw[k]` everywhere.
+ */
+export function smoothPolylineClearances(
+  spans: readonly { ux: number; uz: number }[],
+  raw: readonly number[],
+  windowRadius = 2,
+): number[] {
+  const n = raw.length;
+  const out = new Array<number>(n);
+  for (let k = 0; k < n; k++) {
+    let env = raw[k];
+    const ukx = spans[k].ux;
+    const ukz = spans[k].uz;
+    const lo = Math.max(0, k - windowRadius);
+    const hi = Math.min(n - 1, k + windowRadius);
+    for (let j = lo; j <= hi; j++) {
+      if (j === k) continue;
+      if (spans[j].ux * ukx + spans[j].uz * ukz > 0.85 && raw[j] < env) {
+        env = raw[j];
+      }
+    }
+    out[k] = env;
+  }
+  return out;
+}
 
 export type HistoricCobbleZoneId =
   | 'pontocho'
@@ -889,6 +992,12 @@ interface RoadSpanRecord {
   len: number;
   rank: number;
   width: number;
+  halfLeft: number;
+  halfRight: number;
+  walkLeft: number;
+  walkRight: number;
+  curbLeft: boolean;
+  curbRight: boolean;
   cobbleZone: HistoricCobbleZoneId | null;
   alongOffset: number;
 }
@@ -1145,6 +1254,7 @@ function buildRoadTileGeometry(
   roadHeight: RoadHeightFn | undefined,
   isInsideJunction: (x: number, z: number, extraMargin?: number) => boolean,
   isNearCrossStreet: (x: number, z: number) => boolean,
+  isBuilding?: BuildingFootprintFn,
 ): RawVoxelMesh {
   const out = createBoxCollector();
 
@@ -1157,8 +1267,46 @@ function buildRoadTileGeometry(
   for (let p = 0; p < tile.junctionPads.length; p++) {
     const j = tile.junctionPads[p];
     const maxW = Math.max(...j.arms.map((a) => a.width));
-    const padHalf = maxW * 0.5 + 1.2;
     const primary = j.arms[0];
+    let padHalf = maxW * 0.5 + 1.2;
+    if (isBuilding) {
+      const pRx = primary.uz;
+      const pRz = -primary.ux;
+      let clearPad = padHalf;
+      // Cardinal axes constrain `clearPad <= d`, while 45-degree diagonals reach `clearPad * sqrt(2)` at square corners!
+      const rays: readonly [number, number, number][] = [
+        [primary.ux, primary.uz, 1],
+        [-primary.ux, -primary.uz, 1],
+        [pRx, pRz, 1],
+        [-pRx, -pRz, 1],
+        [(primary.ux + pRx) * Math.SQRT1_2, (primary.uz + pRz) * Math.SQRT1_2, Math.SQRT2],
+        [(primary.ux - pRx) * Math.SQRT1_2, (primary.uz - pRz) * Math.SQRT1_2, Math.SQRT2],
+        [(-primary.ux + pRx) * Math.SQRT1_2, (-primary.uz + pRz) * Math.SQRT1_2, Math.SQRT2],
+        [(-primary.ux - pRx) * Math.SQRT1_2, (-primary.uz - pRz) * Math.SQRT1_2, Math.SQRT2],
+      ];
+      for (let ri = 0; ri < rays.length; ri++) {
+        const [dxDir, dzDir, scale] = rays[ri];
+        const maxD = clearPad * scale;
+        for (let d = 1.5; d < maxD; d += 0.5) {
+          if (isBuilding(j.x + dxDir * d, j.z + dzDir * d)) {
+            clearPad = Math.max(1.5, (d - 0.5) / scale);
+            break;
+          }
+        }
+      }
+      // Verify all 4 square corners and edge midpoints so rotated corner buildings never clip pad corners
+      while (clearPad > 1.5) {
+        const h = clearPad;
+        const hitCorner =
+          isBuilding(j.x + (primary.ux + pRx) * h, j.z + (primary.uz + pRz) * h) ||
+          isBuilding(j.x + (primary.ux - pRx) * h, j.z + (primary.uz - pRz) * h) ||
+          isBuilding(j.x + (-primary.ux + pRx) * h, j.z + (-primary.uz + pRz) * h) ||
+          isBuilding(j.x + (-primary.ux - pRx) * h, j.z + (-primary.uz - pRz) * h);
+        if (!hitCorner) break;
+        clearPad = Math.max(1.5, clearPad - 0.5);
+      }
+      padHalf = clearPad;
+    }
     const gMax = maxFootprintGroundY(hf, roadHeight, j.x, j.z, primary.ux, primary.uz, padHalf, padHalf);
     const padDeckY = gMax + DECK_TOP_OFFSET;
     emitExtrudedBox(
@@ -1255,13 +1403,29 @@ function buildRoadTileGeometry(
     // Left side for approaching vehicles traveling in (-arm.ux, -arm.uz) is (-rx, -rz) = (-arm.uz, arm.ux)
     const lx = -rx;
     const lz = -rz;
-    const apronHalfW = arm.width * 0.5;
+    const nomHalfW = arm.width * 0.5;
     const apronHalfL = CROSSWALK_BAR_LENGTH * 0.5 + 1.6;
+    let cwHalfNeg = nomHalfW;
+    let cwHalfPos = nomHalfW;
+    if (isBuilding) {
+      cwHalfNeg = Math.max(
+        1.8,
+        Math.min(nomHalfW, probeSpanSideClearance(arm.crosswalkX, arm.crosswalkZ, arm.ux, arm.uz, apronHalfL * 2, -1, nomHalfW + 0.5, isBuilding) - 0.15),
+      );
+      cwHalfPos = Math.max(
+        1.8,
+        Math.min(nomHalfW, probeSpanSideClearance(arm.crosswalkX, arm.crosswalkZ, arm.ux, arm.uz, apronHalfL * 2, 1, nomHalfW + 0.5, isBuilding) - 0.15),
+      );
+    }
+    const apronHalfW = (cwHalfNeg + cwHalfPos) * 0.5;
+    const cwShift = (cwHalfPos - cwHalfNeg) * 0.5;
+    const cwCx = arm.crosswalkX + rx * cwShift;
+    const cwCz = arm.crosswalkZ + rz * cwShift;
     const gApron = maxFootprintGroundY(
       hf,
       roadHeight,
-      arm.crosswalkX,
-      arm.crosswalkZ,
+      cwCx,
+      cwCz,
       arm.ux,
       arm.uz,
       apronHalfW,
@@ -1272,8 +1436,8 @@ function buildRoadTileGeometry(
     // Dark voxel asphalt crosswalk apron so white zebra bars always sit on crisp dark asphalt
     emitExtrudedBox(
       out,
-      arm.crosswalkX,
-      arm.crosswalkZ,
+      cwCx,
+      cwCz,
       arm.ux,
       arm.uz,
       apronHalfW,
@@ -1286,13 +1450,15 @@ function buildRoadTileGeometry(
       0.85,
     );
 
-    // Parallel raised 3D white zebra bars (0.45 m x 0.06 m x 2.8 m, spaced 0.90 m)
+    // Parallel raised 3D white zebra bars (0.45 m x 0.06 m x 2.8 m, spaced 0.90 m), clamped strictly inside clear width
     const barHalfW = CROSSWALK_BAR_WIDTH * 0.5;
     const barHalfL = CROSSWALK_BAR_LENGTH * 0.5;
-    for (let k = 0; k < arm.barCount; k++) {
-      const acrossOffset = (k - (arm.barCount - 1) * 0.5) * CROSSWALK_BAR_SPACING;
-      const bx = arm.crosswalkX + rx * acrossOffset;
-      const bz = arm.crosswalkZ + rz * acrossOffset;
+    const effUsableW = Math.max(2.6, apronHalfW * 2 - 1.2);
+    const effBarCount = Math.min(arm.barCount, Math.max(3, Math.floor(effUsableW / CROSSWALK_BAR_SPACING)));
+    for (let k = 0; k < effBarCount; k++) {
+      const acrossOffset = (k - (effBarCount - 1) * 0.5) * CROSSWALK_BAR_SPACING;
+      const bx = cwCx + rx * acrossOffset;
+      const bz = cwCz + rz * acrossOffset;
       const gBar = maxFootprintGroundY(hf, roadHeight, bx, bz, arm.ux, arm.uz, barHalfW, barHalfL);
       const barBaseY = Math.max(deckTopY, gBar + DECK_TOP_OFFSET);
       emitExtrudedBox(
@@ -1314,9 +1480,10 @@ function buildRoadTileGeometry(
     }
 
     // Crisp raised vehicle stop-bar (`停止線`, +0.05 m) on the true Japanese left-hand approaching lane(s)
-    const stopX = arm.crosswalkX + arm.ux * (barHalfL + 1.45) + lx * (arm.width * 0.24);
-    const stopZ = arm.crosswalkZ + arm.uz * (barHalfL + 1.45) + lz * (arm.width * 0.24);
-    const stopHalfW = Math.max(1.2, arm.width * 0.23 - 0.25);
+    const approachHalf = Math.min(cwHalfNeg, arm.width * 0.5);
+    const stopX = arm.crosswalkX + arm.ux * (barHalfL + 1.45) + lx * (approachHalf * 0.5);
+    const stopZ = arm.crosswalkZ + arm.uz * (barHalfL + 1.45) + lz * (approachHalf * 0.5);
+    const stopHalfW = Math.max(1.0, approachHalf * 0.46 - 0.25);
     const gStop = maxFootprintGroundY(hf, roadHeight, stopX, stopZ, arm.ux, arm.uz, stopHalfW, 0.22);
     const stopBaseY = Math.max(deckTopY, gStop + DECK_TOP_OFFSET);
     emitExtrudedBox(
@@ -1401,7 +1568,7 @@ function buildRoadTileGeometry(
         const dAlong = diamondDists[di];
         const cx = arm.crosswalkX + arm.ux * dAlong + lx * diamondLaneOff;
         const cz = arm.crosswalkZ + arm.uz * dAlong + lz * diamondLaneOff;
-        if (isInsideJunction(cx, cz, 1.5) || isHistoricCobbleZone(cx, cz)) continue;
+        if (isInsideJunction(cx, cz, 1.5) || isHistoricCobbleZone(cx, cz) || isBuilding?.(cx, cz)) continue;
         const surfD = evalRoadSurfaceY(hf, roadHeight, cx, cz, arm.ux, arm.uz);
         if (surfD.elevated) continue;
         const gDia = maxFootprintGroundY(hf, roadHeight, cx, cz, arm.ux, arm.uz, 0.72, 1.75);
@@ -1422,12 +1589,18 @@ function buildRoadTileGeometry(
     const sp = tile.spans[s];
     const rx = sp.uz;
     const rz = -sp.ux;
-    const halfW = sp.width * 0.5;
+    const effHalfW = (sp.halfLeft + sp.halfRight) * 0.5;
+    if (effHalfW < 0.75) continue;
+    const centerShift = (sp.halfRight - sp.halfLeft) * 0.5;
+    const deckCx = sp.mx + rx * centerShift;
+    const deckCz = sp.mz + rz * centerShift;
+    const effWidth = effHalfW * 2;
     const halfL = sp.len * 0.5;
     const inJunction = isInsideJunction(sp.mx, sp.mz, 0.5);
-    const surfMid = evalRoadSurfaceY(hf, roadHeight, sp.mx, sp.mz, sp.ux, sp.uz);
+    const surfMid = evalRoadSurfaceY(hf, roadHeight, deckCx, deckCz, sp.ux, sp.uz);
 
-    const gSpan = maxFootprintGroundY(hf, roadHeight, sp.mx, sp.mz, sp.ux, sp.uz, halfW + 1.6, halfL);
+    const sampleFootHalf = effHalfW + Math.min(1.6, Math.max(sp.walkLeft, sp.walkRight));
+    const gSpan = maxFootprintGroundY(hf, roadHeight, deckCx, deckCz, sp.ux, sp.uz, sampleFootHalf, halfL);
     const baseY = gSpan + PLINTH_BASE_OFFSET;
     const deckY = gSpan + DECK_TOP_OFFSET;
 
@@ -1438,11 +1611,11 @@ function buildRoadTileGeometry(
       // Charming 3-tone staggered 3D stone cobble paving blocks (`石畳`) across historic Kyoto alleys & slopes
       emitExtrudedBox(
         out,
-        sp.mx,
-        sp.mz,
+        deckCx,
+        deckCz,
         sp.ux,
         sp.uz,
-        halfW,
+        effHalfW,
         halfL,
         baseY,
         deckY,
@@ -1452,19 +1625,19 @@ function buildRoadTileGeometry(
         0.82,
       );
 
-      const cols = Math.max(2, Math.min(3, Math.round(sp.width / 2.6)));
+      const cols = Math.max(2, Math.min(3, Math.round(effWidth / 2.6)));
       const rows = Math.max(2, Math.round(sp.len / 3.6));
-      const colW = sp.width / cols;
+      const colW = effWidth / cols;
       const rowL = sp.len / rows;
 
       for (let rIdx = 0; rIdx < rows; rIdx++) {
         const localAlong = -halfL + (rIdx + 0.5) * rowL;
         const stagger = (rIdx & 1) === 1 ? 0.18 * colW : -0.18 * colW;
         for (let cIdx = 0; cIdx < cols; cIdx++) {
-          const rawAcross = -halfW + (cIdx + 0.5) * colW + stagger;
-          const clampedAcross = Math.max(-halfW + colW * 0.42, Math.min(halfW - colW * 0.42, rawAcross));
-          const px = sp.mx + sp.ux * localAlong + rx * clampedAcross;
-          const pz = sp.mz + sp.uz * localAlong + rz * clampedAcross;
+          const rawAcross = -effHalfW + (cIdx + 0.5) * colW + stagger;
+          const clampedAcross = Math.max(-effHalfW + colW * 0.42, Math.min(effHalfW - colW * 0.42, rawAcross));
+          const px = deckCx + sp.ux * localAlong + rx * clampedAcross;
+          const pz = deckCz + sp.uz * localAlong + rz * clampedAcross;
           const seed = hash1(((Math.round(px * 2) * 73856093) ^ (Math.round(pz * 2) * 19349663)) | 0);
           const toneIdx = seed < 0.36 ? 0 : seed < 0.74 ? 1 : 2;
           const relief = 0.032 + (toneIdx === 0 ? 0.024 : toneIdx === 1 ? 0.012 : 0.0);
@@ -1487,14 +1660,14 @@ function buildRoadTileGeometry(
         }
       }
     } else if (!inJunction && sp.rank >= 2) {
-      // Crisp dark voxel asphalt carriageway deck for major avenues
+      // Crisp dark voxel asphalt carriageway deck for major avenues (strictly clamped inside building facades)
       emitExtrudedBox(
         out,
-        sp.mx,
-        sp.mz,
+        deckCx,
+        deckCz,
         sp.ux,
         sp.uz,
-        halfW,
+        effHalfW,
         halfL,
         baseY,
         deckY,
@@ -1514,7 +1687,7 @@ function buildRoadTileGeometry(
 
       if (sp.rank >= 3) {
         // Continuous raised amber center median bar on wide 4-6 lane avenues (skip zebra median clearance zone!)
-        if (!isInsideJunction(sp.mx, sp.mz, 7.6)) {
+        if (sp.halfLeft >= 2.4 && sp.halfRight >= 2.4 && !isInsideJunction(sp.mx, sp.mz, 7.6)) {
           emitExtrudedBox(
             out,
             sp.mx,
@@ -1531,7 +1704,7 @@ function buildRoadTileGeometry(
             0.82,
           );
         }
-        // Exact 8.0 m world-spaced dashed white lane dividers on both carriageways
+        // Exact 8.0 m world-spaced dashed white lane dividers strictly inside each side's clear carriageway
         const laneOff = sp.rank >= 4 ? [3.6, 7.2] : [3.5];
         for (let d = firstDash; d <= alongEnd - 1.5; d += dashPeriod) {
           const localU = d - sp.alongOffset;
@@ -1540,8 +1713,9 @@ function buildRoadTileGeometry(
           if (isInsideJunction(dxCenter, dzCenter, 2.0)) continue;
           for (let li = 0; li < laneOff.length; li++) {
             const off = laneOff[li];
-            if (off >= halfW - 1.4) continue;
             for (const side of [-1, 1] as const) {
+              const sideClear = side < 0 ? sp.halfLeft : sp.halfRight;
+              if (off >= sideClear - 1.45) continue;
               emitExtrudedBox(
                 out,
                 dxCenter + rx * (side * off),
@@ -1560,7 +1734,7 @@ function buildRoadTileGeometry(
             }
           }
         }
-      } else {
+      } else if (sp.halfLeft >= 1.8 && sp.halfRight >= 1.8) {
         // 2-lane street (rank === 2): exact 8.0 m world-spaced dashed raised white center line
         for (let d = firstDash; d <= alongEnd - 1.5; d += dashPeriod) {
           const localU = d - sp.alongOffset;
@@ -1591,14 +1765,18 @@ function buildRoadTileGeometry(
     if (needsCurbs && !isInsideJunction(sp.mx, sp.mz, 1.8)) {
       const curbW = sp.rank >= 2 ? 0.44 : 0.34;
       const curbHeight = 0.15;
-      const walkW = sp.rank >= 3 ? 2.2 : sp.rank === 2 ? 1.5 : 0;
 
       for (const side of [-1, 1] as const) {
-        const curbOff = side * (halfW + curbW * 0.5);
+        const sideHalf = side < 0 ? sp.halfLeft : sp.halfRight;
+        const sideCurb = side < 0 ? sp.curbLeft : sp.curbRight;
+        const walkW = side < 0 ? sp.walkLeft : sp.walkRight;
+        if (!sideCurb || sideHalf < 1.0) continue;
+
+        const curbOff = side * (sideHalf + curbW * 0.5);
         const curbX = sp.mx + rx * curbOff;
         const curbZ = sp.mz + rz * curbOff;
         // Break curbs cleanly at minor cross-street mouths so side alleys aren't walled off
-        if (isNearCrossStreet(curbX, curbZ)) continue;
+        if (isNearCrossStreet(curbX, curbZ) || isBuilding?.(curbX, curbZ)) continue;
 
         const gCurb = maxFootprintGroundY(hf, roadHeight, curbX, curbZ, sp.ux, sp.uz, curbW * 0.5, halfL);
         const curbDeckY = Math.max(deckY, gCurb + DECK_TOP_OFFSET);
@@ -1620,8 +1798,8 @@ function buildRoadTileGeometry(
           0.74,
         );
 
-        if (walkW > 0) {
-          const walkOff = side * (halfW + curbW + walkW * 0.5);
+        if (walkW >= 0.35) {
+          const walkOff = side * (sideHalf + curbW + walkW * 0.5);
           const walkX = sp.mx + rx * walkOff;
           const walkZ = sp.mz + rz * walkOff;
           const gWalk = maxFootprintGroundY(hf, roadHeight, walkX, walkZ, sp.ux, sp.uz, walkW * 0.5, halfL);
@@ -1696,6 +1874,11 @@ export interface BuildVoxelRoadsOptions {
    * Overridden by explicit `maxCachedTiles` when both are provided.
    */
   tier?: number;
+  /**
+   * Optional exact building-footprint predicate so 3D road decks, lane dashes, curbs, sidewalks,
+   * junction pads, and crosswalks clamp flush outside real building facades instead of penetrating them.
+   */
+  isBuilding?: BuildingFootprintFn;
 }
 
 export interface BuildVoxelRoadsAsyncOptions extends BuildVoxelRoadsOptions {
@@ -1924,6 +2107,7 @@ export function buildVoxelRoads(
     }
   }
 
+  const isBuilding = options?.isBuilding;
   for (let fIdx = 0; fIdx < lines.length; fIdx++) {
     const f = lines[fIdx];
     if (f.kind !== LINE.road) continue;
@@ -1933,8 +2117,15 @@ export function buildVoxelRoads(
     if (motorway) continue;
 
     const width = VOXEL_ROAD_WIDTH[rank];
+    const nominalHalfW = width * 0.5;
+    const curbW = rank >= 2 ? 0.44 : 0.34;
+    const nominalWalkW = rank >= 3 ? 2.2 : rank === 2 ? 1.5 : 0;
+    const maxProbe = nominalHalfW + curbW + nominalWalkW + 0.4;
     const pts = f.pts;
     let cumulative = 0;
+    const featureSpans: RoadSpanRecord[] = [];
+    const rawClearL: number[] = [];
+    const rawClearR: number[] = [];
 
     for (let i = 0; i < pts.length - 2; i += 2) {
       const ax = pts[i];
@@ -1978,7 +2169,7 @@ export function buildVoxelRoads(
 
         if (rank < 2 && !cobbleZone) continue;
 
-        getOrCreateTile(mx, mz).spans.push({
+        featureSpans.push({
           ax: sAx,
           az: sAz,
           bx: sBx,
@@ -1990,11 +2181,41 @@ export function buildVoxelRoads(
           len: subLen,
           rank,
           width,
+          halfLeft: nominalHalfW,
+          halfRight: nominalHalfW,
+          walkLeft: nominalWalkW,
+          walkRight: nominalWalkW,
+          curbLeft: true,
+          curbRight: true,
           cobbleZone,
           alongOffset: cumulative + (k + 0.5) * subLen,
         });
+        if (isBuilding) {
+          rawClearL.push(probeSpanSideClearance(mx, mz, ux, uz, subLen, -1, maxProbe, isBuilding));
+          rawClearR.push(probeSpanSideClearance(mx, mz, ux, uz, subLen, 1, maxProbe, isBuilding));
+        }
       }
       cumulative += segLen;
+    }
+
+    if (isBuilding && featureSpans.length > 0) {
+      const envL = smoothPolylineClearances(featureSpans, rawClearL, 2);
+      const envR = smoothPolylineClearances(featureSpans, rawClearR, 2);
+      for (let k = 0; k < featureSpans.length; k++) {
+        const sp = featureSpans[k];
+        const clL = resolveClampedSideClearance(envL[k], rank, nominalHalfW, curbW, nominalWalkW);
+        const clR = resolveClampedSideClearance(envR[k], rank, nominalHalfW, curbW, nominalWalkW);
+        sp.halfLeft = clL.half;
+        sp.curbLeft = clL.curb;
+        sp.walkLeft = clL.walk;
+        sp.halfRight = clR.half;
+        sp.curbRight = clR.curb;
+        sp.walkRight = clR.walk;
+      }
+    }
+    for (let k = 0; k < featureSpans.length; k++) {
+      const sp = featureSpans[k];
+      getOrCreateTile(sp.mx, sp.mz).spans.push(sp);
     }
   }
 
@@ -2015,6 +2236,7 @@ export function buildVoxelRoads(
       minorGrid.clear();
       tiles.clear();
     },
+    isBuilding,
   );
 }
 
@@ -2031,6 +2253,7 @@ function createVoxelRoadsController(
   isNearCrossStreet: (x: number, z: number) => boolean,
   initialMaxCachedTiles = MAX_CACHED_ROAD_TILES,
   releaseIndexMaps?: () => void,
+  isBuilding?: BuildingFootprintFn,
 ): VoxelRoadsController {
   let activeTiles: RoadTileData[] = [];
   let scratchNextActive: RoadTileData[] = [];
@@ -2104,7 +2327,7 @@ function createVoxelRoadsController(
   };
 
   const buildSingleTile = (tile: RoadTileData) => {
-    const raw = buildRoadTileGeometry(tile, hf, roadHeight, isInsideJunction, isNearCrossStreet);
+    const raw = buildRoadTileGeometry(tile, hf, roadHeight, isInsideJunction, isNearCrossStreet, isBuilding);
     const geo = voxelMeshToGeometry(raw);
     releaseGeometryOnUpload(geo);
     const mesh = new THREE.Mesh(geo, material);
@@ -2492,6 +2715,7 @@ export async function buildVoxelRoadsAsync(
     }
   }
 
+  const isBuilding = options?.isBuilding;
   let spanSteps = 0;
   for (let fIdx = 0; fIdx < lines.length; fIdx++) {
     const f = lines[fIdx];
@@ -2500,8 +2724,15 @@ export async function buildVoxelRoadsAsync(
       const motorway = (f.attr >> 4) === 3;
       if (rank < VOXEL_ROAD_WIDTH.length && !motorway) {
         const width = VOXEL_ROAD_WIDTH[rank];
+        const nominalHalfW = width * 0.5;
+        const curbW = rank >= 2 ? 0.44 : 0.34;
+        const nominalWalkW = rank >= 3 ? 2.2 : rank === 2 ? 1.5 : 0;
+        const maxProbe = nominalHalfW + curbW + nominalWalkW + 0.4;
         const pts = f.pts;
         let cumulative = 0;
+        const featureSpans: RoadSpanRecord[] = [];
+        const rawClearL: number[] = [];
+        const rawClearR: number[] = [];
 
         for (let i = 0; i < pts.length - 2; i += 2) {
           const ax = pts[i];
@@ -2544,7 +2775,7 @@ export async function buildVoxelRoadsAsync(
 
             if (rank < 2 && !cobbleZone) continue;
 
-            getOrCreateTile(mx, mz).spans.push({
+            featureSpans.push({
               ax: sAx,
               az: sAz,
               bx: sBx,
@@ -2556,9 +2787,19 @@ export async function buildVoxelRoadsAsync(
               len: subLen,
               rank,
               width,
+              halfLeft: nominalHalfW,
+              halfRight: nominalHalfW,
+              walkLeft: nominalWalkW,
+              walkRight: nominalWalkW,
+              curbLeft: true,
+              curbRight: true,
               cobbleZone,
               alongOffset: cumulative + (k + 0.5) * subLen,
             });
+            if (isBuilding) {
+              rawClearL.push(probeSpanSideClearance(mx, mz, ux, uz, subLen, -1, maxProbe, isBuilding));
+              rawClearR.push(probeSpanSideClearance(mx, mz, ux, uz, subLen, 1, maxProbe, isBuilding));
+            }
             if ((++spanSteps & 63) === 0 && shouldYieldRoadSlice(sliceStart)) {
               await yieldSlice();
               yielded = true;
@@ -2566,6 +2807,26 @@ export async function buildVoxelRoadsAsync(
             }
           }
           cumulative += segLen;
+        }
+
+        if (isBuilding && featureSpans.length > 0) {
+          const envL = smoothPolylineClearances(featureSpans, rawClearL, 2);
+          const envR = smoothPolylineClearances(featureSpans, rawClearR, 2);
+          for (let k = 0; k < featureSpans.length; k++) {
+            const sp = featureSpans[k];
+            const clL = resolveClampedSideClearance(envL[k], rank, nominalHalfW, curbW, nominalWalkW);
+            const clR = resolveClampedSideClearance(envR[k], rank, nominalHalfW, curbW, nominalWalkW);
+            sp.halfLeft = clL.half;
+            sp.curbLeft = clL.curb;
+            sp.walkLeft = clL.walk;
+            sp.halfRight = clR.half;
+            sp.curbRight = clR.curb;
+            sp.walkRight = clR.walk;
+          }
+        }
+        for (let k = 0; k < featureSpans.length; k++) {
+          const sp = featureSpans[k];
+          getOrCreateTile(sp.mx, sp.mz).spans.push(sp);
         }
       }
     }
@@ -2593,5 +2854,6 @@ export async function buildVoxelRoadsAsync(
       minorGrid.clear();
       tiles.clear();
     },
+    isBuilding,
   );
 }
