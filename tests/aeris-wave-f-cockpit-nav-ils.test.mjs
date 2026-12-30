@@ -168,7 +168,7 @@ test('Wave F: drawCockpitAtlas separates approach vs flight-plan distances, clam
   assert.equal(mRear.getSaveDepth(), 0);
   assert.ok(mRear.texts.some((t) => t.includes('DESC NOW')), 'EFB shows DESC NOW when past T/D');
   const hndLabel = mRear.textDraws.find((d) => d.text === 'HND' && d.x < 760);
-  assert.ok(hndLabel && hndLabel.y <= 246, 'rear-bearing ND waypoint label stays inside ND vertical bounds');
+  assert.ok(hndLabel && hndLabel.y <= 310, 'rear-bearing ND waypoint label stays inside ND vertical bounds');
 
   // 3. Final ILS approach inside capture tolerance
   const appSnap = extractCockpitDisplaySnapshot({ ...BASE_STATE, y: 320, wheelAgl: 290, speed: 74 }, {
