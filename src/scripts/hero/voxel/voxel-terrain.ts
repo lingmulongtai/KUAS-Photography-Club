@@ -688,12 +688,23 @@ function buildMosaicFragmentShader(
       float straight = smoothstep(.75, .95, length(grad) / 3.);
       float s = dot(p, along);
       straight *= 1. - smoothstep(1.6, 3., fwidth(s) / max(fwWorld, .05));
-      float laneLocal = fract(rd.centre / 3.4) * 3.4 - 1.7;
-      float rutD = (abs(laneLocal) - .76) / .30;
-      float tireRut = exp(-(rutD * rutD))
-        * step(.45, rd.centre) * step(rd.centre, halfW - .75)
-        * straight * onAve * (1. - smoothstep(1.2, 5.5, fwWorld));
-      asphalt *= 1. - .15 * tireRut;
+      float rutWander = (vnoise(p * .022 + 3.7) - .5) * .54;
+      float rutSig = .50 + min(fwWorld * .32, .52);
+      float rutBelly = 1.18 + min(fwWorld * .36, .58);
+      float dLane1 = rd.centre - (1.85 + rutWander);
+      float dLane2 = rd.centre - (5.45 - rutWander * .85);
+      float uL1A = (dLane1 + .68) / rutSig;
+      float uL1B = (dLane1 - .68) / rutSig;
+      float uL1C = dLane1 / rutBelly;
+      float uL2A = (dLane2 + .68) / rutSig;
+      float uL2B = (dLane2 - .68) / rutSig;
+      float uL2C = dLane2 / rutBelly;
+      float wLane1 = max(max(exp(-(uL1A * uL1A)), exp(-(uL1B * uL1B))), exp(-(uL1C * uL1C)) * .76);
+      float wLane2 = max(max(exp(-(uL2A * uL2A)), exp(-(uL2B * uL2B))), exp(-(uL2C * uL2C)) * .68) * .80 * step(6.2, halfW);
+      float tireRut = max(wLane1, wLane2)
+        * step(.55, rd.centre) * step(rd.centre, halfW - 1.1)
+        * straight * onAve * (1. - smoothstep(2.0, 9.5, fwWorld));
+      asphalt *= 1. - .12 * tireRut;
       float phase = fract(s / 10.);
       float dash = smoothstep(.45, .5, phase) * (1. - smoothstep(.95, 1., phase));
       float lane = abs(fract(rd.centre / 3.4 + .5) - .5) * 3.4;
@@ -803,17 +814,20 @@ function buildMosaicFragmentShader(
                   * (1. - green * evgCached * .26 * (1. - smoothstep(.78, .96, n.y)));
         snowCover *= 1. - smoothstep(.05, .32, lowlandUrban) * (1. - smoothstep(95., 210., vElevRaw)) * .80;
         snowCover *= mix(1., mix(.28, .11, evgCached), farForest);
-        // Winter snowy-road slush + dual wet tire ruts (雪道タイヤ轍, 0 extra draw calls)
-        float snowRoadAmt = smoothstep(.22, .75, uSnow * uSnowLatScale) * onRoad * (1. - smoothstep(1.8, 10., fwWorld));
+        // Winter snowy-road slush + organic lane-aligned wet tire tracks (雪道タイヤ轍, 0 extra draw calls)
+        float snowRoadAmt = smoothstep(.22, .75, uSnow * uSnowLatScale) * onRoad * (1. - smoothstep(2.2, 12., fwWorld));
         if (snowRoadAmt > .01) {
-          float narrowRutD = (abs(rd.centre) - .72) / .26;
-          float narrowRut = exp(-(narrowRutD * narrowRutD)) * step(.32, rd.centre) * step(rd.centre, 1.35)
-            * (1. - onAve) * straight * (1. - smoothstep(1.2, 5.5, fwWorld));
-          float snowTireRut = clamp(max(tireRut, narrowRut * .88), 0., 1.);
+          float narrowD = rd.centre - (2.0 + rutWander * .65);
+          float uNA = (narrowD + .68) / rutSig;
+          float uNB = (narrowD - .68) / rutSig;
+          float narrowRut = max(exp(-(uNA * uNA)), exp(-(uNB * uNB)))
+            * step(.45, rd.centre) * step(rd.centre, 3.6)
+            * (1. - onAve) * straight * (1. - smoothstep(2.0, 9.5, fwWorld));
+          float snowTireRut = clamp(max(tireRut, narrowRut * .82), 0., 1.);
           float roadSlush = snowRoadAmt * (.46 + .30 * smoothSnowMottle);
           snowCover = max(snowCover, roadSlush) * (1. - snowTireRut * .86);
           snowWetRut = snowTireRut * snowRoadAmt;
-          albedo *= 1. - snowWetRut * .32;
+          albedo *= 1. - snowWetRut * .30;
         }
         snowSheenCover = snowCover * (1. - farForest * .78) * (1. - uCity * .78);
       }

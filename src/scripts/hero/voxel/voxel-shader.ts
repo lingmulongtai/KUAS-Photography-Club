@@ -328,7 +328,8 @@ vec3 shadeVoxelSurfaceCore(
     * nonEmit;
 
   // Crisp voxel snow on upward-facing tops (n.y > 0.7); on 3D road decks (uVoxelStripeFade > 0.5),
-  // replace random voxel confetti with smooth plowed winter slush + dark carved dual wet tire ruts (雪道タイヤ轍).
+  // align organic meandering winter slush & dark wet tire paths strictly to real car lanes
+  // (never painting tire stripes onto sidewalks, curbs, yellow medians, or straight across intersections).
   vec3 dryAlbedo = albedo;
   float snowCov = 0.;
   float roadSnowWetRut = 0.;
@@ -336,15 +337,124 @@ vec3 shadeVoxelSurfaceCore(
     if (uVoxelStripeFade > .5 && n.y > .70) {
       float snowRoadAmt = smoothstep(.22, .75, uSnow * uSnowLatScale) * nonEmit;
       if (snowRoadAmt > .01) {
-        float lanePos = fract(voxelUv.x / 3.4) * 3.4 - 1.7;
-        float rutDist = (abs(lanePos) - .76) / .28;
-        float rutTrack = exp(-(rutDist * rutDist)) * (1. - smoothstep(1.2, 5.5, worldFp));
-        float slushNoise = vnoise(worldPos.xz * .055 + 41.3) * .62 + vnoise(worldPos.xz * .18 + 13.7) * .38;
-        float roadSlush = snowRoadAmt * (.52 + .34 * slushNoise) * (1. - smoothstep(2.0, 12., worldFp) * .45);
-        snowCov = clamp(roadSlush * (1. - rutTrack * .88), 0., .86);
-        roadSnowWetRut = rutTrack * snowRoadAmt;
-        albedo = snowMixAlbedo(albedo, worldPos, snowCov);
-        albedo *= 1. - roadSnowWetRut * .34;
+        float surfLuma = dot(baseAlbedo, vec3(.2126, .7152, .0722));
+        float slushBroad = vnoise(worldPos.xz * .028 + 41.3);
+        float slushMid = vnoise(worldPos.xz * .095 + 13.7);
+        float slushFine = mix(.5, vnoise(worldPos.xz * .38 + 27.1), 1. - smoothstep(.35, 2.2, worldFp));
+        float slushField = slushBroad * .52 + slushMid * .32 + slushFine * .16;
+        float farAtten = 1. - smoothstep(2.5, 14., worldFp) * .35;
+
+        if (surfLuma < .085 && voxelUv.x > 420. && voxelUv.x < 580.) {
+          // Intersection pad (crossroads): crossing & turning traffic churns the center into wide dark wet slush,
+          // leaving organic drifted snow banks only around the 4 outer corners.
+          vec2 jLocal = vec2(voxelUv.x - 500., voxelUv.y);
+          float jRad = length(jLocal) + (slushField - .5) * 3.6;
+          float jClear = (1. - smoothstep(5.5, 13.5, jRad)) * (.72 + .24 * slushMid);
+          float jBase = snowRoadAmt * (.58 + .28 * slushField) * farAtten;
+          snowCov = clamp(jBase * (1. - jClear * .88), 0., .84);
+          roadSnowWetRut = clamp(jClear * snowRoadAmt * .72, 0., .75);
+          albedo = snowMixAlbedo(albedo, worldPos, snowCov);
+          albedo *= 1. - roadSnowWetRut * .28;
+        } else if (surfLuma < .085 && voxelUv.x > -45. && voxelUv.x < 245.) {
+          // Straight carriageway asphalt deck: decode exact rank band & centerline-relative lateral metres.
+          float isRank2 = step(150., voxelUv.x);
+          float isRank3 = step(50., voxelUv.x) * (1. - isRank2);
+          float bandOrigin = isRank2 > .5 ? 200. : (isRank3 > .5 ? 100. : 0.);
+          float absLat = abs(voxelUv.x - bandOrigin);
+          float sideId = step(0., voxelUv.x - bandOrigin);
+
+          // Continuous world-space organic steering wander & longitudinal traffic-melt patches
+          // so snowy lanes read as natural wet travel bands with slushy breaks, never rigid parallel rails.
+          float wA = (vnoise(worldPos.xz * .022 + vec2(3.1 + sideId * 7.3, 1.7)) - .5) * .56
+                   + (vnoise(worldPos.xz * .068 + vec2(11.4, 5.2 + sideId * 4.1)) - .5) * .20;
+          float wB = (vnoise(worldPos.xz * .020 + vec2(19.7 + sideId * 5.9, 8.3)) - .5) * .58
+                   + (vnoise(worldPos.xz * .064 + vec2(6.2, 14.9 + sideId * 3.7)) - .5) * .20;
+          float wC = (vnoise(worldPos.xz * .018 + vec2(31.2 + sideId * 6.1, 2.9)) - .5) * .60;
+          float meltPatchA = .72 + .28 * vnoise(worldPos.xz * .034 + vec2(5.7, 23.1 + sideId * 8.3));
+          float meltPatchB = .56 + .44 * vnoise(worldPos.xz * .030 + vec2(17.3, 9.4 + sideId * 6.7));
+
+          // Wide soft wheel tracks + strong under-chassis slush clearing (reduces "8 narrow stripes"
+          // into realistic wide melted travel lanes with subtle dual-wheel wet sheen inside each lane).
+          float tireSig = .50 + min(worldFp * .32, .52);
+          float bellySig = 1.18 + min(worldFp * .36, .58);
+          float rutFade = 1. - smoothstep(2.4, 11.0, worldFp);
+
+          // Helper profile per travel lane: dual wheel tracks (+/-0.68 m) + realistic under-body melt
+          // (strictly squared via u*u so negative signed offsets never trigger pow NaN UB on ANGLE/D3D11)
+          float clearMask = 0.;
+          float tireOnly = 0.;
+          if (isRank2 > .5) {
+            // 2-lane street: single lane per direction centered at +/-2.05 m (only 1 melted lane per side)
+            float d1 = absLat - (2.05 + wA);
+            float u1L = (d1 + .66) / tireSig;
+            float u1R = (d1 - .66) / tireSig;
+            float u1B = d1 / bellySig;
+            float wheels1 = max(exp(-(u1L * u1L)), exp(-(u1R * u1R)));
+            float belly1 = exp(-(u1B * u1B)) * (.62 + .24 * slushMid);
+            float laneW1 = (.74 + .26 * slushBroad) * meltPatchA;
+            clearMask = max(wheels1 * .92, belly1) * laneW1;
+            tireOnly = wheels1 * laneW1;
+          } else {
+            // 4-lane & 6-lane Kyoto avenues: inner lane (+/-1.85 m) & middle lane (+/-5.45 m) melt into
+            // broad wet dark-asphalt travel corridors; outer curb lane stays largely snow-covered with sparse slush.
+            float d1 = absLat - (1.85 + wA);
+            float u1L = (d1 + .68) / tireSig;
+            float u1R = (d1 - .68) / tireSig;
+            float u1B = d1 / bellySig;
+            float w1 = max(exp(-(u1L * u1L)), exp(-(u1R * u1R)));
+            float b1 = exp(-(u1B * u1B)) * (.78 + .16 * slushMid);
+            float c1 = max(w1, b1) * meltPatchA;
+
+            float d2 = absLat - (5.45 + wB);
+            float u2L = (d2 + .68) / tireSig;
+            float u2R = (d2 - .68) / tireSig;
+            float u2B = d2 / bellySig;
+            float w2 = max(exp(-(u2L * u2L)), exp(-(u2R * u2R)));
+            float b2 = exp(-(u2B * u2B)) * (.68 + .20 * slushMid);
+            float outerScale = isRank3 > .5 ? .58 : .82;
+            float c2 = max(w2, b2) * outerScale * meltPatchB;
+
+            float c3 = 0.;
+            float w3 = 0.;
+            if (isRank3 < .5) {
+              float d3 = absLat - (9.15 + wC);
+              float s3 = tireSig * 1.15;
+              float u3L = (d3 + .70) / s3;
+              float u3R = (d3 - .70) / s3;
+              float u3B = d3 / (bellySig * 1.12);
+              w3 = max(exp(-(u3L * u3L)), exp(-(u3R * u3R)));
+              float b3 = exp(-(u3B * u3B)) * .45;
+              float curbTraffic = smoothstep(.46, .84, vnoise(worldPos.xz * .018 + 9.4)) * .42;
+              c3 = max(w3, b3) * curbTraffic;
+              w3 *= curbTraffic;
+            }
+            clearMask = max(c1, max(c2, c3));
+            tireOnly = max(w1 * .92 * meltPatchA, max(w2 * outerScale * meltPatchB, w3));
+          }
+
+          // Break up lane margins with organic slush mottling; keep bright plowed snow on median & gutters
+          float edgeBreakup = .70 + .40 * (slushMid * .55 + slushFine * .45);
+          clearMask = clamp(clearMask * edgeBreakup * rutFade, 0., .94);
+          float medianSnow = (1. - smoothstep(.30, 1.05, absLat)) * .34;
+          float gutterStart = isRank2 > .5 ? 3.2 : (isRank3 > .5 ? 6.2 : 8.6);
+          float gutterBank = smoothstep(gutterStart, gutterStart + 2.2, absLat) * .40;
+
+          float baseSlush = snowRoadAmt * (.52 + .28 * slushField + medianSnow + gutterBank) * farAtten;
+          snowCov = clamp(baseSlush * (1. - clearMask * .92), 0., .90);
+          roadSnowWetRut = clamp(tireOnly * rutFade * snowRoadAmt * (.74 + .26 * slushFine), 0., .88);
+
+          // Dirty cold-grey road slush transition along wet track borders (pure white stays on medians/gutters)
+          float slushRim = clamp(clearMask * (1. - clearMask) * 3.6, 0., 1.) * snowCov;
+          albedo = snowMixAlbedo(albedo, worldPos, snowCov);
+          albedo = mix(albedo, albedo * vec3(.68, .72, .77), slushRim * .72);
+          albedo *= 1. - roadSnowWetRut * .26;
+        } else {
+          // Sidewalks, curbs, cobblestones & road markings: soft trodden snow with ZERO car tire stripes!
+          float isRoadPaint = smoothstep(.32, .50, surfLuma);
+          float walkSnow = snowRoadAmt * (.44 + .36 * slushField) * mix(1.0, .42, isRoadPaint) * farAtten;
+          snowCov = clamp(walkSnow, 0., .84);
+          albedo = snowMixAlbedo(albedo, worldPos, snowCov);
+        }
       }
     } else {
       float rawSnow = snowCoverFrom(n, worldPos, 0., hash13(faceCell * 1.37 + 3.1));
