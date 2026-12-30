@@ -236,10 +236,12 @@ export function drawCockpitAtlas(ctx: CanvasRenderingContext2D, s: CockpitDispla
   ctx.fillStyle = '#070c12';
   ctx.fillRect(0, 0, W, H);
 
-  drawWidePfd(ctx, 8, 8, 496, 240, s);
-  drawNdEicas(ctx, 520, 8, 496, 240, s);
-  drawMcpBar(ctx, 8, 264, 496, 240, s);
-  drawKpcEfb(ctx, 520, 264, 496, 240, s);
+  // Exact 1:1 canvas-to-3D-quad pixel aspect parity matching COCKPIT_PANELS (zero horizontal stretch!):
+  // PFD: 432x304 (1.421:1) | ND+EICAS: 564x304 (1.855:1) | MCP: 740x156 (4.744:1) | EFB: 256x188 (1.362:1)
+  drawWidePfd(ctx, 8, 8, 432, 304, s);
+  drawNdEicas(ctx, 452, 8, 564, 304, s);
+  drawMcpBar(ctx, 8, 348, 740, 156, s);
+  drawKpcEfb(ctx, 760, 316, 256, 188, s);
 }
 
 function drawWidePfd(
@@ -259,11 +261,11 @@ function drawWidePfd(
   ctx.fillStyle = '#091019';
   ctx.fillRect(x, y, w, h);
 
-  // Attitude indicator center area
-  const cx = x + w * 0.48;
-  const cy = y + h * 0.54;
-  const attW = 208;
-  const attH = 168;
+  // Attitude indicator center area (true 1:1 Boeing 787 proportion inside 432x304 PFD)
+  const cx = x + w * 0.49;
+  const cy = y + h * 0.52;
+  const attW = 194;
+  const attH = 198;
 
   ctx.save();
   ctx.beginPath();
@@ -318,6 +320,35 @@ function drawWidePfd(
       ctx.fillText(String(Math.abs(deg)), hw + 14, py);
     }
   }
+  ctx.restore();
+
+  // Boeing 787 sky-arc bank-angle roll scale along top rim of attitude sphere (±10°, ±20°, ±30°, ±45°)
+  ctx.save();
+  ctx.translate(cx, cy);
+  const arcR = 82;
+  ctx.strokeStyle = 'rgba(240, 248, 255, 0.85)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.arc(0, 0, arcR, (-135 * Math.PI) / 180, (-45 * Math.PI) / 180);
+  ctx.stroke();
+  for (const deg of [-45, -30, -20, -10, 0, 10, 20, 30, 45]) {
+    const a = ((-90 + deg) * Math.PI) / 180;
+    const tickLen = deg === 0 ? 7 : Math.abs(deg) === 30 || Math.abs(deg) === 45 ? 6 : 4;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * arcR, Math.sin(a) * arcR);
+    ctx.lineTo(Math.cos(a) * (arcR + tickLen), Math.sin(a) * (arcR + tickLen));
+    ctx.stroke();
+  }
+  // Live bank pointer triangle rotating around the sky arc
+  const bankRad = (clamp(-s.bankDeg, -45, 45) * Math.PI) / 180;
+  ctx.rotate(bankRad);
+  ctx.fillStyle = Math.abs(s.bankDeg) > 35 ? '#fbbf24' : '#f8fafc';
+  ctx.beginPath();
+  ctx.moveTo(0, -arcR + 1);
+  ctx.lineTo(-5, -arcR + 9);
+  ctx.lineTo(5, -arcR + 9);
+  ctx.closePath();
+  ctx.fill();
   ctx.restore();
 
   // Live Boeing 787 magenta Flight Director (FD) crossbars inside attitude sphere
@@ -398,72 +429,72 @@ function drawWidePfd(
   ctx.fillText(s.stallWarning ? 'STALL' : `F${s.flaps}  ${s.gearDown ? 'DN' : 'UP'}`, x + w - 18, y + 18);
 
   // Left Airspeed Tape
-  const spdX = x + 12;
+  const spdX = x + 10;
   const tapeY = y + 38;
-  const tapeH = h - 54;
+  const tapeH = h - 52;
   ctx.fillStyle = '#14202d';
-  ctx.fillRect(spdX, tapeY, 82, tapeH);
+  ctx.fillRect(spdX, tapeY, 74, tapeH);
   ctx.strokeStyle = '#334c66';
-  ctx.strokeRect(spdX, tapeY, 82, tapeH);
+  ctx.strokeRect(spdX, tapeY, 74, tapeH);
   ctx.fillStyle = '#9db4c8';
   ctx.font = '600 11px Consolas, monospace';
   ctx.textAlign = 'right';
   const baseSpd = Math.floor(s.speedKt / 20) * 20;
-  for (let d = -40; d <= 40; d += 20) {
+  for (let d = -60; d <= 60; d += 20) {
     const val = baseSpd + d;
     if (val < 0) continue;
-    const ty = cy - (val - s.speedKt) * 1.65;
-    if (ty > tapeY + 8 && ty < tapeY + tapeH - 8) {
-      ctx.fillText(String(val), spdX + 68, ty);
-      ctx.fillRect(spdX + 73, ty - 0.8, 7, 1.6);
+    const ty = cy - (val - s.speedKt) * 1.85;
+    if (ty > tapeY + 10 && ty < tapeY + tapeH - 18) {
+      ctx.fillText(String(val), spdX + 60, ty);
+      ctx.fillRect(spdX + 65, ty - 0.8, 7, 1.6);
     }
   }
   ctx.fillStyle = '#060c12';
   ctx.strokeStyle = '#e6f1fa';
   ctx.lineWidth = 1.6;
-  ctx.fillRect(spdX + 4, cy - 15, 72, 30);
-  ctx.strokeRect(spdX + 4, cy - 15, 72, 30);
+  ctx.fillRect(spdX + 3, cy - 15, 66, 30);
+  ctx.strokeRect(spdX + 3, cy - 15, 66, 30);
   ctx.fillStyle = '#ffffff';
   ctx.font = '700 20px Consolas, monospace';
   ctx.textAlign = 'center';
-  ctx.fillText(String(Math.round(s.speedKt)), spdX + 40, cy + 1);
+  ctx.fillText(String(Math.round(s.speedKt)), spdX + 36, cy + 1);
   ctx.fillStyle = '#67e8f9';
   ctx.font = '700 11px Consolas, monospace';
-  ctx.fillText(`M ${s.mach.toFixed(2)}`, spdX + 40, tapeY + tapeH - 11);
+  ctx.fillText(`M ${s.mach.toFixed(2)}`, spdX + 37, tapeY + tapeH - 11);
 
   // Right Altitude Tape + V/S readout
-  const altX = x + w - 112;
+  const altX = x + w - 98;
   ctx.fillStyle = '#14202d';
-  ctx.fillRect(altX, tapeY, 98, tapeH);
+  ctx.fillRect(altX, tapeY, 88, tapeH);
   ctx.strokeStyle = '#334c66';
-  ctx.strokeRect(altX, tapeY, 98, tapeH);
+  ctx.strokeRect(altX, tapeY, 88, tapeH);
   ctx.fillStyle = '#9db4c8';
   ctx.font = '600 11px Consolas, monospace';
   ctx.textAlign = 'left';
   const baseAlt = Math.floor(s.altitudeFt / 500) * 500;
-  for (let d = -1000; d <= 1000; d += 500) {
+  for (let d = -1500; d <= 1500; d += 500) {
     const val = baseAlt + d;
     if (val < 0) continue;
-    const ty = cy - ((val - s.altitudeFt) / 500) * 34;
-    if (ty > tapeY + 8 && ty < tapeY + tapeH - 8) {
+    const ty = cy - ((val - s.altitudeFt) / 500) * 38;
+    if (ty > tapeY + 10 && ty < tapeY + tapeH - 18) {
       ctx.fillRect(altX + 2, ty - 0.8, 7, 1.6);
-      ctx.fillText(String(val), altX + 14, ty);
+      ctx.fillText(String(val), altX + 13, ty);
     }
   }
   ctx.fillStyle = '#060c12';
   ctx.strokeStyle = '#e6f1fa';
   ctx.lineWidth = 1.6;
-  ctx.fillRect(altX + 6, cy - 15, 86, 30);
-  ctx.strokeRect(altX + 6, cy - 15, 86, 30);
+  ctx.fillRect(altX + 5, cy - 15, 78, 30);
+  ctx.strokeRect(altX + 5, cy - 15, 78, 30);
   ctx.fillStyle = '#ffffff';
   ctx.font = '700 18px Consolas, monospace';
   ctx.textAlign = 'center';
-  ctx.fillText(String(s.altitudeFt), altX + 49, cy + 1);
+  ctx.fillText(String(s.altitudeFt), altX + 44, cy + 1);
 
   const fpm = Math.round(s.verticalSpeedFpm / 50) * 50;
   ctx.fillStyle = Math.abs(fpm) > 1600 ? '#fbbf24' : '#53f3a4';
   ctx.font = '700 11px Consolas, monospace';
-  ctx.fillText(`${fpm >= 0 ? '+' : ''}${fpm} FPM`, altX + 49, tapeY + tapeH - 11);
+  ctx.fillText(`${fpm >= 0 ? '+' : ''}${fpm} FPM`, altX + 44, tapeY + tapeH - 11);
 
   // Calibrated 5-dot ILS LOC & G/S scales + live glowing magenta diamonds when in approach cone
   if (s.locDots !== null) {
@@ -521,6 +552,34 @@ function drawWidePfd(
     else ctx.stroke();
   }
 
+  // Bottom PFD heading readout & compass tick strip when ILS LOC bar isn't occupying that slot
+  if (s.locDots === null) {
+    const hdgY = cy + attH * 0.5 + 11;
+    ctx.fillStyle = '#0d1722';
+    ctx.fillRect(cx - 64, hdgY - 8, 128, 16);
+    ctx.strokeStyle = '#334e68';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(cx - 64, hdgY - 8, 128, 16);
+    ctx.strokeStyle = '#94b8d6';
+    for (let t = -2; t <= 2; t++) {
+      const tx = cx + t * 24;
+      ctx.beginPath();
+      ctx.moveTo(tx, hdgY - 7);
+      ctx.lineTo(tx, hdgY - 2);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#050a10';
+    ctx.strokeStyle = '#67e8f9';
+    ctx.lineWidth = 1.2;
+    ctx.fillRect(cx - 21, hdgY - 8, 42, 16);
+    ctx.strokeRect(cx - 21, hdgY - 8, 42, 16);
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 11px Consolas, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${String(Math.round(s.headingDeg) % 360).padStart(3, '0')}°`, cx, hdgY + 0.5);
+  }
+
   ctx.restore();
 }
 
@@ -540,10 +599,10 @@ function drawNdEicas(
   ctx.fillStyle = '#091019';
   ctx.fillRect(x, y, w, h);
 
-  // Left half: Boeing 787 Navigation Display (ND) Compass Arc
-  const ndCx = x + 132;
-  const ndCy = y + 178;
-  const ndR = 114;
+  // Left half: Boeing 787 Navigation Display (ND) Compass Arc (true 1:1 circles inside 564x304 panel)
+  const ndCx = x + 150;
+  const ndCy = y + 220;
+  const ndR = 140;
 
   // Heading box top
   ctx.fillStyle = '#0d1824';
@@ -649,7 +708,7 @@ function drawNdEicas(
   // Sub-clip ND map vectors & labels strictly to the left ND pane so rear bearings / T/D never cross into EICAS
   ctx.save();
   ctx.beginPath();
-  ctx.rect(x + 2, y + 36, 258, h - 40);
+  ctx.rect(x + 2, y + 36, 294, h - 40);
   ctx.clip();
 
   // Live magenta NAV route line, active waypoint star, Top-of-Descent (T/D) ring, and ILS extended runway centerline
@@ -769,32 +828,32 @@ function drawNdEicas(
   ctx.fillStyle = '#e879f9';
   ctx.font = '700 11px Consolas, monospace';
   ctx.textAlign = 'right';
-  ctx.fillText(ndTopLabel, x + 252, y + 18);
+  ctx.fillText(ndTopLabel, x + 288, y + 18);
   if (activeDistKm !== null) {
     ctx.fillStyle = '#cbd5e1';
-    ctx.fillText(`${activeDistKm.toFixed(1)} KM`, x + 252, y + 34);
+    ctx.fillText(`${activeDistKm.toFixed(1)} KM`, x + 288, y + 34);
   }
 
   // Divider between ND and EICAS
   ctx.strokeStyle = '#243547';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(x + 264, y + 10);
-  ctx.lineTo(x + 264, y + h - 10);
+  ctx.moveTo(x + 300, y + 10);
+  ctx.lineTo(x + 300, y + h - 10);
   ctx.stroke();
 
-  // Right half: Dual GEnx-1B EICAS N1% circular gauges
-  const eicasX = x + 276;
+  // Right half: Dual GEnx-1B EICAS N1% true circular gauges (1:1 aspect ratio)
+  const eicasX = x + 314;
   ctx.fillStyle = '#67e8f9';
-  ctx.font = '700 12px Consolas, monospace';
+  ctx.font = '700 13px Consolas, monospace';
   ctx.textAlign = 'center';
-  ctx.fillText('GEnx-1B  N1 %', eicasX + 104, y + 18);
+  ctx.fillText('GEnx-1B  N1 %', eicasX + 118, y + 22);
 
   const n1Pct = clamp(22 + s.engineN1 * 78, 18, 104);
   const drawN1Dial = (gx: number, gy: number, label: string, pct: number) => {
-    const r = 36;
+    const r = 44;
     ctx.strokeStyle = '#25384b';
-    ctx.lineWidth = 6;
+    ctx.lineWidth = 7;
     ctx.beginPath();
     ctx.arc(gx, gy, r, Math.PI * 0.78, Math.PI * 2.22);
     ctx.stroke();
@@ -802,62 +861,62 @@ function drawNdEicas(
     const frac = clamp(pct / 105, 0, 1);
     const dialCol = s.reverser > 0.2 ? '#fbbf24' : pct > 94 ? '#67e8f9' : '#4df7a8';
     ctx.strokeStyle = dialCol;
-    ctx.lineWidth = 6;
+    ctx.lineWidth = 7;
     ctx.beginPath();
     ctx.arc(gx, gy, r, Math.PI * 0.78, Math.PI * (0.78 + frac * 1.44));
     ctx.stroke();
 
     ctx.fillStyle = '#f8fafc';
-    ctx.font = '700 16px Consolas, monospace';
+    ctx.font = '700 18px Consolas, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(pct.toFixed(1), gx, gy + 2);
     ctx.fillStyle = '#94a3b8';
-    ctx.font = '700 10px Consolas, monospace';
-    ctx.fillText(label, gx, gy + 24);
+    ctx.font = '700 11px Consolas, monospace';
+    ctx.fillText(label, gx, gy + 28);
   };
-  drawN1Dial(eicasX + 52, y + 82, 'ENG 1', n1Pct);
-  drawN1Dial(eicasX + 156, y + 82, 'ENG 2', Math.max(18, n1Pct - 0.3));
+  drawN1Dial(eicasX + 58, y + 102, 'ENG 1', n1Pct);
+  drawN1Dial(eicasX + 178, y + 102, 'ENG 2', Math.max(18, n1Pct - 0.3));
 
   // EICAS Gear 3-green + Flaps + Spoilers / Reverser status block
-  const boxY = y + 144;
+  const boxY = y + 186;
   ctx.fillStyle = '#111c28';
   ctx.strokeStyle = '#2a4055';
   ctx.lineWidth = 1.2;
-  ctx.fillRect(eicasX + 4, boxY, 200, 82);
-  ctx.strokeRect(eicasX + 4, boxY, 200, 82);
+  ctx.fillRect(eicasX + 4, boxY, 232, 102);
+  ctx.strokeRect(eicasX + 4, boxY, 232, 102);
 
   // Gear indicator pills (NOSE / L / R)
   const gearTransit = s.gearDeploy > 0.05 && s.gearDeploy < 0.95;
   const gearCol = s.gearWarning ? '#ff4d5a' : gearTransit ? '#fbbf24' : s.gearDown ? '#4df7a8' : '#475569';
   const gearTxt = s.gearWarning ? 'WARN' : gearTransit ? 'TRNS' : s.gearDown ? 'DOWN' : 'UP';
   ctx.fillStyle = '#94a3b8';
-  ctx.font = '700 10px Consolas, monospace';
+  ctx.font = '700 11px Consolas, monospace';
   ctx.textAlign = 'left';
-  ctx.fillText('GEAR', eicasX + 14, boxY + 18);
+  ctx.fillText('GEAR', eicasX + 16, boxY + 22);
   ctx.fillStyle = gearCol;
-  ctx.fillRect(eicasX + 54, boxY + 10, 62, 16);
+  ctx.fillRect(eicasX + 66, boxY + 13, 74, 18);
   ctx.fillStyle = '#071018';
   ctx.textAlign = 'center';
-  ctx.fillText(gearTxt, eicasX + 85, boxY + 18);
+  ctx.fillText(gearTxt, eicasX + 103, boxY + 22);
 
   // Flaps indicator bar
   ctx.fillStyle = '#94a3b8';
   ctx.textAlign = 'left';
-  ctx.fillText('FLAPS', eicasX + 14, boxY + 44);
+  ctx.fillText('FLAPS', eicasX + 16, boxY + 54);
   ctx.fillStyle = '#1e2f40';
-  ctx.fillRect(eicasX + 54, boxY + 38, 92, 10);
+  ctx.fillRect(eicasX + 66, boxY + 48, 114, 12);
   ctx.fillStyle = s.flaps > 0 ? '#67e8f9' : '#475569';
-  ctx.fillRect(eicasX + 54, boxY + 38, (s.flaps / 30) * 92, 10);
+  ctx.fillRect(eicasX + 66, boxY + 48, (s.flaps / 30) * 114, 12);
   ctx.fillStyle = '#f8fafc';
   ctx.textAlign = 'right';
-  ctx.fillText(`F${s.flaps}`, eicasX + 194, boxY + 44);
+  ctx.fillText(`F${s.flaps}`, eicasX + 224, boxY + 54);
 
   // Reverser / Spoilers / G-load line
   ctx.textAlign = 'left';
   ctx.fillStyle = s.reverser > 0.2 ? '#fbbf24' : s.spoilers > 0.2 ? '#f59e0b' : '#53f3a4';
   const sysLine = s.reverser > 0.2 ? 'REV THRUST' : s.spoilers > 0.2 ? 'SPD BRK EXT' : `LOAD ${s.gLoad.toFixed(1)}G`;
-  ctx.fillText(sysLine, eicasX + 14, boxY + 68);
+  ctx.fillText(sysLine, eicasX + 16, boxY + 84);
 
   ctx.restore();
 }
@@ -882,23 +941,23 @@ function drawMcpBar(
   ctx.lineWidth = 2;
   ctx.strokeRect(x + 2, y + 2, w - 4, h - 4);
 
-  // Master Warning / Caution lamps on left edge
+  // Master Warning / Caution lamps on left edge of wide 740x156 1:1 MCP fascia
   const drawWarnBtn = (bx: number, by: number, lbl: string, active: boolean, activeCol: string) => {
     ctx.fillStyle = active ? activeCol : '#222b36';
     ctx.strokeStyle = active ? '#ffffff' : '#3a4a5e';
     ctx.lineWidth = 1.5;
-    ctx.fillRect(bx, by, 58, 42);
-    ctx.strokeRect(bx, by, 58, 42);
+    ctx.fillRect(bx, by, 54, 48);
+    ctx.strokeRect(bx, by, 54, 48);
     ctx.fillStyle = active ? '#0b0e14' : '#64748b';
-    ctx.font = '700 10px Consolas, monospace';
+    ctx.font = '700 11px Consolas, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(lbl, bx + 29, by + 21);
+    ctx.fillText(lbl, bx + 27, by + 24);
   };
-  drawWarnBtn(x + 14, y + 28, 'WARN', s.stallWarning, '#ff4d5a');
-  drawWarnBtn(x + 14, y + 84, 'CAUT', s.gearWarning || s.spoilers > 0.3, '#fbbf24');
+  drawWarnBtn(x + 12, y + 22, 'WARN', s.stallWarning, '#ff4d5a');
+  drawWarnBtn(x + 12, y + 84, 'CAUT', s.gearWarning || s.spoilers > 0.3, '#fbbf24');
 
-  // Four glowing Boeing 787 MCP numeric LED windows: IAS/MACH | HDG | V/S | ALT
+  // Four glowing Boeing 787 MCP numeric LED windows + TRUE 1:1 circular backlit rotary encoders
   const windows: Array<[string, string, string]> = [
     ['IAS / MACH', String(Math.round(s.speedKt)).padStart(3, '0'), '#f8fafc'],
     ['HDG / TRK', `${String(Math.round(s.headingDeg) % 360).padStart(3, '0')}°`, '#f8fafc'],
@@ -906,42 +965,50 @@ function drawMcpBar(
     ['ALTITUDE', String(s.altitudeFt).padStart(4, '0'), '#f8fafc'],
   ];
 
-  const startX = x + 86;
-  const colW = 98;
+  const startX = x + 80;
+  const colW = 108;
   for (let i = 0; i < windows.length; i++) {
     const [title, val, color] = windows[i];
     const wx = startX + i * colW;
     ctx.fillStyle = '#94a3b8';
-    ctx.font = '700 10px Consolas, monospace';
+    ctx.font = '700 11px Consolas, monospace';
     ctx.textAlign = 'center';
-    ctx.fillText(title, wx + 44, y + 24);
+    ctx.fillText(title, wx + 48, y + 20);
 
     // Recessed LED display window
     ctx.fillStyle = '#05090e';
     ctx.strokeStyle = '#384c61';
     ctx.lineWidth = 1.4;
-    ctx.fillRect(wx + 4, y + 36, 80, 36);
-    ctx.strokeRect(wx + 4, y + 36, 80, 36);
+    ctx.fillRect(wx + 4, y + 32, 88, 38);
+    ctx.strokeRect(wx + 4, y + 32, 88, 38);
     ctx.fillStyle = color;
-    ctx.font = '700 20px Consolas, monospace';
+    ctx.font = '700 22px Consolas, monospace';
     ctx.textBaseline = 'middle';
-    ctx.fillText(val, wx + 44, y + 55);
+    ctx.fillText(val, wx + 48, y + 52);
 
-    // Metallic rotary encoder knob below display
-    ctx.fillStyle = '#2c3947';
-    ctx.strokeStyle = '#5f748c';
-    ctx.lineWidth = 2;
+    // Boeing 787 crisp white-backlit rotary encoder dial (TRUE 1:1 circle, ZERO horizontal squish!)
+    const knobCy = y + 114;
+    ctx.fillStyle = '#1f2b38';
+    ctx.strokeStyle = '#b9d4ec';
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.arc(wx + 44, y + 114, 21, 0, Math.PI * 2);
+    ctx.arc(wx + 48, knobCy, 23, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = '#0f1720';
+    ctx.strokeStyle = '#6c859e';
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.arc(wx + 44, y + 114, 12, 0, Math.PI * 2);
+    ctx.arc(wx + 48, knobCy, 16.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#0c141d';
+    ctx.beginPath();
+    ctx.arc(wx + 48, knobCy, 12, 0, Math.PI * 2);
     ctx.fill();
+    ctx.fillStyle = '#f1f7fc';
+    ctx.fillRect(wx + 46.5, knobCy - 19, 3, 7);
   }
 
-  // Bottom illuminated mode pushbuttons synced to live FD / LNAV / ILS states
+  // Right-side 2x3 illuminated Boeing 787 mode pushbuttons synced to live FD / LNAV / ILS states
   const fdLive = computeFlightDirectorCmd(s).active;
   const btns: Array<[string, boolean]> = [
     ['A/T', s.assistEnabled],
@@ -953,20 +1020,22 @@ function drawMcpBar(
   ];
   for (let i = 0; i < btns.length; i++) {
     const [lbl, on] = btns[i];
-    const bx = x + 16 + i * 78;
-    const by = y + 168;
+    const colIdx = i % 3;
+    const rowIdx = Math.floor(i / 3);
+    const bx = x + 522 + colIdx * 70;
+    const by = y + 24 + rowIdx * 62;
     ctx.fillStyle = '#111923';
     ctx.strokeStyle = on ? '#4df7a8' : '#334559';
     ctx.lineWidth = 1.5;
-    ctx.fillRect(bx, by, 70, 44);
-    ctx.strokeRect(bx, by, 70, 44);
+    ctx.fillRect(bx, by, 62, 48);
+    ctx.strokeRect(bx, by, 62, 48);
     ctx.fillStyle = on ? '#4df7a8' : '#64748b';
-    ctx.fillRect(bx + 18, by + 6, 34, 4);
+    ctx.fillRect(bx + 15, by + 6, 32, 4);
     ctx.fillStyle = on ? '#e2f8ee' : '#94a3b8';
-    ctx.font = '700 11px Consolas, monospace';
+    ctx.font = '700 10px Consolas, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(lbl, bx + 35, by + 27);
+    ctx.fillText(lbl, bx + 31, by + 29);
   }
 
   ctx.restore();
@@ -989,21 +1058,21 @@ function drawKpcEfb(
   // Warm Photography Club paper-card EFB in daylight; authentic Boeing dark night-chart EFB at night (zero bloom glare)
   ctx.fillStyle = dark ? '#0d1822' : '#f3efe6';
   ctx.fillRect(x, y, w, h);
-  // Deep Teal-Navy (#1B363D) header bar + Triton Teal (#64BEC6) accent line
+  // Deep Teal-Navy (#1B363D) header bar + Triton Teal (#64BEC6) accent line (crisp 256x188 1:1 tablet)
   ctx.fillStyle = dark ? '#142933' : '#1b363d';
-  ctx.fillRect(x, y, w, 46);
+  ctx.fillRect(x, y, w, 32);
   ctx.fillStyle = '#64bec6';
-  ctx.fillRect(x, y + 46, w, 5);
+  ctx.fillRect(x, y + 32, w, 3);
 
   ctx.fillStyle = '#ffffff';
-  ctx.font = '800 19px "Segoe UI", Arial, sans-serif';
+  ctx.font = '800 13px "Segoe UI", Arial, sans-serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText('KPC 787-8', x + 18, y + 24);
+  ctx.fillText('KPC 787-8', x + 10, y + 17);
   ctx.fillStyle = '#99e2e8';
-  ctx.font = '700 14px Consolas, monospace';
+  ctx.font = '700 10px Consolas, monospace';
   ctx.textAlign = 'right';
-  ctx.fillText('JA802K · FLIGHT EFB', x + w - 18, y + 24);
+  ctx.fillText('JA802K · EFB', x + w - 10, y + 17);
 
   // Active route / runway banner + distance or ETE (never mix nearby non-approach runway distance with far flight-plan ETA)
   const hasApproach = s.locDots !== null && s.distKm !== null;
@@ -1015,25 +1084,25 @@ function drawKpcEfb(
       ? `DEST ${s.navDestCode}`
       : s.runwayLabel;
   ctx.fillStyle = dark ? '#e2f4f7' : '#1b363d';
-  ctx.font = '800 17px Consolas, monospace';
+  ctx.font = '800 13px Consolas, monospace';
   ctx.textAlign = 'left';
-  ctx.fillText(efbBanner, x + 18, y + 74);
+  ctx.fillText(efbBanner, x + 10, y + 52);
   ctx.fillStyle = dark ? '#8eb4c2' : '#475569';
-  ctx.font = '700 13px Consolas, monospace';
+  ctx.font = '700 10px Consolas, monospace';
   ctx.textAlign = 'right';
   const efbRight =
     efbDistKm !== null
       ? usingNavPlan && s.navEtaSec !== null && s.navEtaSec > 30
         ? `${efbDistKm.toFixed(1)} KM · ${Math.max(1, Math.round(s.navEtaSec / 60))}M`
-        : `DIST ${efbDistKm.toFixed(1)} KM`
-      : `AGL ${Math.round(s.altitudeAglM)} M`;
-  ctx.fillText(efbRight, x + w - 18, y + 74);
+        : `${efbDistKm.toFixed(1)} KM`
+      : `AGL ${Math.round(s.altitudeAglM)}M`;
+  ctx.fillText(efbRight, x + w - 10, y + 52);
 
   ctx.strokeStyle = dark ? '#243c4b' : '#cbd5d1';
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 1.2;
   ctx.beginPath();
-  ctx.moveTo(x + 16, y + 92);
-  ctx.lineTo(x + w - 16, y + 92);
+  ctx.moveTo(x + 10, y + 65);
+  ctx.lineTo(x + w - 10, y + 65);
   ctx.stroke();
 
   // Clean telemetry rows matching Photography Club contact-sheet typography
@@ -1050,10 +1119,10 @@ function drawKpcEfb(
       : `TOD ${Math.round(s.navTodKm ?? 0)}K`;
   const navOrIlsVal =
     s.locDots !== null && s.gsDots !== null
-      ? `${s.locDots >= 0 ? '+' : ''}${s.locDots.toFixed(1)} · ${s.gsDots >= 0 ? '+' : ''}${s.gsDots.toFixed(1)} (${(s.glideSlopeAngleDeg ?? 3.0).toFixed(1)}°)`
+      ? `${s.locDots >= 0 ? '+' : ''}${s.locDots.toFixed(1)} / ${s.gsDots >= 0 ? '+' : ''}${s.gsDots.toFixed(1)}`
       : s.navBearingDeg !== null
-        ? `BRG ${String(Math.round(s.navBearingDeg) % 360).padStart(3, '0')}° · ${todSuffix}`
-        : `138 KT  ·  ${Math.round(s.speedKt)} KT`;
+        ? `${String(Math.round(s.navBearingDeg) % 360).padStart(3, '0')}° · ${todSuffix}`
+        : `138 / ${Math.round(s.speedKt)} KT`;
   const navOrIlsCol =
     s.locDots !== null && s.gsDots !== null
       ? Math.abs(s.locDots) <= 0.6 && Math.abs(s.gsDots) <= 0.6
@@ -1063,31 +1132,31 @@ function drawKpcEfb(
         ? okCol
         : valCol;
   const rows: Array<[string, string, string]> = [
-    ['WIND', `${String(Math.round(s.windDirDeg) % 360).padStart(3, '0')}° / ${Math.round(s.windKt)} KT`, valCol],
-    ['FLAPS / GEAR', `F${s.flaps}  ·  ${s.gearDown ? 'DOWN' : 'UP'}`, s.gearWarning ? warnCol : okCol],
+    ['WIND', `${String(Math.round(s.windDirDeg) % 360).padStart(3, '0')}°/${Math.round(s.windKt)}KT`, valCol],
+    ['CFG', `F${s.flaps} · ${s.gearDown ? 'DN' : 'UP'}`, s.gearWarning ? warnCol : okCol],
     [navOrIlsLabel, navOrIlsVal, navOrIlsCol],
-    ['STATUS', s.phase.toUpperCase() + (s.assistEnabled ? ' · ASSIST' : ' · MANUAL'), valCol],
+    ['MODE', s.phase.toUpperCase() + (s.assistEnabled ? ' · AT' : ' · MAN'), valCol],
   ];
   for (let i = 0; i < rows.length; i++) {
     const [k, v, col] = rows[i];
-    const ry = y + 114 + i * 28;
+    const ry = y + 84 + i * 22;
     ctx.fillStyle = dark ? '#7ca3b3' : '#64748b';
-    ctx.font = '700 12px Consolas, monospace';
+    ctx.font = '700 10px Consolas, monospace';
     ctx.textAlign = 'left';
-    ctx.fillText(k, x + 18, ry);
+    ctx.fillText(k, x + 10, ry);
     ctx.fillStyle = col;
-    ctx.font = '800 14px Consolas, monospace';
+    ctx.font = '800 11px Consolas, monospace';
     ctx.textAlign = 'right';
-    ctx.fillText(v, x + w - 18, ry);
+    ctx.fillText(v, x + w - 10, ry);
   }
 
   // Footer
   ctx.fillStyle = dark ? '#587887' : '#94a3b8';
-  ctx.font = '700 10px Consolas, monospace';
+  ctx.font = '700 9px Consolas, monospace';
   ctx.textAlign = 'left';
-  ctx.fillText('KUAS PHOTOGRAPHY CLUB', x + 18, y + h - 14);
+  ctx.fillText('KPC FLIGHT', x + 10, y + h - 10);
   ctx.textAlign = 'right';
-  ctx.fillText('SIMULATION ONLY', x + w - 18, y + h - 14);
+  ctx.fillText('SIMULATION ONLY', x + w - 10, y + h - 10);
 
   ctx.restore();
 }

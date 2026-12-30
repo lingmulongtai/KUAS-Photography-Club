@@ -551,7 +551,7 @@ function buildDetailedTire(
   anim: AnimVec4,
 ): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const segs = 16;
+  const segs = 12;
   const hw = width * 0.5;
   const bevelW = width * 0.34;
   const rInner = radius * 0.50;
@@ -572,12 +572,12 @@ function buildDetailedTire(
   parts.push(tread);
 
   // Recessed metallic alloy wheel hub cylinder
-  const hub = new THREE.CylinderGeometry(rInner * 1.02, rInner * 1.02, width * 0.86, 10);
+  const hub = new THREE.CylinderGeometry(rInner * 1.02, rInner * 1.02, width * 0.86, 8);
   hub.rotateZ(Math.PI / 2);
   hub.translate(cx, cy, cz);
   parts.push(tagGeo(hub, ALLOY_HUB, MAT_METAL, anim));
 
-  const bearing = new THREE.CylinderGeometry(rInner * 0.42, rInner * 0.42, width * 0.99, 8);
+  const bearing = new THREE.CylinderGeometry(rInner * 0.42, rInner * 0.42, width * 0.99, 6);
   bearing.rotateZ(Math.PI / 2).translate(cx, cy, cz);
   parts.push(tagGeo(bearing, GEAR_STRUT, MAT_METAL, anim));
 
@@ -972,19 +972,22 @@ interface CockpitPanelSpec {
  * analytical zero-allocation `hitTestCockpitPanel()` ray-quad picker.
  */
 export const COCKPIT_PANELS: readonly CockpitPanelSpec[] = [
-  // Top half of 1024x512 canvas (flipY=true -> pixel y=8..248 maps to v = 264/512..504/512): Captain PFD & ND/EICAS
-  { id: 'pfd', cx: -0.35, cy: -0.534, cz: -1.731, w: 0.62, h: 0.198, rotX: -0.09, rotY: 0, u0: 8 / 1024, v0: 264 / 512, u1: 504 / 1024, v1: 504 / 512 },
-  { id: 'nd-eicas', cx: 0.35, cy: -0.534, cz: -1.731, w: 0.62, h: 0.198, rotX: -0.09, rotY: 0, u0: 520 / 1024, v0: 264 / 512, u1: 1016 / 1024, v1: 504 / 512 },
-  // Bottom half of 1024x512 canvas (flipY=true -> pixel y=264..504 maps to v = 8/512..248/512): MCP LED Bar & Left-Pillar KPC EFB
-  { id: 'mcp', cx: 0.0, cy: -0.388, cz: -1.746, w: 0.94, h: 0.080, rotX: -0.05, rotY: 0, u0: 8 / 1024, v0: 8 / 512, u1: 504 / 1024, v1: 248 / 512 },
-  { id: 'efb', cx: -0.874, cy: -0.090, cz: -1.730, w: 0.28, h: 0.22, rotX: -0.06, rotY: 0.48, u0: 520 / 1024, v0: 8 / 512, u1: 1016 / 1024, v1: 248 / 512 },
+  // Authentic Captain's Left-Seat B787-8/9 layout with EXACT 1:1 canvas-to-quad aspect parity (ZERO horizontal stretch!):
+  // 1. Captain Wide PFD dead-ahead of Captain eye: canvas 432x304 (1.421:1) -> quad 0.366x0.258 (1.419:1)
+  { id: 'pfd', cx: -0.02, cy: -0.484, cz: -1.68, w: 0.366, h: 0.258, rotX: -0.09, rotY: 0, u0: 8 / 1024, v0: 200 / 512, u1: 440 / 1024, v1: 504 / 512 },
+  // 2. Inboard ND + GEnx-1B EICAS to Captain's right: canvas 564x304 (1.855:1) -> quad 0.478x0.258 (1.853:1)
+  { id: 'nd-eicas', cx: 0.435, cy: -0.484, cz: -1.68, w: 0.478, h: 0.258, rotX: -0.09, rotY: -0.06, u0: 452 / 1024, v0: 200 / 512, u1: 1016 / 1024, v1: 504 / 512 },
+  // 3. Mode Control Panel (MCP) shifted right above PFD/ND: canvas 740x156 (4.744:1) -> quad 0.546x0.115 (4.748:1)
+  { id: 'mcp', cx: 0.34, cy: -0.292, cz: -1.69, w: 0.546, h: 0.115, rotX: -0.05, rotY: -0.04, u0: 8 / 1024, v0: 8 / 512, u1: 748 / 1024, v1: 164 / 512 },
+  // 4. Captain's Left-Sill KPC EFB Flight Tablet: canvas 256x188 (1.362:1) -> quad 0.258x0.190 (1.358:1)
+  { id: 'efb', cx: -0.73, cy: -0.190, cz: -1.58, w: 0.258, h: 0.190, rotX: -0.06, rotY: 0.52, u0: 760 / 1024, v0: 8 / 512, u1: 1016 / 1024, v1: 196 / 512 },
 ] as const;
 
 /**
- * Build the 3D Boeing 787-8 cockpit interior frame (matte glareshield coaming, contoured side
- * windshield A-pillars, parked black windshield wipers, recessed MCP & wide PFD/ND display bezels,
- * left-pillar KPC EFB rugged tablet mount, plus vertex-animated GEnx-1B thrust levers with reverse
- * interlock paddles, speedbrake handle, white-capped flaps lever & sculpted Captain Control Yoke).
+ * Build the 3D Boeing 787-8/9 Captain's Left-Seat flight deck interior (asymmetric Captain-side
+ * curved left A-pillar & side console, right-of-center windshield dividing post, contoured sloping
+ * glareshield overhang, Captain EFIS control panel, recessed 1:1 PFD/ND/MCP/EFB bezels, right-hand
+ * center pedestal with GEnx-1B thrust levers / speedbrake / flaps, and centered Captain Control Yoke).
  * Rendered in 1 shared draw call ONLY when cameraMode === 'cockpit'.
  */
 function buildCockpitFrameGeometry(): THREE.BufferGeometry {
@@ -995,140 +998,221 @@ function buildCockpitFrameGeometry(): THREE.BufferGeometry {
   const flapWhite: RGB = [0.76, 0.80, 0.84];
   const yokeCharcoal: RGB = [0.044, 0.050, 0.062];
 
-  // Contoured upper glareshield coaming deck (horizontal top lip at y = -0.320, front edge z = -1.80 so MCP below is 100% unobstructed!)
-  const centerDash = new THREE.BoxGeometry(1.56, 0.030, 0.22);
-  centerDash.translate(0, -0.335, -1.91);
+  // Contoured asymmetric Boeing 787 glareshield coaming deck + anti-glare overhang visor
+  // (bottom face >= -0.228 strictly above pilot ray to MCP top edge -0.238 -> 0% display occlusion!)
+  const centerDash = new THREE.BoxGeometry(1.78, 0.028, 0.24);
+  centerDash.translate(0.32, -0.214, -1.84);
   parts.push(tagGeo(centerDash, dashCharcoal, MAT_COCKPIT, ANIM_RIGID));
+  const glareOverhang = new THREE.BoxGeometry(1.48, 0.020, 0.14);
+  glareOverhang.rotateX(0.08);
+  glareOverhang.translate(0.30, -0.208, -1.725);
+  parts.push(tagGeo(glareOverhang, [0.064, 0.072, 0.086], MAT_COCKPIT, ANIM_RIGID));
+  const glareLip = new THREE.BoxGeometry(1.46, 0.013, 0.024);
+  glareLip.translate(0.30, -0.215, -1.658);
+  parts.push(tagGeo(glareLip, [0.088, 0.098, 0.112], MAT_COCKPIT, ANIM_RIGID));
 
-  // Solid matte charcoal lower instrument bulkhead sealing cleanly into centerDash lip with zero slit
-  const lowerBulkhead = new THREE.BoxGeometry(4.60, 1.40, 0.08);
-  lowerBulkhead.translate(0, -1.045, -1.85);
+  // Sloping Captain's left glareshield wing dropping gracefully toward left side window (strictly behind EFB -> 0% occlusion!)
+  const leftGlareSlope = new THREE.BoxGeometry(0.54, 0.030, 0.18);
+  leftGlareSlope.rotateZ(0.28);
+  leftGlareSlope.rotateY(0.22);
+  leftGlareSlope.translate(-0.62, -0.320, -1.82);
+  parts.push(tagGeo(leftGlareSlope, dashCharcoal, MAT_COCKPIT, ANIM_RIGID));
+
+  // Solid matte charcoal lower instrument bulkhead sealing cleanly beneath glareshield with zero slit
+  const lowerBulkhead = new THREE.BoxGeometry(5.20, 1.45, 0.08);
+  lowerBulkhead.translate(0.25, -0.96, -1.80);
   parts.push(tagGeo(lowerBulkhead, [0.040, 0.048, 0.062], MAT_COCKPIT, ANIM_RIGID));
 
-  // Recessed Boeing 787 Mode Control Panel (MCP) fascia bezel tucked cleanly below glareshield sightline
-  const mcpBezel = new THREE.BoxGeometry(0.98, 0.088, 0.036);
+  // Recessed Boeing 787 MCP fascia bezel shifted right (+0.34) + Captain's Left EFIS control panel (-0.10)
+  const mcpBezel = new THREE.BoxGeometry(0.58, 0.125, 0.034);
   mcpBezel.rotateX(-0.05);
-  mcpBezel.translate(0, -0.388, -1.770);
+  mcpBezel.rotateY(-0.04);
+  mcpBezel.translate(0.34, -0.292, -1.714);
   parts.push(tagGeo(mcpBezel, [0.070, 0.084, 0.104], MAT_COCKPIT, ANIM_RIGID));
 
-  // Center pedestal shoulder (top surface strictly at y = -0.705 so Modes 16-18 levers emerge cleanly into view!)
+  // Captain's Left EFIS control panel (BARO / MINS / MAP / RANGE directly above Captain PFD, left of MCP!)
+  const captEfis = new THREE.BoxGeometry(0.26, 0.116, 0.030);
+  captEfis.rotateX(-0.05);
+  captEfis.translate(-0.10, -0.292, -1.712);
+  parts.push(tagGeo(captEfis, [0.060, 0.072, 0.090], MAT_COCKPIT, ANIM_RIGID));
+  const darkRotary: RGB = [0.14, 0.17, 0.21];
+  for (const kx of [-0.18, -0.10, -0.02]) {
+    const knob = new THREE.CylinderGeometry(0.011, 0.013, 0.020, 8);
+    knob.rotateX(Math.PI * 0.5 - 0.05);
+    knob.translate(kx, -0.292, -1.690);
+    parts.push(tagGeo(knob, darkRotary, MAT_COCKPIT, ANIM_RIGID));
+  }
+  // Captain's left angled side console wing (Clock & Map-Light dimmer knobs strictly below EFB & left of PFD!)
+  const leftConsoleWing = new THREE.BoxGeometry(0.36, 0.24, 0.036);
+  leftConsoleWing.rotateX(-0.08);
+  leftConsoleWing.rotateY(0.34);
+  leftConsoleWing.translate(-0.46, -0.478, -1.705);
+  parts.push(tagGeo(leftConsoleWing, [0.054, 0.062, 0.076], MAT_COCKPIT, ANIM_RIGID));
+  for (let dk = 0; dk < 2; dk++) {
+    const dial = new THREE.CylinderGeometry(0.012, 0.014, 0.015, 8);
+    dial.rotateX(Math.PI * 0.5);
+    dial.rotateY(0.34);
+    dial.translate(-0.39 - dk * 0.072, -0.425 - dk * 0.022, -1.682 + dk * 0.024);
+    parts.push(tagGeo(dial, darkRotary, MAT_COCKPIT, ANIM_RIGID));
+  }
+
+  // Right-hand Center Pedestal (shifted to Captain's right x = +0.26 where Captain's right hand rests on throttles!)
+  const pedX = 0.26;
   const pedestal = new THREE.BoxGeometry(0.32, 0.16, 0.24);
-  pedestal.translate(0, -0.785, -1.68);
+  pedestal.translate(pedX, -0.785, -1.64);
   parts.push(tagGeo(pedestal, [0.045, 0.052, 0.065], MAT_COCKPIT, ANIM_RIGID));
 
-  // Mode 16: Twin GEnx-1B Center Pedestal Thrust Levers (strictly inside |x| <= 0.031 so 0% PFD/ND occlusion,
-  // rising visibly in the center gap between PFD & ND with piggyback reverse interlock paddles clear in front of grips)
+  // Mode 16: Twin GEnx-1B Center Pedestal Thrust Levers (on Captain's right-hand aisle at pedX = +0.26;
+  // tops stay strictly below ND/EICAS bottom sightline for 0% occlusion!)
   const thrPivotY = -0.705;
-  const thrPivotZ = -1.665;
+  const thrPivotZ = -1.625;
   const ANIM_THRUST: AnimVec4 = [16, thrPivotY, thrPivotZ, 0];
   const ANIM_THRUST_REV: AnimVec4 = [16, thrPivotY, thrPivotZ, 1];
   for (const s of [-1, 1] as const) {
-    const stalk = new THREE.BoxGeometry(0.014, 0.136, 0.018);
-    stalk.translate(s * 0.017, thrPivotY + 0.068, thrPivotZ);
+    const stalk = new THREE.BoxGeometry(0.014, 0.086, 0.018);
+    stalk.translate(pedX + s * 0.017, thrPivotY + 0.043, thrPivotZ);
     parts.push(tagGeo(stalk, metalKnob, MAT_METAL, ANIM_THRUST));
-    const grip = new THREE.BoxGeometry(0.028, 0.022, 0.030);
-    grip.translate(s * 0.017, thrPivotY + 0.142, thrPivotZ);
+    const grip = new THREE.BoxGeometry(0.028, 0.020, 0.028);
+    grip.translate(pedX + s * 0.017, thrPivotY + 0.088, thrPivotZ);
     parts.push(tagGeo(grip, bezelDark, MAT_COCKPIT, ANIM_THRUST));
-    // Metallic reverse-thrust piggyback interlock paddle (0 overlap at rest at z_rel = -0.021; rises clear above grip on reverse!)
-    const revPaddle = new THREE.BoxGeometry(0.022, 0.028, 0.008);
-    revPaddle.translate(s * 0.017, thrPivotY + 0.130, thrPivotZ - 0.021);
+    const revPaddle = new THREE.BoxGeometry(0.022, 0.024, 0.008);
+    revPaddle.translate(pedX + s * 0.017, thrPivotY + 0.078, thrPivotZ - 0.020);
     parts.push(tagGeo(revPaddle, metalKnob, MAT_METAL, ANIM_THRUST_REV));
   }
 
-  // Mode 17: Left Pedestal Speedbrake Handle (x = -0.098, rises +7.9 cm above pedestal top -0.705,
-  // top -0.626 strictly 2.1 cm below PFD bottom sightline -0.605 -> 0% occlusion!)
+  // Mode 17: Left Pedestal Speedbrake Handle (pedX - 0.098, top -0.630 > -0.66 & cleanly below PFD/ND!)
   const sbPivotY = -0.705;
-  const sbPivotZ = -1.645;
+  const sbPivotZ = -1.605;
   const ANIM_SPEEDBRAKE: AnimVec4 = [17, sbPivotY, sbPivotZ, 0];
-  const sbStalk = new THREE.BoxGeometry(0.012, 0.068, 0.014);
-  sbStalk.translate(-0.098, sbPivotY + 0.034, sbPivotZ);
+  const sbStalk = new THREE.BoxGeometry(0.012, 0.066, 0.014);
+  sbStalk.translate(pedX - 0.098, sbPivotY + 0.033, sbPivotZ);
   parts.push(tagGeo(sbStalk, metalKnob, MAT_METAL, ANIM_SPEEDBRAKE));
   const sbKnob = new THREE.BoxGeometry(0.030, 0.014, 0.024);
-  sbKnob.translate(-0.098, sbPivotY + 0.072, sbPivotZ);
+  sbKnob.translate(pedX - 0.098, sbPivotY + 0.070, sbPivotZ);
   parts.push(tagGeo(sbKnob, bezelDark, MAT_COCKPIT, ANIM_SPEEDBRAKE));
 
-  // Mode 18: Right Pedestal White-Capped Boeing 787 Flaps Lever (UP -> F15 -> F30, proud above pedestal & cleanly below ND!)
+  // Mode 18: Right Pedestal White-Capped Boeing 787 Flaps Lever (pedX + 0.098, top -0.630 > -0.66 & cleanly below ND!)
   const flpPivotY = -0.705;
-  const flpPivotZ = -1.645;
+  const flpPivotZ = -1.605;
   const ANIM_FLAPS_LEVER: AnimVec4 = [18, flpPivotY, flpPivotZ, 0];
-  const flpStalk = new THREE.BoxGeometry(0.012, 0.068, 0.014);
-  flpStalk.translate(0.098, flpPivotY + 0.034, flpPivotZ);
+  const flpStalk = new THREE.BoxGeometry(0.012, 0.066, 0.014);
+  flpStalk.translate(pedX + 0.098, flpPivotY + 0.033, flpPivotZ);
   parts.push(tagGeo(flpStalk, metalKnob, MAT_METAL, ANIM_FLAPS_LEVER));
   const flpCap = new THREE.BoxGeometry(0.034, 0.014, 0.026);
-  flpCap.translate(0.098, flpPivotY + 0.072, flpPivotZ);
+  flpCap.translate(pedX + 0.098, flpPivotY + 0.070, flpPivotZ);
   parts.push(tagGeo(flpCap, flapWhite, MAT_COCKPIT, ANIM_FLAPS_LEVER));
 
-  // Mode 19: Sculpted Boeing 787-8 Captain Control Yoke (x = -0.35, pivot y = -0.705, z = -1.56;
-  // column aAnim.w = 0 pitches fore/aft only; wheel/horns aAnim.w = 1 bank +/-26 deg + pitch fore/aft;
-  // horn tops at y = -0.614 — 4.1 cm below PFD bottom sightline -0.573, 0% occlusion & clearly visible above bottom HUD!)
-  const yokeX = -0.35;
+  // Mode 19: Sculpted Boeing 787-8/9 Captain Control Yoke DEAD AHEAD OF CAPTAIN (yokeX = -0.02, directly beneath PFD!)
+  // Horn tops at y = -0.620 stay strictly below PFD bottom ray at z=-1.52 (-0.571) -> 0% occlusion!
+  const yokeX = -0.02;
   const yokeY = -0.705;
-  const yokeZ = -1.56;
+  const yokeZ = -1.52;
   const ANIM_YOKE_COL: AnimVec4 = [19, yokeX, yokeY, 0];
   const ANIM_YOKE_WHEEL: AnimVec4 = [19, yokeX, yokeY, 1];
-  const yokeCol = new THREE.BoxGeometry(0.040, 0.165, 0.042);
-  yokeCol.translate(yokeX, yokeY - 0.082, yokeZ);
+  const yokeCol = new THREE.CylinderGeometry(0.022, 0.028, 0.17, 6, 1, true);
+  yokeCol.translate(yokeX, yokeY - 0.085, yokeZ);
   parts.push(tagGeo(yokeCol, yokeCharcoal, MAT_COCKPIT, ANIM_YOKE_COL));
-  const yokeHub = new THREE.BoxGeometry(0.068, 0.056, 0.048);
+  const yokeHub = new THREE.BoxGeometry(0.076, 0.056, 0.050);
   yokeHub.translate(yokeX, yokeY, yokeZ);
   parts.push(tagGeo(yokeHub, bezelDark, MAT_COCKPIT, ANIM_YOKE_WHEEL));
-  const yokeBar = new THREE.BoxGeometry(0.246, 0.024, 0.028);
-  yokeBar.translate(yokeX, yokeY - 0.004, yokeZ);
+  const yokeTrimPlate = new THREE.BoxGeometry(0.062, 0.016, 0.044);
+  yokeTrimPlate.translate(yokeX, yokeY + 0.032, yokeZ);
+  parts.push(tagGeo(yokeTrimPlate, [0.58, 0.62, 0.68], MAT_METAL, ANIM_YOKE_WHEEL));
+  const yokeTrimPointer = new THREE.BoxGeometry(0.010, 0.012, 0.048);
+  yokeTrimPointer.translate(yokeX, yokeY + 0.041, yokeZ);
+  parts.push(tagGeo(yokeTrimPointer, flapWhite, MAT_COCKPIT, ANIM_YOKE_WHEEL));
+  const yokeBar = new THREE.BoxGeometry(0.244, 0.026, 0.030);
+  yokeBar.translate(yokeX, yokeY - 0.005, yokeZ);
   parts.push(tagGeo(yokeBar, yokeCharcoal, MAT_COCKPIT, ANIM_YOKE_WHEEL));
   for (const s of [-1, 1] as const) {
-    const horn = new THREE.BoxGeometry(0.028, 0.096, 0.032);
-    horn.rotateZ(s * -0.10);
-    horn.translate(yokeX + s * 0.116, yokeY + 0.041, yokeZ);
+    const elbow = new THREE.BoxGeometry(0.032, 0.034, 0.032);
+    elbow.rotateZ(s * 0.42);
+    elbow.translate(yokeX + s * 0.112, yokeY + 0.004, yokeZ);
+    parts.push(tagGeo(elbow, yokeCharcoal, MAT_COCKPIT, ANIM_YOKE_WHEEL));
+    const horn = new THREE.CylinderGeometry(0.014, 0.016, 0.082, 6);
+    horn.rotateZ(s * -0.11);
+    horn.translate(yokeX + s * 0.119, yokeY + 0.043, yokeZ);
     parts.push(tagGeo(horn, bezelDark, MAT_COCKPIT, ANIM_YOKE_WHEEL));
+    const thumbBoss = new THREE.BoxGeometry(0.022, 0.024, 0.026);
+    thumbBoss.translate(yokeX + s * 0.106, yokeY + 0.068, yokeZ + 0.010);
+    parts.push(tagGeo(thumbBoss, [0.16, 0.19, 0.23], MAT_COCKPIT, ANIM_YOKE_WHEEL));
   }
 
-  for (const side of [-1, 1] as const) {
-    // Swept side glareshield coaming shoulders (aligned flush with horizontal centerDash lip)
-    const sideDash = new THREE.BoxGeometry(0.92, 0.044, 0.24);
-    sideDash.rotateY(side * -0.28);
-    sideDash.translate(side * 1.12, -0.345, -1.84);
-    parts.push(tagGeo(sideDash, dashCharcoal, MAT_COCKPIT, ANIM_RIGID));
+  // Exact 1:1 recessed bezel surrounds behind Captain PFD (-0.02) and Inboard ND/EICAS (+0.435)
+  const pfdBezel = new THREE.BoxGeometry(0.396, 0.278, 0.034);
+  pfdBezel.rotateX(-0.09);
+  pfdBezel.translate(-0.02, -0.484, -1.704);
+  parts.push(tagGeo(pfdBezel, bezelDark, MAT_COCKPIT, ANIM_RIGID));
+  const ndBezel = new THREE.BoxGeometry(0.508, 0.278, 0.034);
+  ndBezel.rotateX(-0.09);
+  ndBezel.rotateY(-0.06);
+  ndBezel.translate(0.435, -0.484, -1.704);
+  parts.push(tagGeo(ndBezel, bezelDark, MAT_COCKPIT, ANIM_RIGID));
 
-    // Wide-format Boeing 787 PFD & ND/EICAS display bezel frames (positioned cleanly above bottom HUD & below MCP)
-    const mfdBezel = new THREE.BoxGeometry(0.66, 0.214, 0.036);
-    mfdBezel.rotateX(-0.09);
-    mfdBezel.translate(side * 0.35, -0.534, -1.755);
-    parts.push(tagGeo(mfdBezel, bezelDark, MAT_COCKPIT, ANIM_RIGID));
+  // Captain's parked black windshield wiper resting neatly along left-center front glass sill
+  const wiperL = new THREE.BoxGeometry(0.44, 0.015, 0.016);
+  wiperL.rotateZ(0.065);
+  wiperL.translate(0.16, -0.195, -1.89);
+  parts.push(tagGeo(wiperL, [0.016, 0.018, 0.024], MAT_COCKPIT, ANIM_RIGID));
+  const wiperR = new THREE.BoxGeometry(0.42, 0.015, 0.016);
+  wiperR.rotateZ(-0.065);
+  wiperR.translate(0.96, -0.195, -1.89);
+  parts.push(tagGeo(wiperR, [0.016, 0.018, 0.024], MAT_COCKPIT, ANIM_RIGID));
 
-    // Twin parked black windshield wiper arms resting cleanly along bottom glass sill
-    const wiper = new THREE.BoxGeometry(0.46, 0.016, 0.018);
-    wiper.rotateZ(side * 0.075);
-    wiper.translate(side * 0.42, -0.305, -1.94);
-    parts.push(tagGeo(wiper, [0.016, 0.018, 0.024], MAT_COCKPIT, ANIM_RIGID));
+  // ASYMMETRIC CAPTAIN'S SEAT WINDSHIELD PILLARS (SkyHaul 00:14 signature left-seat framing!):
+  // 1. Close curved Captain's Left A-pillar framing left windshield corner (x = -0.88, cleanly clear of EFB!)
+  const leftPillar = new THREE.BoxGeometry(0.088, 1.38, 0.12);
+  leftPillar.rotateZ(-0.20);
+  leftPillar.rotateY(0.32);
+  leftPillar.translate(-0.88, 0.16, -1.76);
+  parts.push(tagGeo(leftPillar, dashCharcoal, MAT_COCKPIT, ANIM_RIGID));
+  // 2. Iconic Boeing 787 CENTER WINDSHIELD DIVIDING POST off to the Captain's RIGHT (x = +0.62, y >= -0.20 -> 0% MCP/ND occlusion!)
+  const centerPost = new THREE.BoxGeometry(0.064, 0.92, 0.10);
+  centerPost.rotateZ(0.04);
+  centerPost.translate(0.62, 0.25, -1.86);
+  parts.push(tagGeo(centerPost, dashCharcoal, MAT_COCKPIT, ANIM_RIGID));
+  // 3. Far-right First Officer side A-pillar framing right edge of viewport (x = +1.48)
+  const rightPillar = new THREE.BoxGeometry(0.088, 1.38, 0.12);
+  rightPillar.rotateZ(0.18);
+  rightPillar.rotateY(-0.28);
+  rightPillar.translate(1.48, 0.16, -1.72);
+  parts.push(tagGeo(rightPillar, dashCharcoal, MAT_COCKPIT, ANIM_RIGID));
 
-    // Sculpted angled Boeing 787 side A-pillars framing the peripheral 16:9 viewport corners cleanly
-    const pillar = new THREE.BoxGeometry(0.082, 1.32, 0.11);
-    pillar.rotateZ(side * 0.16);
-    pillar.rotateY(side * -0.26);
-    pillar.translate(side * 1.07, 0.14, -1.80);
-    parts.push(tagGeo(pillar, dashCharcoal, MAT_COCKPIT, ANIM_RIGID));
-
-    // Upper side windshield brow arch connecting A-pillar to overhead console
-    const sideBrow = new THREE.BoxGeometry(0.84, 0.085, 0.24);
-    sideBrow.rotateY(side * -0.24);
-    sideBrow.rotateZ(side * -0.10);
-    sideBrow.translate(side * 0.80, 0.625, -1.82);
-    parts.push(tagGeo(sideBrow, dashCharcoal, MAT_COCKPIT, ANIM_RIGID));
-  }
-
-  // Upper center windshield eyebrow & overhead compass mount (high at +19 deg so sky & clouds stay wide open)
-  const centerBrow = new THREE.BoxGeometry(1.16, 0.085, 0.26);
-  centerBrow.translate(0, 0.655, -1.86);
+  // Asymmetric curved overhead windshield brow sweeping from close left A-pillar across center post to FO side
+  const leftBrow = new THREE.BoxGeometry(0.76, 0.088, 0.26);
+  leftBrow.rotateY(0.24);
+  leftBrow.rotateZ(0.10);
+  leftBrow.translate(-0.46, 0.620, -1.78);
+  parts.push(tagGeo(leftBrow, dashCharcoal, MAT_COCKPIT, ANIM_RIGID));
+  const centerBrow = new THREE.BoxGeometry(1.42, 0.088, 0.28);
+  centerBrow.translate(0.46, 0.655, -1.84);
   parts.push(tagGeo(centerBrow, dashCharcoal, MAT_COCKPIT, ANIM_RIGID));
+  const overheadFascia = new THREE.BoxGeometry(1.16, 0.046, 0.22);
+  overheadFascia.rotateX(0.32);
+  overheadFascia.translate(0.34, 0.635, -1.65);
+  parts.push(tagGeo(overheadFascia, [0.068, 0.078, 0.094], MAT_COCKPIT, ANIM_RIGID));
+  // Standby magnetic compass housing mounted right at top of center windshield post (+0.62)!
+  const compassPod = new THREE.BoxGeometry(0.11, 0.056, 0.088);
+  compassPod.translate(0.62, 0.598, -1.80);
+  parts.push(tagGeo(compassPod, bezelDark, MAT_COCKPIT, ANIM_RIGID));
+  // Captain's overhead curved grab-handle (top-left brow, matching SkyHaul 00:14!)
+  const grabBar = new THREE.CylinderGeometry(0.011, 0.011, 0.24, 6, 1, true);
+  grabBar.rotateZ(Math.PI * 0.5 - 0.14);
+  grabBar.rotateY(0.22);
+  grabBar.translate(-0.34, 0.585, -1.75);
+  parts.push(tagGeo(grabBar, bezelDark, MAT_COCKPIT, ANIM_RIGID));
+  const grabPost = new THREE.BoxGeometry(0.018, 0.042, 0.018);
+  grabPost.translate(-0.44, 0.610, -1.76);
+  parts.push(tagGeo(grabPost, metalKnob, MAT_METAL, ANIM_RIGID));
 
-  // Left A-pillar KPC EFB Flight Tablet rugged casing & swivel mount arm (exact Ry * Rx parity with screen quad)
-  const efbMount = new THREE.BoxGeometry(0.14, 0.032, 0.032);
-  efbMount.translate(-0.98, -0.095, -1.78);
+  // Captain's Left-Sill KPC EFB Flight Tablet rugged casing & swivel mount arm (exact Ry * Rx parity with EFB quad!)
+  const efbMount = new THREE.BoxGeometry(0.12, 0.030, 0.030);
+  efbMount.translate(-0.83, -0.195, -1.64);
   parts.push(tagGeo(efbMount, metalKnob, MAT_METAL, ANIM_RIGID));
-  const efbBody = new THREE.BoxGeometry(0.305, 0.245, 0.022);
+  const efbBody = new THREE.BoxGeometry(0.282, 0.214, 0.022);
   efbBody.rotateX(-0.06);
-  efbBody.rotateY(0.48);
-  efbBody.translate(-0.885, -0.090, -1.756);
+  efbBody.rotateY(0.52);
+  efbBody.translate(-0.742, -0.190, -1.606);
   parts.push(tagGeo(efbBody, bezelDark, MAT_COCKPIT, ANIM_RIGID));
 
   const merged = mergeGeometries(parts);
@@ -2054,9 +2138,15 @@ function createAirlinerMaterials(env: Env): {
           return;
         }
 
-        // MAT_COCKPIT (5): sleek anti-glare matte charcoal 787 flight deck structure (live displays drawn by cockpitScreensMesh)
+        // MAT_COCKPIT (5): sleek anti-glare matte charcoal 787 flight deck structure with warm night panel floodlighting
         vec3 lit = shade(col, n, vWorld, 1.0);
         lit += skyLight(n) * fres * 0.035 + uSunLight * pow(ndh, 28.0) * 0.035;
+        if (uCity > 0.02) {
+          float panelProx = smoothstep(-0.98, -0.34, vLocal.y) * (1.0 - smoothstep(-0.32, 0.12, vLocal.y));
+          float domeProx = smoothstep(0.32, 0.68, vLocal.y) * (1.0 - smoothstep(0.0, 0.85, abs(vLocal.x)));
+          float flood = (0.16 + 0.58 * panelProx + 0.24 * domeProx) * (0.55 + 0.45 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+          emit += col * vec3(1.18, 0.84, 0.50) * flood * uCity * 1.25;
+        }
         gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.0);
       }
     `,
@@ -2114,6 +2204,226 @@ export interface PlayerAirlinerRig {
     cockpitCtx?: AirlinerCockpitContext | null,
   ): void;
   dispose(): void;
+}
+
+const CABIN_WINDOW_EYE_LOCAL = new THREE.Vector3(3.55, 1.05, -11.5);
+const CABIN_WINDOW_LOOK_LOCAL = new THREE.Vector3(24.5, 0.35, 20.5).normalize();
+
+/**
+ * Build the sculpted 3D Boeing 787 Dreamliner Row 12K oval cabin window surround + transparent
+ * outer acrylic glass pane (lazily created ONLY when the user enters `cameraMode === 'wing'`).
+ */
+function buildCabinWindowGeometries(): { frame: THREE.BufferGeometry; glass: THREE.BufferGeometry } {
+  const segs = 36;
+  const superOval = (ang: number, rx: number, ry: number, exp = 2.6): [number, number] => {
+    const c = Math.cos(ang);
+    const s = Math.sin(ang);
+    const p = 2 / exp;
+    return [
+      Math.sign(c) * Math.pow(Math.abs(c), p) * rx,
+      Math.sign(s) * Math.pow(Math.abs(s), p) * ry,
+    ];
+  };
+
+  // 4 concentric sculpted rings scaled cleanly past wing-camera near plane (0.62 m) at z = -1.12..-1.42 m
+  // using TRUE TALL VERTICAL PORTRAIT Boeing 787 Dreamliner window proportions (rx = 0.275 < ry = 0.372, 1:1.35 tall rounded-rect!)
+  const rings: Array<{ rx: number; ry: number; z: number; exp: number; col: RGB; shade: number }> = [
+    { rx: 3.30, ry: 2.35, z: -1.12, exp: 4.2, col: [0.76, 0.73, 0.69], shade: 0.96 },
+    { rx: 0.365, ry: 0.470, z: -1.17, exp: 3.6, col: [0.84, 0.81, 0.77], shade: 1.0 },
+    { rx: 0.308, ry: 0.405, z: -1.30, exp: 3.6, col: [0.52, 0.50, 0.48], shade: 0.78 },
+    { rx: 0.275, ry: 0.372, z: -1.42, exp: 3.6, col: [0.09, 0.10, 0.12], shade: 0.45 },
+  ];
+
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const col: number[] = [];
+  const pushTri = (
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number],
+    ca: RGB,
+    cb: RGB,
+    cc: RGB,
+  ) => {
+    const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+    const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+    let nx = e1y * e2z - e1z * e2y;
+    let ny = e1z * e2x - e1x * e2z;
+    let nz = e1x * e2y - e1y * e2x;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len; ny /= len; nz /= len;
+    pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+    col.push(ca[0], ca[1], ca[2], cb[0], cb[1], cb[2], cc[0], cc[1], cc[2]);
+  };
+
+  const ringPts = rings.map((r) => {
+    const pts: Array<[number, number, number]> = [];
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const [x, y] = superOval(a, r.rx, r.ry, r.exp);
+      pts.push([x, y, r.z]);
+    }
+    return pts;
+  });
+
+  for (let ri = 0; ri < rings.length - 1; ri++) {
+    const pA = ringPts[ri];
+    const pB = ringPts[ri + 1];
+    const cA = rings[ri].col;
+    const cB = rings[ri + 1].col;
+    for (let i = 0; i < segs; i++) {
+      const j = (i + 1) % segs;
+      // Front-facing toward camera at (0, 0, 0) (+Z normal)
+      pushTri(pA[i], pB[i], pB[j], cA, cB, cB);
+      pushTri(pA[i], pB[j], pA[j], cA, cB, cA);
+    }
+  }
+
+  // Iconic Boeing 787 circular electrochromic dimmer button below bottom sill (y = -0.430, z = -1.158)
+  const btnSegs = 12;
+  const btnCx = 0;
+  const btnCy = -0.430;
+  const btnZ = -1.158;
+  const btnR = 0.026;
+  const btnCenter: [number, number, number] = [btnCx, btnCy, btnZ + 0.008];
+  const btnDark: RGB = [0.16, 0.19, 0.24];
+  const btnRim: RGB = [0.42, 0.48, 0.54];
+  for (let i = 0; i < btnSegs; i++) {
+    const a0 = (i / btnSegs) * Math.PI * 2;
+    const a1 = ((i + 1) / btnSegs) * Math.PI * 2;
+    const q0: [number, number, number] = [btnCx + Math.cos(a0) * btnR, btnCy + Math.sin(a0) * btnR, btnZ];
+    const q1: [number, number, number] = [btnCx + Math.cos(a1) * btnR, btnCy + Math.sin(a1) * btnR, btnZ];
+    pushTri(btnCenter, q0, q1, btnDark, btnRim, btnRim);
+  }
+
+  const frame = new THREE.BufferGeometry();
+  frame.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  frame.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  frame.setAttribute('aColor', new THREE.Float32BufferAttribute(col, 3));
+
+  // Recessed transparent tall portrait rounded-rectangle acrylic outer glass pane at z = -1.405
+  const gPos: number[] = [];
+  const gUv: number[] = [];
+  const gx = 0.286;
+  const gy = 0.382;
+  const gz = -1.405;
+  for (let i = 0; i < segs; i++) {
+    const a0 = (i / segs) * Math.PI * 2;
+    const a1 = ((i + 1) / segs) * Math.PI * 2;
+    const [x0, y0] = superOval(a0, gx, gy, 3.6);
+    const [x1, y1] = superOval(a1, gx, gy, 3.6);
+    gPos.push(0, 0, gz, x0, y0, gz, x1, y1, gz);
+    gUv.push(0, 0, x0 / gx, y0 / gy, x1 / gx, y1 / gy);
+  }
+  const glass = new THREE.BufferGeometry();
+  glass.setAttribute('position', new THREE.Float32BufferAttribute(gPos, 3));
+  glass.setAttribute('uv', new THREE.Float32BufferAttribute(gUv, 2));
+
+  return { frame, glass };
+}
+
+function createCabinWindowMaterials(env: Env): {
+  frameMat: THREE.ShaderMaterial;
+  glassMat: THREE.ShaderMaterial;
+} {
+  const frameMat = new THREE.ShaderMaterial({
+    uniforms: env,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      attribute vec3 aColor;
+      varying vec3 vColor, vNormal, vLocal;
+      void main() {
+        vColor = aColor;
+        vNormal = normalize(normalMatrix * normal);
+        vLocal = position;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      ${ENV_GLSL}
+      varying vec3 vColor, vNormal, vLocal;
+      void main() {
+        vec3 n = normalize(vNormal);
+        float dayAmt = smoothstep(-0.08, 0.24, uSunDir.y);
+        // Outside window bounce illuminating the deep bevel reveal + cozy warm passenger cabin dome light at night
+        float winProx = 1.0 - smoothstep(0.45, 1.35, length(vLocal.xy * vec2(1.0, 1.35)));
+        float topGrad = 0.76 + 0.28 * clamp(vLocal.y * 0.75 + 0.5, 0.0, 1.0);
+        float bevelAO = mix(0.62, 1.0, smoothstep(-1.42, -1.16, vLocal.z));
+        // Subtle Boeing 787 cream interior texture, contoured horizontal dado molding & vertical cabin rib seams
+        float dado = 1.0 - 0.055 * exp(-pow((vLocal.y + 0.56) * 14.0, 2.0));
+        float upperArch = 1.0 - 0.045 * exp(-pow((vLocal.y - 0.62) * 11.0, 2.0));
+        float panelSeam = 1.0 - 0.085 * exp(-pow((abs(vLocal.x) - 0.66) * 32.0, 2.0)) * smoothstep(-1.19, -1.14, vLocal.z);
+        float wallCurve = 0.88 + 0.14 * cos(clamp(vLocal.y * 1.15, -1.4, 1.4));
+        vec3 dayBounce = mix(vec3(0.42, 0.48, 0.56), vec3(0.95, 0.94, 0.92), 0.55 + 0.45 * winProx) * (0.34 + 0.62 * dayAmt);
+        vec3 nightCabin = vec3(0.32, 0.23, 0.14) * (0.42 + 0.58 * topGrad) * smoothstep(0.05, 0.65, uCity);
+        vec3 col = vColor * (dayBounce * topGrad + nightCabin) * bevelAO * dado * upperArch * panelSeam * wallCurve * (0.76 + 0.24 * abs(n.z));
+        // Faint cyan-teal LED ring glint around the lower electrochromic window dimmer button at night
+        float btnDist = length(vLocal.xy - vec2(0.0, -0.430));
+        float btnLed = (1.0 - smoothstep(0.018, 0.028, btnDist)) * smoothstep(0.011, 0.018, btnDist) * smoothstep(0.15, 0.7, uCity);
+        col += vec3(0.24, 0.72, 0.85) * btnLed * 0.45;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+  frameMat.customProgramCacheKey = () => 'airliner-cabin-window-v1';
+
+  const glassMat = new THREE.ShaderMaterial({
+    uniforms: env,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      ${ENV_GLSL}
+      uniform float uWetness;
+      uniform float uRainIntensity;
+      varying vec2 vUv;
+      void main() {
+        float r = length(vUv);
+        float rim = smoothstep(0.62, 1.0, r);
+        float dayAmt = smoothstep(-0.06, 0.24, uSunDir.y);
+
+        // Subtle Boeing 787 electrochromic sky-blue tint near upper oval + crisp grazing rim glass reflection
+        float electroTint = smoothstep(0.22, 0.96, vUv.y) * dayAmt * 0.11;
+        vec3 glassCol = mix(uHorizon, uZenith, 0.55) * (0.32 + 0.55 * dayAmt);
+        glassCol = mix(glassCol, vec3(0.12, 0.34, 0.62), 0.45 * electroTint * 5.0);
+        // Subtle warm interior cabin reflection around the bevel corner at dusk/night
+        glassCol += vec3(0.82, 0.62, 0.38) * rim * uCity * 0.24;
+
+        float alpha = 0.018 + 0.095 * rim + electroTint;
+
+        // Animated wind-sheared raindrop beads sliding aft across the acrylic pane during rain/wet weather
+        float rainAmt = clamp(max(uWetness * 0.75, uRainIntensity), 0.0, 1.0);
+        if (rainAmt > 0.06) {
+          vec2 dropUv = vUv * vec2(11.0, 8.5);
+          dropUv.x -= uTime * 2.4;
+          vec2 cell = floor(dropUv);
+          vec2 f = fract(dropUv) - 0.5;
+          float rnd = hash12(cell + 13.7);
+          vec2 jitter = (vec2(hash12(cell + 3.1), hash12(cell + 29.4)) - 0.5) * 0.42;
+          vec2 d = (f - jitter) * vec2(0.72, 1.35);
+          float bead = (1.0 - smoothstep(0.05, 0.22, length(d))) * step(0.42, rnd);
+          float tail = (1.0 - smoothstep(0.02, 0.10, abs(d.y))) * smoothstep(0.0, 0.38, -d.x) * (1.0 - smoothstep(0.32, 0.55, -d.x)) * step(0.55, rnd);
+          float drop = clamp(bead + tail * 0.55, 0.0, 1.0) * rainAmt;
+          vec3 dropCol = mix(vec3(0.72, 0.78, 0.86), vec3(0.95, 0.90, 0.82), uCity * 0.65);
+          glassCol = mix(glassCol, dropCol, drop * 0.85);
+          alpha = clamp(alpha + drop * 0.34, 0.0, 0.65);
+        }
+
+        gl_FragColor = vec4(glassCol, alpha);
+      }
+    `,
+  });
+  glassMat.customProgramCacheKey = () => 'airliner-cabin-glass-v1';
+
+  return { frameMat, glassMat };
 }
 
 /**
@@ -2438,8 +2748,14 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
         vec2 d = gl_PointCoord - 0.5;
         float r2 = dot(d, d);
         if (r2 > 0.25) discard;
-        float glow = exp(-r2 * 20.0) + 0.35 * exp(-r2 * 5.5);
-        gl_FragColor = vec4(vColor * glow * 1.4, vAlpha);
+        // Intense core + crisp 4-point optical star-burst lens diffraction flare (SkyHaul wingtip sparkle!)
+        float core = exp(-r2 * 28.0);
+        float halo = 0.34 * exp(-r2 * 6.0);
+        float starH = exp(-abs(d.y) * 34.0) * exp(-abs(d.x) * 6.2);
+        float starV = exp(-abs(d.x) * 34.0) * exp(-abs(d.y) * 6.2);
+        float star = (starH + starV) * 0.52 * (1.0 - smoothstep(0.14, 0.25, r2));
+        vec3 col = vColor * (core * 1.65 + halo + star);
+        gl_FragColor = vec4(col, vAlpha);
       }
     `,
   });
@@ -2546,7 +2862,49 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
   let glbLoadPromise: Promise<boolean> | null = null;
   let glbReady = false;
   let glbCockpitLayerHidden = false;
+  let cabinWindowGroup: THREE.Group | null = null;
+  let cabinWindowFrameGeo: THREE.BufferGeometry | null = null;
+  let cabinWindowGlassGeo: THREE.BufferGeometry | null = null;
+  let cabinWindowFrameMat: THREE.ShaderMaterial | null = null;
+  let cabinWindowGlassMat: THREE.ShaderMaterial | null = null;
   let disposed = false;
+
+  const ensureCabinWindowGroup = (): THREE.Group => {
+    if (cabinWindowGroup) return cabinWindowGroup;
+    const grp = new THREE.Group();
+    grp.name = 'airliner-cabin-window';
+    grp.position.copy(CABIN_WINDOW_EYE_LOCAL);
+    // Align group's -Z axis strictly along the Row 12K wing-seat look vector so the sculpted oval window
+    // frames the GEnx-1B engine & flexing wing directly 0.62 m in front of the passenger eye.
+    const fwd = CABIN_WINDOW_LOOK_LOCAL;
+    const right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize();
+    const up = new THREE.Vector3().crossVectors(right, fwd).normalize();
+    const basis = new THREE.Matrix4().makeBasis(right, up, fwd.clone().negate());
+    grp.quaternion.setFromRotationMatrix(basis);
+
+    const geos = buildCabinWindowGeometries();
+    const mats = createCabinWindowMaterials(env);
+    cabinWindowFrameGeo = geos.frame;
+    cabinWindowGlassGeo = geos.glass;
+    cabinWindowFrameMat = mats.frameMat;
+    cabinWindowGlassMat = mats.glassMat;
+
+    const frameMesh = new THREE.Mesh(geos.frame, mats.frameMat);
+    frameMesh.name = 'airliner-cabin-window-frame';
+    frameMesh.frustumCulled = false;
+    frameMesh.renderOrder = 26;
+    grp.add(frameMesh);
+
+    const glassMesh = new THREE.Mesh(geos.glass, mats.glassMat);
+    glassMesh.name = 'airliner-cabin-window-glass';
+    glassMesh.frustumCulled = false;
+    glassMesh.renderOrder = 27;
+    grp.add(glassMesh);
+
+    planeRoot.add(grp);
+    cabinWindowGroup = grp;
+    return grp;
+  };
 
   const closeTextureImage = (tex: THREE.Texture) => {
     const img = tex.image as { close?: () => void } | null | undefined;
@@ -2807,11 +3165,12 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
                   // so midday white fuselage stays crisp below post.bloom.threshold (1.05 HDR) with zero white halo.
                   if (brightPaintMats.has(m.name)) {
                     m.color.multiplyScalar(0.66);
-                    m.roughness = Math.max(m.roughness, 0.30);
+                    m.roughness = Math.max(m.roughness, 0.50);
+                    m.metalness = Math.min(m.metalness, 0.04);
                   }
                   m.envMap = skyCube;
                   const isReflective = m.name === 'KPC_PolishedMetal' || m.name === 'KPC_CockpitGlass' || m.name === 'KPC_Exhaust';
-                  m.envMapIntensity = isReflective ? 0.88 : 0.24;
+                  m.envMapIntensity = isReflective ? 0.94 : 0.26;
                   m.needsUpdate = true;
                   glbMaterials.push(m);
                   if (m.name === 'KPC_Fuselage') glbFuselageMat = m;
@@ -2947,11 +3306,11 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
         for (let i = 0; i < glbMaterials.length; i++) {
           const m = glbMaterials[i];
           const isReflective = m.name === 'KPC_PolishedMetal' || m.name === 'KPC_CockpitGlass' || m.name === 'KPC_Exhaust';
-          m.envMapIntensity = skyRefl * (isReflective ? 0.88 : 0.24);
+          m.envMapIntensity = skyRefl * (isReflective ? 0.94 : 0.26);
         }
         if (glbFuselageMat) {
-          const cabinGlow = smooth01(env.uCity.value, 0.08, 0.62) * 0.78;
-          glbFuselageMat.emissive.setRGB(cabinGlow, cabinGlow * 0.9, cabinGlow * 0.72);
+          const cabinGlow = smooth01(env.uCity.value, 0.08, 0.62) * 0.92;
+          glbFuselageMat.emissive.setRGB(cabinGlow, cabinGlow * 0.88, cabinGlow * 0.68);
         }
       } else {
         for (let i = 0; i < fans.length; i++) {
@@ -3001,8 +3360,14 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
 
       // 3D cockpit flight deck & live panoramic screens (visible ONLY in cockpit mode, synced to actual camera roll & reducedMotion)
       const isCockpit = state.cameraMode === 'cockpit';
+      const isWing = state.cameraMode === 'wing';
       const enteredCockpit = isCockpit && !cockpitGroup.visible;
       cockpitGroup.visible = isCockpit;
+      if (isWing) {
+        ensureCabinWindowGroup().visible = true;
+      } else if (cabinWindowGroup) {
+        cabinWindowGroup.visible = false;
+      }
       // Hide exterior nose/fuselage skin from main camera layer (0) in cockpit view so portrait 66-deg vFOV
       // never clips nose skin ahead of lowerBulkhead, while keeping SHADOW_LAYER (1) enabled for runway shadows!
       if (isCockpit) {
@@ -3266,6 +3631,16 @@ export function buildPlayerAirlinerRig(env: Env): PlayerAirlinerRig {
       glbAbort?.abort();
       glbAbort = null;
       disposeGlbResources(null);
+      if (cabinWindowGroup && cabinWindowGroup.parent) cabinWindowGroup.parent.remove(cabinWindowGroup);
+      cabinWindowGroup = null;
+      cabinWindowFrameGeo?.dispose();
+      cabinWindowGlassGeo?.dispose();
+      cabinWindowFrameMat?.dispose();
+      cabinWindowGlassMat?.dispose();
+      cabinWindowFrameGeo = null;
+      cabinWindowGlassGeo = null;
+      cabinWindowFrameMat = null;
+      cabinWindowGlassMat = null;
       for (const g of geometries) g.dispose();
       liveryTex.dispose();
       cockpitPlaceholderTex.dispose();
