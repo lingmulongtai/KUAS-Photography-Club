@@ -1759,7 +1759,7 @@ ${allowDiscard ? `
         reliefX += (f.x < .10 ? .18 : (f.x > .90 ? -.18 : 0.)) * pilaster;
 
         bool isGroundFloor = vy >= 0. && vy < floorH;
-        bool hasUrbanBalcony = !curtain && !isGroundFloor && H >= 7.2 && H <= 28.
+        bool hasUrbanBalcony = (curtain < .5) && !isGroundFloor && H >= 7.2 && H <= 28.
                              && (abs(use - 2.) < .5 || (!isShopOrHotel && fract(seed * 59.13) < .52) || (isShopOrHotel && H <= 18. && fract(seed * 59.13) < .24));
 
         if (commercialFront && isGroundFloor) {
