@@ -487,6 +487,7 @@ export function createHero(
   setRideSpeed(mult: number): void;
   readonly riding: boolean;
   showPhotoFovCone(spec: PhotoFovConeInput | null, coneOpts?: { lock?: boolean; pulse?: boolean }): void;
+  setScoutingLayer(layer: 'fov' | 'pins' | 'rail' | 'street', visible: boolean): void;
   cancelVantageFlight(): void;
   flyToVantage(spec: {
     lat: number;
@@ -827,7 +828,15 @@ export function createHero(
   let ensureActiveRegionStreetKit: (() => void) | null = null;
   let updateActiveRegionStreetKit: ((camPos: THREE.Vector3) => void) | null = null;
   let setActiveRegionStreetKitTier: ((tier: number) => void) | null = null;
+  let setActiveRegionStreetKitUserVisible: ((visible: boolean) => void) | null = null;
   let disposeActiveRegionStreetKit: (() => void) | null = null;
+  let setCoreStreetKitUserVisible: ((visible: boolean) => void) | null = null;
+  const scoutingLayers: Record<'fov' | 'pins' | 'rail' | 'street', boolean> = {
+    fov: true,
+    pins: true,
+    rail: true,
+    street: true,
+  };
   let coreRoadHeightFn: ((x: number, z: number, dx: number, dz: number) => number) | null = null;
   let setVoxelTerrainTier: ((tier: number) => void) | null = null;
   let setVoxelTerrainMobileSafe: ((enabled: boolean) => void) | null = null;
@@ -3387,7 +3396,7 @@ export function createHero(
       onHover: (pin) => {
         opts.onPinHover?.(pin);
         if (photoFovCone.locked) return;
-        if (!pin || birdFlying || rideCtrl?.active || cinemaActive) {
+        if (!pin || !scoutingLayers.fov || !scoutingLayers.pins || birdFlying || rideCtrl?.active || cinemaActive) {
           photoFovCone.hide(false);
         } else {
           photoFovCone.show(resolvePinFovVantage(pin, camWorldPos), { lock: false });
@@ -3736,6 +3745,7 @@ export function createHero(
       let updateThisRegionStreetKit: ((camPos: THREE.Vector3) => void) | null = null;
       let reflectThisRegionStreetKit: ((active: boolean) => void) | null = null;
       let setThisRegionStreetKitTier: ((tier: number) => void) | null = null;
+      let setThisRegionStreetKitUserVisible: ((visible: boolean) => void) | null = null;
       let disposeThisRegionStreetKit: (() => void) | null = null;
       const release=(releaseData=true)=>{
         released=true;
@@ -3751,6 +3761,7 @@ export function createHero(
         if (updateActiveRegionStreetKit === updateThisRegionStreetKit) updateActiveRegionStreetKit = null;
         if (setRegionStreetKitReflect === reflectThisRegionStreetKit) setRegionStreetKitReflect = null;
         if (setActiveRegionStreetKitTier === setThisRegionStreetKitTier) setActiveRegionStreetKitTier = null;
+        if (setActiveRegionStreetKitUserVisible === setThisRegionStreetKitUserVisible) setActiveRegionStreetKitUserVisible = null;
         if (disposeActiveRegionStreetKit === disposeThisRegionStreetKit) disposeActiveRegionStreetKit = null;
         if(regionWater){waterReflection.unregisterWater(regionWater);regionWater=null;}
         if (activeRegionGroup === group) activeRegionGroup = undefined;
@@ -3828,6 +3839,9 @@ export function createHero(
           regionStreetKit.setQualityTier(tier <= 0 ? 0 : Math.min(tier, 2));
         }
       };
+      setThisRegionStreetKitUserVisible = (visible: boolean) => {
+        regionStreetKit?.setUserVisible(visible);
+      };
       disposeThisRegionStreetKit = () => {
         if (regionStreetKit) {
           regionStreetKit.dispose();
@@ -3874,6 +3888,7 @@ export function createHero(
             regionStreetKitLoaded = true;
             group.add(kit.group);
             freezeStaticObject(kit.group);
+            kit.setUserVisible(scoutingLayers.street);
             kit.setQualityTier(Math.min(adaptiveQuality.tier, 2));
             kit.update(camera.position);
             mustPaint = true;
@@ -3889,6 +3904,7 @@ export function createHero(
       updateActiveRegionStreetKit = updateThisRegionStreetKit;
       setRegionStreetKitReflect = reflectThisRegionStreetKit;
       setActiveRegionStreetKitTier = setThisRegionStreetKitTier;
+      setActiveRegionStreetKitUserVisible = setThisRegionStreetKitUserVisible;
       disposeActiveRegionStreetKit = disposeThisRegionStreetKit;
       pointLayers.push(lamps.uniforms);updatePointScale();
       activeRegionGroup = group;
@@ -4872,6 +4888,7 @@ export function createHero(
             kit.dispose();
             return;
           }
+          kit.setUserVisible(scoutingLayers.street);
           kit.setQualityTier(adaptiveQuality.tier);
           kit.update(camera.position);
           if (extrasInReflection) {
@@ -4910,6 +4927,9 @@ export function createHero(
         throw err;
       });
       return roadAutopilotPromise.catch(() => null);
+    };
+    setCoreStreetKitUserVisible = (visible: boolean) => {
+      jpStreetKitHandle?.setUserVisible(visible);
     };
     setVoxelExtrasTier = (tier: number) => {
       vRoadsHandle?.setQualityTier(tier);
@@ -13263,7 +13283,23 @@ export function createHero(
         mustPaint = true;
         return;
       }
+      if (!scoutingLayers.fov && !coneOpts?.lock) return;
       photoFovCone.show(spec, coneOpts);
+      mustPaint = true;
+    },
+    setScoutingLayer(layer, visible) {
+      scoutingLayers[layer] = Boolean(visible);
+      if (layer === 'fov' && !visible) {
+        photoFovCone.hide(true);
+      } else if (layer === 'pins' && !visible) {
+        labels?.clearHover();
+        if (!photoFovCone.locked) photoFovCone.hide(false);
+      } else if (layer === 'rail' && !visible) {
+        clearTrainFollow();
+      } else if (layer === 'street') {
+        setCoreStreetKitUserVisible?.(visible);
+        setActiveRegionStreetKitUserVisible?.(visible);
+      }
       mustPaint = true;
     },
     cancelVantageFlight() {

@@ -2257,7 +2257,11 @@ export function createVoxelForest(
           float rimDot = 1. - abs(dot(viewDir, n));
           float petalRim = rimDot * rimDot * smoothstep(.42, .96, vLocalY) * springSss * (.35 + .65 * backDot);
           float sssVis = (.25 + .75 * sh) * (.42 + .28 * uSummer + .42 * springSss) * (1. - uSnow * .80 * vDeciduous);
-          vec3 backlit = uSunLight * alb * sssTint * (back * crownThin * .56 + petalRim * .28) * sssVis;`
+          vec3 backlit = uSunLight * alb * sssTint * (back * crownThin * .56 + petalRim * .28) * sssVis;
+          // Soft warm yozakura (夜桜) ground-uplight glow on spring cherry undersides at night (strictly below bloom threshold)
+          float yozakura = springSss * smoothstep(.18, .85, uCity) * (1. - smoothstep(.12, .88, vLocalY)) * (1. - uSnow * .85);
+          vec3 uplight = alb * vec3(.34, .18, .16) * yozakura * (1. - .35 * uTreeFarness);
+          backlit += uplight;`
             : `vec3 sssTint = vec3(.92, 1.16, .42);
           float sssVis = (.25 + .75 * sh) * (.42 + .28 * uSummer) * (1. - uSnow * .80 * vDeciduous);
           vec3 backlit = uSunLight * alb * sssTint * back * crownThin * sssVis * .52;`}

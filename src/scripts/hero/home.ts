@@ -378,8 +378,9 @@ export async function startHome(driver?: SceneDriver) {
     }
   });
 
+  const scoutingLayersState = { fov: true, pins: true, rail: true, street: true };
   const canPickTrains = () =>
-    Boolean(demo && sceneReady && !cinemaActive && !minimalActive && !birdActive && !rideActive && !cameraActive && !stratActive);
+    Boolean(demo && sceneReady && scoutingLayersState.rail && !cinemaActive && !minimalActive && !birdActive && !rideActive && !cameraActive && !stratActive);
   let lastTrainHoverMs = 0;
   let trainTapDown: { id: number; x: number; y: number } | null = null;
   stage.addEventListener('pointermove', (e) => {
@@ -918,6 +919,54 @@ export async function startHome(driver?: SceneDriver) {
   let cameraToastTimer: number | null = null;
   const smToggle = hero.querySelector<HTMLButtonElement>('[data-sm-toggle]');
   const smPanel = hero.querySelector<HTMLElement>('[data-sm-panel]');
+  const layersToggle = hero.querySelector<HTMLButtonElement>('[data-layers-toggle]');
+  const layersPanel = hero.querySelector<HTMLElement>('[data-layers-panel]');
+  const layersCloseBtn = layersPanel?.querySelector<HTMLButtonElement>('[data-layers-close]');
+  const layersToggleLabel = layersToggle?.querySelector<HTMLElement>('[data-layers-toggle-label]');
+  const layersTitleEl = layersPanel?.querySelector<HTMLElement>('[data-layers-title]');
+  const layerRowBtns = layersPanel ? Array.from(layersPanel.querySelectorAll<HTMLButtonElement>('[data-scouting-layer]')) : [];
+  const setLayersPanelOpen = (open: boolean) => {
+    if (!layersPanel || !layersToggle) return;
+    const canShow = hero.classList.contains('is-exploring') || hero.classList.contains('is-flying');
+    if (open && !canShow) open = false;
+    layersPanel.hidden = !open;
+    layersToggle.setAttribute('aria-expanded', String(open));
+    if (open) {
+      setSpaceMousePanelOpen(false);
+      if (exploreGuideOpen) {
+        exploreGuideOpen = false;
+        updateExploreGuide();
+      }
+    }
+    demo?.invalidateLabels();
+  };
+  const syncScoutingLayersUi = () => {
+    const anyHidden = !scoutingLayersState.fov || !scoutingLayersState.pins || !scoutingLayersState.rail || !scoutingLayersState.street;
+    layersToggle?.classList.toggle('has-hidden-layers', anyHidden);
+    if (layersToggleLabel) layersToggleLabel.textContent = en ? 'Layers' : 'レイヤー';
+    if (layersPanel) layersPanel.setAttribute('aria-label', en ? 'Photo scouting layers' : '撮影ロケハンレイヤー');
+    if (layersTitleEl) layersTitleEl.textContent = en ? 'Scouting Layers' : '撮影ロケハン表示';
+    if (layersCloseBtn) layersCloseBtn.setAttribute('aria-label', en ? 'Close layers' : 'レイヤー設定を閉じる');
+    const copy: Record<'fov' | 'pins' | 'rail' | 'street', { ja: [string, string]; en: [string, string] }> = {
+      fov: { ja: ['撮影画角コーン', 'ピンホバー時の3D焦点距離ガイド'], en: ['Photo FOV Cone', '3D lens frustum on pin hover'] },
+      pins: { ja: ['スポットピン', 'ランドマーク・撮影地のピン'], en: ['Spot Pins', 'Landmark & photo spot markers'] },
+      rail: { ja: ['鉄道ガイド', '3D列車クリックで路線確認・追尾'], en: ['Rail Spotting', 'Click 3D trains to inspect & follow'] },
+      street: { ja: ['道路標示・電柱', '電柱・架線・青看板・路面標示'], en: ['Street Props & Poles', 'Utility poles, signs & road stencils'] },
+    };
+    for (const btn of layerRowBtns) {
+      const id = btn.dataset.scoutingLayer as 'fov' | 'pins' | 'rail' | 'street' | undefined;
+      if (!id) continue;
+      const on = scoutingLayersState[id];
+      btn.setAttribute('aria-pressed', String(on));
+      const stateEl = btn.querySelector<HTMLElement>('.layer-pill-state');
+      if (stateEl) stateEl.textContent = on ? 'ON' : 'OFF';
+      const lbl = btn.querySelector<HTMLElement>(`[data-layer-label="${id}"]`);
+      const sub = btn.querySelector<HTMLElement>(`[data-layer-sub="${id}"]`);
+      const pair = en ? copy[id].en : copy[id].ja;
+      if (lbl) lbl.textContent = pair[0];
+      if (sub) sub.textContent = pair[1];
+    }
+  };
   const smToggleLabel = smToggle?.querySelector<HTMLElement>('[data-sm-toggle-label]');
   const smTitleEl = smPanel?.querySelector<HTMLElement>('[data-sm-title]');
   const smStatusBadge = smPanel?.querySelector<HTMLElement>('[data-sm-status]');
@@ -1248,6 +1297,7 @@ export async function startHome(driver?: SceneDriver) {
     smPanel.hidden = !open;
     smToggle.setAttribute('aria-expanded', String(open));
     if (open) {
+      if (layersPanel && !layersPanel.hidden) setLayersPanelOpen(false);
       if (exploreGuideOpen) {
         exploreGuideOpen = false;
         updateExploreGuide();
@@ -1268,7 +1318,11 @@ export async function startHome(driver?: SceneDriver) {
     const smSupported = Boolean(demo?.spaceMouse.getStatus().supported);
     const gpSupported = Boolean(demo?.gamepad.getStatus().supported);
     if (smToggle) smToggle.hidden = !(canShow && (smSupported || gpSupported) && sceneReady && !hero.classList.contains('no-3d'));
-    if (!canShow) setSpaceMousePanelOpen(false);
+    if (!canShow) {
+      setSpaceMousePanelOpen(false);
+      setLayersPanelOpen(false);
+    }
+    if (layersToggle) layersToggle.disabled = !sceneReady || hero.classList.contains('no-3d');
   };
 
   const syncSpaceMouseLabels = () => {
@@ -3707,6 +3761,7 @@ export async function startHome(driver?: SceneDriver) {
                 return { x: r.left - base.left, y: r.top - base.top, w: r.width, h: r.height };
               })(),
               smPanel && !smPanel.hidden ? rectOf(smPanel) : null,
+              layersPanel && !layersPanel.hidden ? rectOf(layersPanel) : null,
               minimapBoxEl && (minimapBoxEl.classList.contains('is-visible') || minimapBoxEl.classList.contains('is-atlas-open')) ? rectOf(minimapBoxEl) : null,
             ];
             return boxes.filter((r): r is { x: number; y: number; w: number; h: number } => !!r);
@@ -3848,6 +3903,7 @@ export async function startHome(driver?: SceneDriver) {
       if (birdActive) demo.setBirdFlight(false, false);
       if (skyOpen) setSkyOpen(false);
       setSpaceMousePanelOpen(false);
+      setLayersPanelOpen(false);
       if (exploreGuideOpen) {
         exploreGuideOpen = false;
         updateExploreGuide();
@@ -4190,6 +4246,7 @@ export async function startHome(driver?: SceneDriver) {
     syncRideLabels();
     syncBirdLabels();
     syncSpaceMouseLabels();
+    syncScoutingLayersUi();
     syncResumeTripOffer();
     if (demo) {
       syncSpaceMouseUI(demo.spaceMouse.getStatus(), demo.spaceMouse.getSettings());
@@ -4407,8 +4464,45 @@ export async function startHome(driver?: SceneDriver) {
     }
     e.stopPropagation();
   });
+  layersToggle?.addEventListener('click', () => {
+    if (!layersPanel) return;
+    setLayersPanelOpen(layersPanel.hidden);
+  });
+  layersCloseBtn?.addEventListener('click', () => {
+    setLayersPanelOpen(false);
+    layersToggle?.focus({ preventScroll: true });
+  });
+  layersPanel?.addEventListener('pointerdown', (e) => e.stopPropagation());
+  layersPanel?.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
+  layersPanel?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      setLayersPanelOpen(false);
+      layersToggle?.focus({ preventScroll: true });
+      return;
+    }
+    e.stopPropagation();
+  });
+  for (const btn of layerRowBtns) {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.scoutingLayer as 'fov' | 'pins' | 'rail' | 'street' | undefined;
+      if (!id) return;
+      const next = !scoutingLayersState[id];
+      scoutingLayersState[id] = next;
+      if (id === 'pins') hero.classList.toggle('is-pins-hidden', !next);
+      if (id === 'rail' && !next) {
+        stage.classList.remove('has-train-hover');
+        if (selectedTrainService !== null) closeTrainCard(true);
+      }
+      demo?.setScoutingLayer(id, next);
+      syncScoutingLayersUi();
+    });
+  }
   document.addEventListener('pointerdown', (e) => {
     const target = e.target as Node;
+    if (layersPanel && !layersPanel.hidden && !layersPanel.contains(target) && !layersToggle?.contains(target)) {
+      setLayersPanelOpen(false);
+    }
     if (smPanel && !smPanel.hidden && !smPanel.contains(target) && !smToggle?.contains(target)) {
       setSpaceMousePanelOpen(false);
     }
@@ -4546,6 +4640,11 @@ export async function startHome(driver?: SceneDriver) {
       if (hero.querySelector('.cs-wrap.is-open')) return;
       e.preventDefault();
       e.stopImmediatePropagation();
+      if (layersPanel && !layersPanel.hidden) {
+        setLayersPanelOpen(false);
+        layersToggle?.focus({ preventScroll: true });
+        return;
+      }
       if (smPanel && !smPanel.hidden) {
         setSpaceMousePanelOpen(false);
         smToggle?.focus({ preventScroll: true });
@@ -5307,6 +5406,7 @@ export async function startHome(driver?: SceneDriver) {
       if (isAtlasOpen()) setAtlasOpen(false);
       if (skyOpen) setSkyOpen(false);
       setSpaceMousePanelOpen(false);
+      setLayersPanelOpen(false);
       renderPhotoQuests();
       demo.setCameraFocalLength(activeFocalMm);
       demo.setCameraAperture(activeAperture);
@@ -5479,6 +5579,7 @@ export async function startHome(driver?: SceneDriver) {
       (prevSheet === 'spot' ? dockSpotBtn : dockSkyBtn)?.focus({ preventScroll: true });
     }
     else if (e.key === 'Escape' && skyOpen) { setSkyOpen(false); skyToggle.focus({preventScroll:true}); }
+    else if (e.key === 'Escape' && layersPanel && !layersPanel.hidden) { setLayersPanelOpen(false); layersToggle?.focus({ preventScroll: true }); }
     else if (e.key === 'Escape' && smPanel && !smPanel.hidden) { setSpaceMousePanelOpen(false); smToggle?.focus({ preventScroll: true }); }
     else if (e.key === 'Escape' && selectedTrainService !== null) closeTrainCard(true, true);
     else if (e.key === 'Escape' && syncPip?.getState().open) syncPip.close();
@@ -6008,6 +6109,7 @@ export async function startHome(driver?: SceneDriver) {
         arrivalTracker.reset(true);
         if (skyOpen) setSkyOpen(false);
         setSpaceMousePanelOpen(false);
+        setLayersPanelOpen(false);
         preAtlasZoomMode = minimap.getMode();
         minimapEl.classList.add('is-atlas-open');
         if (atlasBackdrop) atlasBackdrop.hidden = false;

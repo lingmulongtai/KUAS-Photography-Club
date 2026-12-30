@@ -164,6 +164,50 @@ const kuasGalleryHref =
         />
         <span data-cinema-toggle-label>{en ? 'Cinema' : 'おまかせ'}</span>
       </button>
+      <button type="button" class="scouting-layers-toggle" data-layers-toggle aria-expanded="false" aria-controls="scouting-layers-panel" disabled>
+        <svg class="scouting-layers-ico" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 3 2.5 7 10 11 17.5 7 10 3Z" />
+          <path d="M2.5 10.5 10 14.5 17.5 10.5" />
+          <path d="M2.5 14 10 18 17.5 14" />
+        </svg>
+        <span data-layers-toggle-label>{en ? 'Layers' : 'レイヤー'}</span>
+      </button>
+      <div id="scouting-layers-panel" class="scouting-layers-panel" data-layers-panel role="region" aria-label={en ? 'Photo scouting layers' : '撮影ロケハンレイヤー'} hidden>
+        <div class="layers-head">
+          <strong data-layers-title>{en ? 'Scouting Layers' : '撮影ロケハン表示'}</strong>
+          <button type="button" class="layers-close" data-layers-close aria-label={en ? 'Close layers' : 'レイヤー設定を閉じる'}>×</button>
+        </div>
+        <div class="layers-list">
+          <button type="button" class="layer-toggle-row" data-scouting-layer="fov" aria-pressed="true">
+            <span class="layer-row-copy">
+              <strong data-layer-label="fov">{en ? 'Photo FOV Cone' : '撮影画角コーン'}</strong>
+              <small data-layer-sub="fov">{en ? '3D lens frustum on pin hover' : 'ピンホバー時の3D焦点距離ガイド'}</small>
+            </span>
+            <span class="layer-pill-state" aria-hidden="true">ON</span>
+          </button>
+          <button type="button" class="layer-toggle-row" data-scouting-layer="pins" aria-pressed="true">
+            <span class="layer-row-copy">
+              <strong data-layer-label="pins">{en ? 'Spot Pins' : 'スポットピン'}</strong>
+              <small data-layer-sub="pins">{en ? 'Landmark & photo spot markers' : 'ランドマーク・撮影地のピン'}</small>
+            </span>
+            <span class="layer-pill-state" aria-hidden="true">ON</span>
+          </button>
+          <button type="button" class="layer-toggle-row" data-scouting-layer="rail" aria-pressed="true">
+            <span class="layer-row-copy">
+              <strong data-layer-label="rail">{en ? 'Rail Spotting' : '鉄道ガイド'}</strong>
+              <small data-layer-sub="rail">{en ? 'Click 3D trains to inspect & follow' : '3D列車クリックで路線確認・追尾'}</small>
+            </span>
+            <span class="layer-pill-state" aria-hidden="true">ON</span>
+          </button>
+          <button type="button" class="layer-toggle-row" data-scouting-layer="street" aria-pressed="true">
+            <span class="layer-row-copy">
+              <strong data-layer-label="street">{en ? 'Street Props & Poles' : '道路標示・電柱'}</strong>
+              <small data-layer-sub="street">{en ? 'Utility poles, signs & road stencils' : '電柱・架線・青看板・路面標示'}</small>
+            </span>
+            <span class="layer-pill-state" aria-hidden="true">ON</span>
+          </button>
+        </div>
+      </div>
       <button type="button" class="spacemouse-toggle" data-sm-toggle aria-expanded="false" aria-controls="spacemouse-panel" disabled hidden>
         <span class="spacemouse-dot" aria-hidden="true"></span>
         <span data-sm-toggle-label>{en ? 'Controllers' : 'コントローラー'}</span>
@@ -1894,7 +1938,123 @@ const kuasGalleryHref =
     transform: translateY(-1px) rotate(0.45deg);
   }
   .explore-help:hover:not(:disabled), .atlas-toggle:hover:not(:disabled) { transform: translateY(-1px) rotate(-0.45deg); }
-  .explore-toggle:focus-visible, .atlas-toggle:focus-visible, .ride-toggle:focus-visible, .explore-help:focus-visible, .cinema-toggle:focus-visible, .minimal-toggle:focus-visible, .spacemouse-toggle:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
+  .explore-toggle:focus-visible, .atlas-toggle:focus-visible, .ride-toggle:focus-visible, .explore-help:focus-visible, .cinema-toggle:focus-visible, .minimal-toggle:focus-visible, .spacemouse-toggle:focus-visible, .scouting-layers-toggle:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
+  .scouting-layers-toggle {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 8px 13px;
+    border: 1.5px solid var(--sketch-stroke);
+    border-radius: var(--sketch-radius-pill);
+    background: var(--sketch-fill);
+    color: var(--sketch-ink);
+    font: 700 12px/1.2 var(--body);
+    box-shadow: var(--sketch-shadow-sm);
+    cursor: pointer;
+    transition: background-color 0.18s, border-color 0.18s, color 0.18s, transform 0.2s cubic-bezier(0.22, 0.61, 0.36, 1);
+  }
+  .scouting-layers-toggle:hover:not(:disabled) {
+    background: var(--sketch-fill-hover);
+    border-color: var(--sketch-accent);
+    color: var(--sketch-accent);
+    transform: translateY(-1px) rotate(-0.4deg);
+  }
+  .scouting-layers-toggle:disabled { opacity: .55; cursor: default; transform: none; }
+  .scouting-layers-toggle[aria-expanded='true'],
+  .scouting-layers-toggle.has-hidden-layers {
+    border-color: var(--sketch-accent);
+    background: var(--sketch-active-bg);
+    color: var(--sketch-accent);
+  }
+  .scouting-layers-ico { flex-shrink: 0; }
+  .hero:not(.is-exploring):not(.is-flying) .scouting-layers-toggle,
+  .hero:not(.is-exploring):not(.is-flying) .scouting-layers-panel { display: none; }
+  .no-3d .scouting-layers-toggle, .no-3d .scouting-layers-panel { display: none; }
+  .hero.is-pins-hidden .hero-pin { opacity: 0 !important; pointer-events: none !important; }
+  .spot-nav:has(.scouting-layers-panel:not([hidden])) { z-index: 24; }
+  .scouting-layers-panel {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: auto;
+    right: 0;
+    z-index: 28;
+    width: min(286px, calc(100vw - var(--gutter) * 2));
+    display: grid;
+    gap: 8px;
+    padding: 12px 14px 14px;
+    border-radius: var(--sketch-radius-panel);
+    background: var(--sketch-fill);
+    border: 1.8px solid var(--sketch-stroke);
+    box-shadow: var(--sketch-shadow-lg);
+    transform: rotate(var(--sketch-tilt));
+    color: var(--sketch-ink);
+    font-size: 11px;
+  }
+  .scouting-layers-panel[hidden] { display: none; }
+  .layers-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1.2px solid color-mix(in srgb, var(--sketch-stroke) 22%, transparent);
+  }
+  .layers-head strong { font: 700 12.5px/1.2 var(--body); color: var(--sketch-ink); }
+  .layers-close {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 1.4px solid color-mix(in srgb, var(--sketch-stroke) 55%, transparent);
+    background: transparent;
+    color: var(--sketch-ink);
+    font: 700 15px/1 var(--body);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .layers-close:hover { border-color: var(--sketch-accent); color: var(--sketch-accent); }
+  .layers-close:focus-visible { outline: 2px solid var(--sketch-accent); outline-offset: 2px; }
+  .layers-list { display: grid; gap: 6px; }
+  .layer-toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    padding: 7px 10px;
+    border-radius: var(--sketch-radius-chip);
+    border: 1.4px solid color-mix(in srgb, var(--sketch-stroke) 32%, transparent);
+    background: color-mix(in srgb, var(--sketch-fill-hover) 55%, transparent);
+    color: var(--sketch-ink);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.16s, background-color 0.16s;
+  }
+  .layer-toggle-row:hover { border-color: var(--sketch-accent); }
+  .layer-toggle-row:focus-visible { outline: 2px solid var(--sketch-accent); outline-offset: 2px; }
+  .layer-toggle-row[aria-pressed='false'] { opacity: 0.68; }
+  .layer-row-copy { display: grid; gap: 1px; min-width: 0; }
+  .layer-row-copy strong { font: 700 11.5px/1.25 var(--body); color: var(--sketch-ink); }
+  .layer-row-copy small { font: 500 10px/1.25 var(--body); color: var(--sketch-muted); }
+  .layer-pill-state {
+    flex-shrink: 0;
+    min-width: 34px;
+    padding: 2px 7px;
+    border-radius: var(--sketch-radius-pill);
+    border: 1.3px solid var(--sketch-stroke);
+    background: var(--brand);
+    color: var(--on-accent);
+    font: 700 10px/1.3 var(--mono, monospace);
+    text-align: center;
+  }
+  .layer-toggle-row[aria-pressed='false'] .layer-pill-state {
+    background: transparent;
+    color: var(--sketch-muted);
+    border-color: color-mix(in srgb, var(--sketch-stroke) 45%, transparent);
+  }
   .spacemouse-toggle {
     position: relative;
     display: inline-flex;
