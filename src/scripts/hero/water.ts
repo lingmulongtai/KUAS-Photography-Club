@@ -553,6 +553,18 @@ export function waterMaterial(
             vec3 wakeLit = vec3(.86, .91, .95) * (skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * directVis + uMoonLight * .65);
             col = mix(col, wakeLit, wake.x * .86);
           }
+          // Spring Hanaikada (花筏): drifting pearl-pink cherry petal ribbons floating down Kamo River & canals (0 draw calls)
+          if (uSpring > .14 && !lake && distToCam < 380.) {
+            float hanaFade = smoothstep(.14, .70, uSpring) * (1. - smoothstep(140., 360., distToCam)) * (1. - smoothstep(.20, .65, uSnow));
+            if (hanaFade > .01) {
+              vec2 flowP = q * .28 + vec2(sin(q.y * .055 + uTime * .12) * .75, -uTime * .26);
+              float ribbon = smoothstep(.48, .78, vnoise(flowP * vec2(1.4, .45)));
+              float petals = smoothstep(.56, .86, vnoise(flowP * 4.2 + vec2(9.3, -uTime * .45)));
+              float hanaCov = clamp(ribbon * petals * hanaFade * .62, 0., .52);
+              vec3 hanaCol = vec3(.95, .78, .84) * (ambient * .88 + vec3(.14, .08, .08) * uCity);
+              col = mix(col, hanaCol, hanaCov);
+            }
+          }
         }
         #ifdef WATER_TIDAL_SEA
         // Single seaSurface call site prevents FXC from inlining two full copies of the sea shader.
