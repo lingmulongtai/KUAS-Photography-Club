@@ -1257,12 +1257,12 @@ export function createDriveCarRig(env: Env): DriveCarRig {
   }
   const speedoScreenGeo = new THREE.PlaneGeometry(0.136, 0.068);
   const speedoScreenMat = new THREE.MeshBasicMaterial({
-    map: speedoTex ?? undefined,
+    ...(speedoTex ? { map: speedoTex } : {}),
     color: new THREE.Color(0.76, 0.80, 0.82), // strictly below bloom threshold (even under AgX)
   });
   const speedoScreenMesh = new THREE.Mesh(speedoScreenGeo, speedoScreenMat);
   speedoScreenMesh.name = 'kpc-bike-speedo';
-  speedoScreenMesh.position.set(0, 0.070, -0.008);
+  speedoScreenMesh.position.set(0, 0.0745, -0.0107);
   speedoScreenMesh.rotation.x = -0.52;
   bikeSteerPivot.add(speedoScreenMesh);
 

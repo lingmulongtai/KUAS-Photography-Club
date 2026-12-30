@@ -1445,6 +1445,9 @@ export async function startHome(driver?: SceneDriver) {
   const eagleCtrls = hero.querySelector<HTMLElement>('[data-eagle-ctrls]');
   const airlinerCtrls = hero.querySelector<HTMLElement>('[data-airliner-ctrls]');
   const eagleLandBtn = hero.querySelector<HTMLButtonElement>('[data-eagle-land-btn]');
+  const driveStyleBtn = hero.querySelector<HTMLButtonElement>('[data-drive-style-btn]');
+  const driveAutopilotBtn = hero.querySelector<HTMLButtonElement>('[data-drive-autopilot-btn]');
+  const driveBellBtn = hero.querySelector<HTMLButtonElement>('[data-drive-bell-btn]');
   const driveLightsBtn = hero.querySelector<HTMLButtonElement>('[data-drive-lights-btn]');
   const eagleBadge = hero.querySelector<HTMLElement>('[data-eagle-badge]');
   const resumeTripChip = hero.querySelector<HTMLElement>('[data-resume-trip]');
@@ -1837,6 +1840,9 @@ export async function startHome(driver?: SceneDriver) {
       setAttr(btn, 'aria-pressed', String(active ? v === snap!.vehicle : v === 'eagle'));
     });
     setHidden(eagleCtrls, isAirliner);
+    setHidden(driveStyleBtn, !isCar);
+    setHidden(driveAutopilotBtn, !isCar);
+    setHidden(driveBellBtn, !isCar);
     setHidden(driveLightsBtn, !isCar);
     setHidden(airlinerCtrls, !isAirliner);
     setHidden(flightApproachHud, !isAirliner);
@@ -1902,12 +1908,34 @@ export async function startHome(driver?: SceneDriver) {
       }
       if (isCar) {
         const cruiseOn = Boolean(snap.driveCruise);
+        const autoOn = Boolean(snap.driveAutopilot);
+        const redLight = Boolean(snap.driveAtRedLight);
+        const isBike = snap.driveStyle === 'bike';
         const lightsOn = Boolean(snap.driveHeadlights);
         const kmh = snap.driveKmh ?? Math.round(snap.speedMps * 3.6);
         if (eagleLandBtn) {
           setText(eagleLandBtn, en ? (cruiseOn ? 'Cruise ON' : 'Cruise') : (cruiseOn ? '巡航 ON' : 'オート巡航'));
           setAttr(eagleLandBtn, 'aria-pressed', String(cruiseOn));
           eagleLandBtn.title = en ? 'Toggle auto-cruise (Space)' : 'オート巡航切替 (Space)';
+        }
+        if (driveStyleBtn) {
+          setText(driveStyleBtn, en ? (isBike ? 'Car' : 'Bike') : (isBike ? '車へ' : 'バイク'));
+          setAttr(driveStyleBtn, 'aria-pressed', String(isBike));
+          driveStyleBtn.title = en ? 'Switch Car / Street-Bike in place (M)' : '車とバイクをその場で切替 (M)';
+        }
+        if (driveAutopilotBtn) {
+          setText(
+            driveAutopilotBtn,
+            en
+              ? (autoOn ? (redLight ? 'Auto · Red' : 'Auto ON') : 'Auto-Drive')
+              : (autoOn ? (redLight ? '自動・赤信号' : '自動走行 ON') : '自動走行'),
+          );
+          setAttr(driveAutopilotBtn, 'aria-pressed', String(autoOn));
+          driveAutopilotBtn.title = en ? 'Kyoto lane-following Auto-Drive with signals (U)' : '京都の道路を信号遵守で自動走行 (U)';
+        }
+        if (driveBellBtn) {
+          setText(driveBellBtn, en ? (isBike ? 'Bell' : 'Horn') : (isBike ? 'ベル' : 'ホーン'));
+          driveBellBtn.title = en ? (isBike ? 'Ring handlebar bell (H)' : 'Sound horn (H)') : (isBike ? 'ベルを鳴らす (H)' : 'ホーンを鳴らす (H)');
         }
         if (driveLightsBtn) {
           setText(driveLightsBtn, en ? (lightsOn ? 'Lights ON' : 'Lights') : (lightsOn ? 'ライト ON' : 'ライト'));
@@ -1919,8 +1947,9 @@ export async function startHome(driver?: SceneDriver) {
           setText(birdBrakeBtn, en ? 'Brake' : 'ブレーキ');
         }
         if (eagleBadge) {
-          const parts = [`${kmh} km/h`];
-          if (cruiseOn) parts.push(en ? 'CRUISE' : 'オート巡航');
+          const parts = [isBike ? (en ? 'BIKE' : 'バイク') : (en ? 'CAR' : '車'), `${kmh} km/h`];
+          if (autoOn) parts.push(redLight ? (en ? 'SIGNAL STOP' : '赤信号待機') : (en ? 'AUTO LANE' : 'レーン自動走行'));
+          else if (cruiseOn) parts.push(en ? 'CRUISE' : 'オート巡航');
           if (lightsOn) parts.push(en ? 'LIGHTS' : 'ライト点灯');
           setText(eagleBadge, parts.join(' · '));
           eagleBadge.classList.remove('is-thermal');
@@ -2418,6 +2447,21 @@ export async function startHome(driver?: SceneDriver) {
       } else {
         driveLightsBtn.textContent = en ? 'Lights' : 'ライト';
       }
+    }
+    if (driveStyleBtn) {
+      const isBike = lastFlightSnap?.driveStyle === 'bike';
+      driveStyleBtn.textContent = en ? (isBike ? 'Car' : 'Bike') : (isBike ? '車へ' : 'バイク');
+      driveStyleBtn.title = en ? 'Switch Car / Street-Bike in place (M)' : '車とバイクをその場で切替 (M)';
+    }
+    if (driveAutopilotBtn) {
+      const autoOn = Boolean(lastFlightSnap?.driveAutopilot);
+      driveAutopilotBtn.textContent = en ? (autoOn ? 'Auto ON' : 'Auto-Drive') : (autoOn ? '自動走行 ON' : '自動走行');
+      driveAutopilotBtn.title = en ? 'Kyoto lane-following Auto-Drive with signals (U)' : '京都の道路を信号遵守で自動走行 (U)';
+    }
+    if (driveBellBtn) {
+      const isBike = lastFlightSnap?.driveStyle === 'bike';
+      driveBellBtn.textContent = en ? (isBike ? 'Bell' : 'Horn') : (isBike ? 'ベル' : 'ホーン');
+      driveBellBtn.title = en ? (isBike ? 'Ring handlebar bell (H)' : 'Sound horn (H)') : (isBike ? 'ベルを鳴らす (H)' : 'ホーンを鳴らす (H)');
     }
     if (airlinerWarpBtn) {
       airlinerWarpBtn.textContent = en ? 'Warp' : '高速巡航';
@@ -4715,6 +4759,19 @@ export async function startHome(driver?: SceneDriver) {
       if (e.detail > 0) eagleLandBtn.blur();
     });
   }
+  driveStyleBtn?.addEventListener('click', (e) => {
+    const next = lastFlightSnap?.driveStyle === 'bike' ? 'car' : 'bike';
+    demo?.setDriveVehicleStyle(next);
+    if (e.detail > 0) driveStyleBtn.blur();
+  });
+  driveAutopilotBtn?.addEventListener('click', (e) => {
+    void demo?.toggleDriveAutopilot();
+    if (e.detail > 0) driveAutopilotBtn.blur();
+  });
+  driveBellBtn?.addEventListener('click', (e) => {
+    demo?.ringDriveBell();
+    if (e.detail > 0) driveBellBtn.blur();
+  });
   driveLightsBtn?.addEventListener('click', (e) => {
     demo?.toggleDriveHeadlights();
     if (e.detail > 0) driveLightsBtn.blur();

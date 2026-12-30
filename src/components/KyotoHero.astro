@@ -730,6 +730,9 @@ const kuasGalleryHref =
         <strong class="bird-speed-val num" data-bird-speed-val>×1.0</strong>
       </label>
       <button type="button" class="flight-hud-btn" data-eagle-land-btn title={en ? 'Hold B to slow and land; press Space to take off' : 'B長押しで減速・着地、Spaceで離陸'}>{en ? 'Slow/Land' : '減速・着地'}</button>
+      <button type="button" class="flight-hud-btn" data-drive-style-btn aria-pressed="false" title={en ? 'Switch Car / Bike in place (M)' : '車とバイクをその場で切替 (M)'} hidden>{en ? 'Bike' : 'バイク'}</button>
+      <button type="button" class="flight-hud-btn" data-drive-autopilot-btn aria-pressed="false" title={en ? 'Kyoto lane-following Auto-Drive with signals (U)' : '京都の道路を信号遵守で自動走行 (U)'} hidden>{en ? 'Auto-Drive' : '自動走行'}</button>
+      <button type="button" class="flight-hud-btn" data-drive-bell-btn title={en ? 'Ring bell / horn (H)' : 'ベル・ホーンを鳴らす (H)'} hidden>{en ? 'Bell' : 'ベル'}</button>
       <button type="button" class="flight-hud-btn" data-drive-lights-btn aria-pressed="false" title={en ? 'Toggle headlights (L)' : 'ヘッドライト切替 (L)'} hidden>{en ? 'Lights' : 'ライト'}</button>
     </div>
     <div class="flight-airliner-ctrls" data-airliner-ctrls hidden>
