@@ -267,6 +267,7 @@ export interface JapaneseStreetKitResult {
   };
   update(camPos: THREE.Vector3): void;
   setQualityTier(tier: number): void;
+  setUserVisible(visible: boolean): void;
   dispose(): void;
 }
 
@@ -1865,6 +1866,7 @@ export async function buildJapaneseStreetKitAsync(
       counts: { poles: 0, wireSpans: 0, mirrors: 0, guardrails: 0, signs: 0, stencils: 0, pylons: 0 },
       update() {},
       setQualityTier() {},
+      setUserVisible() {},
       dispose() {
         group.removeFromParent();
       },
@@ -2216,6 +2218,7 @@ export async function buildJapaneseStreetKitAsync(
   let highAltHidden = false;
   let outOfBasinStreetHidden = false;
   let outOfBasinPylonHidden = !includePylons;
+  let userHidden = false;
   let lastCamX = NaN;
   let lastCamY = NaN;
   let lastCamZ = NaN;
@@ -2223,8 +2226,8 @@ export async function buildJapaneseStreetKitAsync(
 
   const syncChildVisibility = () => {
     const b = japaneseStreetBudgetForTier(activeTier);
-    streetGroup.visible = !disposed && b.cullRadius > 0 && !highAltHidden && !outOfBasinStreetHidden;
-    pylonGroup.visible = !disposed && includePylons && b.maxPylons > 0 && !outOfBasinPylonHidden;
+    streetGroup.visible = !disposed && !userHidden && b.cullRadius > 0 && !highAltHidden && !outOfBasinStreetHidden;
+    pylonGroup.visible = !disposed && !userHidden && includePylons && b.maxPylons > 0 && !outOfBasinPylonHidden;
   };
 
   const applyTier = (tier: number) => {
@@ -2309,6 +2312,11 @@ export async function buildJapaneseStreetKitAsync(
     setQualityTier(tier: number) {
       if (disposed) return;
       applyTier(tier);
+    },
+    setUserVisible(visible: boolean) {
+      if (disposed) return;
+      userHidden = !visible;
+      syncChildVisibility();
     },
     dispose() {
       if (disposed) return;

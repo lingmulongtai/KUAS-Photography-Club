@@ -928,6 +928,10 @@ ${allowDiscard ? `
     vec3 nLoc = normalize(vNormalL);
     vec2 voxelUv = vWall / ${VOXEL_FACADE_STEP.toFixed(2)};
     vec2 fwWall = fwidth(vWall);
+    vec3 dWorldX = dFdx(vWorld);
+    vec3 dWorldY = dFdy(vWorld);
+    float dWallUx = dFdx(vWall.x);
+    float dWallUy = dFdy(vWall.x);
     vec2 fwv = fwWall / ${VOXEL_FACADE_STEP.toFixed(2)};
     float fw = max(fwv.x, fwv.y);
     float sh = sunShadow(vWorld, n);
@@ -1537,11 +1541,11 @@ ${allowDiscard ? `
         float tinyX = smoothstep(.18, .48, fwB.x);
         float tinyY = smoothstep(.18, .48, fwB.y);
 
-        // Strictly restrict commercial storefronts to shop (3), hotel (5), or tall unknown urban buildings (>= 12 m)
+        // Strictly restrict commercial/lobby storefronts to shop (3), office (4), hotel (5), or tall unknown urban buildings (>= 12 m)
         // NEVER USAGE.house (1) or USAGE.apartment (2)!
-        bool isShopOrHotel = abs(use - 3.) < .5 || abs(use - 5.) < .5;
+        bool isShopOrHotel = abs(use - 3.) < .5 || abs(use - 4.) < .5 || abs(use - 5.) < .5;
         bool isUnknownTall = use < .5 && H >= 12.;
-        bool commercialFront = !isHouseUse && abs(use - 2.) > .5 && (isShopOrHotel || (isUnknownTall && fract(seed * 11.37) > .42));
+        bool commercialFront = !isHouseUse && abs(use - 2.) > .5 && (isShopOrHotel || (isUnknownTall && fract(seed * 11.37) > .34));
 
         // Anti-aliased horizontal concrete floor spandrel line + subtle structural pilaster rhythm every 2 bays
         float slabLine = (1. - smoothstep(.08 - fwB.y, .15 + fwB.y, f.y)) * step(1.5, vy) * (1. - tinyY);
@@ -1564,17 +1568,19 @@ ${allowDiscard ? `
           if (shopGlass > .001) {
             float shopOn = step(.22, fract(seed * 17.7 + bayId.x * .13));
             float lobbyDepth = clamp((f.y - .14) / .66, 0., 1.);
-            // Warm recessed 1F storefront interior (subtle ceiling light & lower counter depth)
-            vec3 interiorShop = mix(vec3(.078, .062, .048), C_WIN_DAY * .88, smoothstep(.25, .82, lobbyDepth));
-            vec3 glassCol = interiorShop + mix(uHorizon, uMid, .45) * (.052 * skyHint);
-            glassSpecMask = shopGlass * 1.05;
+            float lobbyU = clamp((f.x - .12) / .76, 0., 1.);
+            // Warm recessed 1F storefront / office lobby interior with vertical entrance mullions & warm overhead cove
+            float entryMull = (1. - smoothstep(.016, .034 + fwB.x, abs(lobbyU - .5))) * (1. - tinyX);
+            vec3 interiorShop = mix(vec3(.095, .078, .062), mix(C_WIN_DAY * .92, vec3(.22, .20, .17), smoothstep(.62, .96, lobbyDepth)), smoothstep(.18, .85, lobbyDepth));
+            vec3 glassCol = mix(interiorShop + mix(uHorizon, uMid, .45) * (.072 * skyHint), shopFrame, entryMull * .75);
+            glassSpecMask = shopGlass * (1.15 - .65 * entryMull);
             if (uCity > .02 && shopOn > .5 && (shopGlass > .32 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
-              float shopCeil = mix(.78, 1.18, smoothstep(.42, .92, lobbyDepth));
-              glassCol = mix(glassCol, C_WIN_WARM * shopCeil, smoothstep(.05, .40, uCity));
-              signedEmit = shopOn * shopGlass * 1.12 * mix(.86, 1.12, lobbyDepth) * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
+              float shopCeil = mix(.82, 1.24, smoothstep(.42, .92, lobbyDepth));
+              glassCol = mix(glassCol, C_WIN_WARM * shopCeil, smoothstep(.05, .40, uCity) * (1. - entryMull * .7));
+              signedEmit = shopOn * shopGlass * (1. - entryMull * .7) * 1.15 * mix(.86, 1.14, lobbyDepth) * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
             }
             albedo = mix(albedo, glassCol, shopGlass);
-            ao *= mix(1., f.y > .64 ? .48 : .60, shopGlass);
+            ao *= mix(1., f.y > .64 ? .46 : .62, shopGlass);
           }
         } else {
           // Three shaft types: glazed curtain-wall grid, continuous ribbon and punched masonry.
@@ -1599,23 +1605,56 @@ ${allowDiscard ? `
           if (winMask > .001) {
             float roomHash = hash12(bayId + seed * 19.3);
             float paneJitter = 1. + (.26 * roomHash - .13) * (1. - midMask);
+            float winNormX = clamp((f.x - inset) / max(1. - 2. * inset, .01), 0., 1.);
             float winNormY = clamp((f.y - sill) / max(head - sill, .01), 0., 1.);
 
-            // Fast analytic interior room depth: subtle parallax floor/ceiling slab + per-room venetian blinds
-            // (resolved only while individual panes are legible; zero extra draw calls, zero moire).
+            // Analytic 2.5D Ray-Box Interior Mapping (0 extra textures / 0 extra draw calls):
+            // Projects camera ray into each legible window cell to render 3D room ceiling troffers,
+            // floor slabs, back wall depth, side partitions & venetian blinds with live horizontal parallax.
             float roomDetail = (1. - midMask) * (1. - max(tinyX, tinyY));
-            float viewSlopeY = clamp((vWorld.y - cameraPosition.y) / max(length(vWorld.xz - cameraPosition.xz), 8.0), -.55, .55);
-            float roomY = clamp(winNormY + viewSlopeY * .20, 0., 1.);
             float blindDrop = step(.48, fract(roomHash * 7.13)) * mix(.22, .68, fract(roomHash * 13.9));
             float inBlind = smoothstep(1. - blindDrop - .04, 1. - blindDrop + .02, winNormY) * step(.01, blindDrop) * roomDetail;
-            float ceilBand = smoothstep(.76, .95, roomY) * roomDetail;
-            float floorShade = (1. - smoothstep(.05, .26, roomY)) * roomDetail;
+            float ceilBand = 0.;
+            float floorShade = 0.;
+            float sideShade = 0.;
+            float trofferGlow = 0.;
+            if (roomDetail > .02) {
+              vec3 vDelta = vWorld - cameraPosition;
+              vec3 vDirW = vDelta / max(length(vDelta), 1e-4);
+              vec2 wt = vec2(-n.z, n.x);
+              float wtLen = length(wt);
+              vec3 wallT = wtLen > 1e-4 ? vec3(wt.x, 0., wt.y) / wtLen : vec3(1., 0., 0.);
+              // Align horizontal wall tangent with increasing vWall.x across both box faces and arbitrary polygon windings.
+              float tAlign = dot(dWorldX, wallT) * dWallUx + dot(dWorldY, wallT) * dWallUy;
+              if (tAlign < 0.) wallT = -wallT;
+              float rvx = dot(vDirW, wallT);
+              float rvy = vDirW.y;
+              float rvz = max(-dot(vDirW, n), .14);
+              float roomDepth = mix(.68, .88, fract(roomHash * 5.17));
+              float tBack = roomDepth / rvz;
+              float tY = abs(rvy) > 1e-4 ? ((rvy > 0. ? (1. - winNormY) : -winNormY) / rvy) : 99.;
+              float tX = abs(rvx) > 1e-4 ? ((rvx > 0. ? (1. - winNormX) : -winNormX) / rvx) : 99.;
+              float tHit = min(tBack, min(tY, tX));
+              float hitX = clamp(winNormX + rvx * tHit, 0., 1.);
+              float hitY = clamp(winNormY + rvy * tHit, 0., 1.);
+              float hitZ = clamp((rvz * tHit) / roomDepth, 0., 1.);
+              bool hitCeil = tY <= tBack && tY <= tX && rvy > 0.;
+              bool hitFloor = tY <= tBack && tY <= tX && rvy < 0.;
+              bool hitSide = tX < tBack && tX < tY;
+              ceilBand = (hitCeil ? 1. : smoothstep(.78, .98, hitY) * .45) * roomDetail;
+              floorShade = (hitFloor ? (1. - .35 * hitZ) : (1. - smoothstep(.04, .26, hitY)) * .6) * roomDetail;
+              sideShade = (hitSide ? (.55 + .45 * hitZ) : 0.) * roomDetail;
+              // Recessed office ceiling LED troffer light bar visible inside rooms
+              float stripX = smoothstep(.18, .28, hitX) * (1. - smoothstep(.72, .82, hitX));
+              float stripZ = smoothstep(.20, .34, hitZ) * (1. - smoothstep(.74, .88, hitZ));
+              trofferGlow = (hitCeil ? (stripX * stripZ) : 0.) * roomDetail;
+            }
 
-            vec3 dayGlass = mix(C_WIN_DAY, baseWall * .34, curtain) * paneJitter + mix(uHorizon, uMid, .45) * (.024 * skyHint);
-            // Daytime room interior: pale drawn blinds & subtle recessed ceiling/floor contrast inside glass panes
-            vec3 blindTone = mix(vec3(.19, .20, .21), vec3(.29, .27, .24), fract(roomHash * 11.7));
-            dayGlass = mix(dayGlass, blindTone, inBlind * mix(.38, .26, curtain));
-            dayGlass *= 1. - .22 * floorShade + .08 * ceilBand;
+            vec3 dayGlass = mix(C_WIN_DAY, baseWall * .32, curtain) * paneJitter + mix(uHorizon, uMid, .45) * (.038 * skyHint);
+            // Daytime room interior: pale drawn blinds, recessed ceiling panels, shaded floors & side partitions
+            vec3 blindTone = mix(vec3(.20, .21, .22), vec3(.31, .29, .26), fract(roomHash * 11.7));
+            vec3 roomDayTint = dayGlass * (1. - .26 * floorShade - .18 * sideShade + .18 * ceilBand + .24 * trofferGlow);
+            dayGlass = mix(roomDayTint, blindTone, inBlind * mix(.42, .28, curtain));
 
             float awake = step(.16, fract(seed * 5.31));
             float urbanTall = smoothstep(14., 38., H);
@@ -1629,14 +1668,14 @@ ${allowDiscard ? `
             vec3 warmSpec = mix(vec3(.96, .42, .12), mix(C_WIN_WARM, vec3(.92, .70, .42), smoothstep(.40, .92, tempVar)), smoothstep(.08, .42, tempVar));
             vec3 coolSpec = mix(vec3(.80, .80, .74), vec3(.74, .82, .90), smoothstep(.45, .92, tempVar));
             vec3 glowCol = mix(warmSpec, coolSpec, coolOffice * .82);
-            // Lit room interior parallax gradient: brighter ceiling troffer light bar, warm mid-room, shaded blinds
-            // Keep per-room brightness linear (applied only to signedEmit) so night bloom stays crisp with zero blowout.
+            // Lit 2.5D room interior parallax: keep emitted brightness linear with roomLum
+            // (voxel-shader.ts multiplies baseAlbedo * signedEmit, so apply roomLum only to signedEmit, never glassCol).
             float roomBright = .84 + .28 * fract(roomHash * 9.37);
-            float roomLum = mix(1.0, (.78 + .42 * ceilBand - .18 * floorShade) * (1. - .38 * inBlind), roomDetail);
+            float roomLum = mix(1.0, clamp(.78 + .26 * ceilBand + .28 * trofferGlow - .22 * floorShade - .16 * sideShade, .38, 1.30) * (1. - .38 * inBlind), roomDetail);
             vec3 glassCol = dayGlass;
-            glassSpecMask = winMask * mix(.72, 1.12, urbanTall) * (1. + .48 * curtain) * (1. - .35 * inBlind);
+            glassSpecMask = winMask * mix(.84, 1.24, urbanTall) * (1. + .52 * curtain) * (1. - .35 * inBlind);
             if (uCity > .02 && litRoom > .5 && (winMask > .32 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
-              glassCol = mix(dayGlass, glowCol * roomLum, smoothstep(.05, .40, uCity));
+              glassCol = mix(dayGlass, glowCol, smoothstep(.05, .40, uCity));
               signedEmit = litRoom * winMask * 1.06 * roomLum * roomBright * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
             }
             albedo = mix(albedo, glassCol, winMask);
@@ -1692,7 +1731,7 @@ ${allowDiscard ? `
                       ? pow(clamp(dot(rNorm, uMoonDir), 0., 1.), 56.) * (.90 + .70 * curtain) * uCity
                       : 0.;
       float tr = hazeTransmittance(vWorld) * valleyMistTransmittance(vWorld);
-      float reflGain = mix(.12, .24, dayKeep) * mix(.52, 1.0, curtain);
+      float reflGain = mix(.12, .24, dayKeep) * mix(.54, 1.14, curtain);
       col += (skyRefl * fres * reflGain + uSunLight * sunGlint + uMoonLight * moonGlint) * glassSpecMask * tr;
     }
     gl_FragColor = vec4(col, 1.);

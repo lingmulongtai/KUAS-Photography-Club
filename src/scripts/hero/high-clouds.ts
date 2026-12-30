@@ -155,7 +155,9 @@ export const HIGH_CLOUD_V2_GLSL = /* glsl */ `
     float dist = length(pos.xz - ro.xz);
     float maxHoriz = mix(70000., 155000., smoothstep(2500., 6500., ro.y));
     if (dist > maxHoriz) return vec4(0.);
-    vec2 p = pos.xz * K * .6 - uWind * 1.6 + uOffset * 1.7;
+    // Upper tropospheric cirrus (~8.2 km) shears at a faster ~32° cross-wind jet axis vs low cumulus
+    vec2 upperWind = cirrus ? (mat2(.848, -.530, .530, .848) * uWind * 2.35) : (uWind * 1.6);
+    vec2 p = pos.xz * K * .6 - upperWind + uOffset * 1.7;
     float a;
     if (cirrus){
       vec2 s = mat2(.92, -.39, .39, .92) * p;
