@@ -462,9 +462,8 @@ function isTargetVisible(el: HTMLElement, isRoot: boolean): boolean {
 
   if (el.hidden || el.closest('[hidden]')) return false;
 
-  // Hide background overlays while full-screen modal intro or mobile menu drawer is open,
-  // unless the scroller itself belongs to that open overlay.
-  if (docEl.classList.contains('hero-intro-open') && !el.closest('.hero-intro')) return false;
+  // Hide ALL scrollbars cleanly while the intro curtain is active, and hide background rails under mobile menu drawer.
+  if (docEl.classList.contains('hero-intro-open')) return false;
   if (docEl.classList.contains('menu-open') && !el.closest('.site-header')) return false;
 
   const cs = window.getComputedStyle(el);
@@ -590,6 +589,7 @@ export function attachCustomScrollbar(
     if (state.scrollTimer !== undefined) clearTimeout(state.scrollTimer);
     state.scrollTimer = setTimeout(() => {
       state.scrollTimer = undefined;
+      if (state.dragging) return;
       state.rail.classList.remove('is-scrolling');
     }, SCROLL_ACTIVE_MS);
   };
@@ -686,6 +686,7 @@ export function attachCustomScrollbar(
           // Capture may already be released by browser.
         }
       }
+      markScrolling(state);
       el.dispatchEvent(new CustomEvent('ksb:dragend', { bubbles: true }));
     };
 

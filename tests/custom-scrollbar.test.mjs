@@ -851,3 +851,33 @@ test('M6: .hero-controls is excluded from AUTO_SELECTORS and astro:after-swap re
     assert.equal(newRootRail.isConnected, true);
   });
 });
+
+test('Scroll-only reveal and intro-screen suppression hide idle and HeroIntro scrollbars', () => {
+  const scrollbarCss = readFileSync('src/styles/custom-scrollbar.css', 'utf8');
+  assert.match(scrollbarCss, /--ksb-rest-opacity:\s*0\s*;/);
+  assert.match(scrollbarCss, /--ksb-root-rest-opacity:\s*0\s*;/);
+  assert.match(scrollbarCss, /\.ksb-rail\.is-overflowing\.is-scrolling/);
+  assert.match(scrollbarCss, /html\.hero-intro-open\s+\.ksb-rail/);
+
+  withMockRuntime(({ doc }) => {
+    doc.documentElement.classList.add('hero-intro-open');
+    const dialog = doc.createElement('dialog');
+    dialog.className = 'hero-intro';
+    dialog.setAttribute('data-custom-scroll', 'y');
+    dialog.clientHeight = 400;
+    dialog.scrollHeight = 1200;
+    doc.body.appendChild(dialog);
+
+    const ctrl = attachCustomScrollbar(dialog, { axis: 'y' });
+    const rail = dialog.children.find((c) => c.classList.contains('ksb-rail--y'));
+    assert.ok(rail, 'rail is created');
+    assert.equal(rail.classList.contains('is-hidden'), true, 'intro rail stays hidden while hero-intro-open is active');
+    assert.equal(rail.classList.contains('is-overflowing'), false);
+
+    doc.documentElement.classList.remove('hero-intro-open');
+    ctrl.refresh();
+    assert.equal(rail.classList.contains('is-hidden'), false);
+    assert.equal(rail.classList.contains('is-overflowing'), true);
+    ctrl.destroy();
+  });
+});
