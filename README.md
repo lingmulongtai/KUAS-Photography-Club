@@ -81,6 +81,10 @@ Instagramの埋め込みは画面に近づいたときに遅延読み込みし�
 | `SESSION_SECRET`（任意・設定推奨） | ID・パスワードとともにセッション署名に使用するランダムな秘密値 |
 | `GITHUB_REPO` / `GITHUB_BRANCH`（任意） | 既定は `lingmulongtai/KUAS-Photography-Club` / `main` |
 
+## ライセンス
+
+このリポジトリのコード・3D演出・デザイン・部活動ドキュメントおよび写真作品は **[LICENSE](LICENSE)（All Rights Reserved）** で保護されています。閲覧のみ可とし、事前の書面許可ない複製・改変・再配布・商用利用・無断転載およびテキスト／データマイニング・AI学習への利用を禁止します。`licenses/` 配下のサードパーティライブラリおよび国土地理院・PLATEAU・OpenStreetMap 等の外部データは、それぞれの元ライセンス・出典条件に従います。
+
 ## English
 
 This website is operated by the Kyoto University of Advanced Science Photography Club.
@@ -100,6 +104,6 @@ The English website includes visit/join, about, schedule, contact, records and l
 
 For development use `npm ci`, `npm test`, `npm run check`, `npm run build`, then `node tools/verify-public-build.mjs`. Sample/draft content is excluded from public routes and payloads. Do not publish placeholder content by simply removing its sample flag. Publication of real photos requires checking the photographer, depicted people and facility conditions for each intended use. Submitting a work for exhibition or sale does not authorize web publication.
 
-The repository document licence remains under consideration. Ask the organizers about external use of club documents or photographs.
+This repository is governed by [LICENSE](LICENSE) (All Rights Reserved): code, 3D assets, designs, club documents, and photographs may not be reused, redistributed, or used for AI/ML training or text and data mining without prior written permission. Third-party software under `licenses/` and external map/geographic datasets remain under their respective licenses.
 
 The [2026-10-17 model and night-lighting audit](docs/model-night-quality-2026-10-17.md) records landmark detail, restored PLATEAU housing near Arashiyama, light stability checks and the remaining limits of the simplified 3D scene.
