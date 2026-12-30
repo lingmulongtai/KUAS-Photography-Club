@@ -171,7 +171,9 @@ test('KyotoHero.astro, home.ts, and MapSources.astro wire opt-in JMA live weathe
   assert.match(hero, /\.no-3d \.live-weather-meta/);
 
   const home = readFileSync(new URL('../src/scripts/hero/home.ts', import.meta.url), 'utf8');
-  assert.match(home, /\/api\/kyoto-weather\.json/);
+  assert.match(home, /fetchLiveLocalWeather\(/);
+  const liveWeatherMod = readFileSync(new URL('../src/scripts/hero/live-weather.ts', import.meta.url), 'utf8');
+  assert.match(liveWeatherMod, /\/api\/kyoto-weather\.json/);
 
   const sources = readFileSync(new URL('../src/components/MapSources.astro', import.meta.url), 'utf8');
   assert.match(sources, /https:\/\/www\.jma\.go\.jp\//);

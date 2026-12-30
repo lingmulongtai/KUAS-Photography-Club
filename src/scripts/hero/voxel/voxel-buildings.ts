@@ -873,7 +873,9 @@ const VOXEL_POLY_VS = /* glsl */ `
     } else if (!isShed && isHouseUse && h <= 10.5) {
       archMode = 2.;
     }
-    float polyLong = abs(nLoc.z) > .5 ? 1. : 0.;
+    // Alternate primary streetfront axis by building seed so East/West-facing Kyoto street facades
+    // (e.g. Sanjo-dori, Nishioji, Karasuma) receive realistic windows & architectural articulation too.
+    float polyLong = fract(seed * 17.31) < .5 ? (abs(nLoc.z) > .5 ? 1. : 0.) : (abs(nLoc.x) > .5 ? 1. : 0.);
 
     // Step slightly inward from perimeter walls so polygon walls sample their own roof footprint instead of adjacent roads.
     vec2 polyAerialPt = abs(normal.y) > .5 ? position.xz : position.xz - normal.xz * 1.8;
@@ -1149,8 +1151,18 @@ ${allowDiscard ? `
           float weight = urban ? (.48 + .08 * r3) : .44;
           roofBase = mix(roofBase, clamp(aerialCol * .78, vec3(.045), vec3(.48)), weight * aerialConf);
         }
-        float tileGrid = mod(vcell.x + vcell.y, 2.) > .5 ? 1.036 : 0.964;
-        albedo = roofBase * mix(1., tileGrid, 1. - smoothstep(.08, .24, fw));
+        // Weathered Japanese urethane/asphalt waterproof membrane roll seams (~1.25 m) + drainage grime mottling
+        float roofFine = 1. - smoothstep(.18, .58, max(fwWall.x, fwWall.y));
+        float roofMacroN = vnoise(vWorld.xz * .13 + seed * 37.1);
+        float roofGrainN = vnoise(vWorld.xz * .82 + seed * 11.3);
+        float rollCoord = abs(fract(vWall.x / 1.25) * 2. - 1.);
+        float rollAA = clamp(fwWall.x * .45, .02, .18);
+        float memSeam = smoothstep(.86 - rollAA, .95 + rollAA, rollCoord) * roofFine;
+        float tileGrid = mod(vcell.x + vcell.y, 2.) > .5 ? 1.032 : 0.968;
+        albedo = roofBase
+               * mix(1., tileGrid, (1. - smoothstep(.08, .24, fw)) * .65)
+               * (.85 + .22 * roofMacroN + .10 * (roofGrainN - .5) * roofFine)
+               * (1. - .09 * memSeam);
         ao *= .80;
         if (urban && H >= 9. && stepIdx > .5 && vAux.w >= 3. && vAux.x >= 2.5 && fract(seed * 17.3) >= .28) {
           // Match the penthouse placement in the vertex shader, including the Tier 0 shell.
@@ -1159,27 +1171,38 @@ ${allowDiscard ? `
           vec2 center = (fract(seed * vec2(23.1, 59.3)) - .5) * max(vec2(0.), size - pad - 2.2);
           vec2 delta = abs(vWall - center) - pad * .5;
           float shadow = 1. - smoothstep(-.10, .46 + max(fwWall.x, fwWall.y), max(delta.x, delta.y));
-          ao *= 1. - .34 * shadow * (1. - smoothstep(.8, 3.0, max(fwWall.x, fwWall.y)));
+          ao *= 1. - .38 * shadow * (1. - smoothstep(.8, 3.0, max(fwWall.x, fwWall.y)));
         }
         if (stepIdx > .5) {
-          // Crisp anti-aliased 0.50 m concrete parapet coping border + inner recessed terrace shadow
+          // Crisp anti-aliased 0.50 m concrete parapet coping border + deep inner recessed terrace shadow
           float hasPar = step(4.8, H) * step(1.75, min(vAux.w, vAux.x));
-          float insetX = min(.55, vAux.w * .36);
-          float insetZ = min(.55, vAux.x * .36);
+          float insetX = min(.52, vAux.w * .34);
+          float insetZ = min(.52, vAux.x * .34);
           float edgeX = vAux.w - abs(vWall.x);
           float edgeZ = vAux.x - abs(vWall.y);
           float rimX = 1. - smoothstep(insetX - fwWall.x, insetX + fwWall.x, edgeX);
           float rimZ = 1. - smoothstep(insetZ - fwWall.y, insetZ + fwWall.y, edgeZ);
           float resolved = urban ? 1. - smoothstep(.65, 3.2, max(fwWall.x, fwWall.y)) : 1.;
           float rim = clamp(max(rimX, rimZ), 0., 1.) * hasPar * resolved;
+          // Recessed parapet inner moat shadow + weathered drainage channel along roof perimeter
           float innerSh = clamp(
-            (1. - smoothstep(insetX + .38 - fwWall.x, insetX + .65 + fwWall.x, edgeX))
-            + (1. - smoothstep(insetZ + .38 - fwWall.y, insetZ + .65 + fwWall.y, edgeZ)),
+            (1. - smoothstep(insetX + .35 - fwWall.x, insetX + .92 + fwWall.x, edgeX))
+            + (1. - smoothstep(insetZ + .35 - fwWall.y, insetZ + .92 + fwWall.y, edgeZ)),
             0., 1.
           ) * hasPar * resolved;
-          vec3 parCol = (isModernHouse ? mix(baseWall, C_SIDING_GREIGE, .20) : mix(baseWall, C_CONC_LIGHT, .42)) * 1.14;
-          albedo = mix(albedo, parCol, rim);
-          ao = mix(ao * (1. - .30 * innerSh), 1., rim);
+          // Subtle metallic rooftop access hatch / equipment plinth on medium/large flat terraces
+          if (vAux.w >= 3.2 && vAux.x >= 2.8 && roofFine > .05) {
+            vec2 hatchCenter = (fract(seed * vec2(41.7, 19.3)) - .5) * vec2(vAux.w * .65, vAux.x * .65);
+            vec2 hDelta = abs(vWall - hatchCenter) - vec2(.85, .65);
+            float hDist = max(hDelta.x, hDelta.y);
+            float hatchFill = (1. - smoothstep(-.05, .08 + max(fwWall.x, fwWall.y), hDist)) * roofFine;
+            float hatchShadow = (1. - smoothstep(.04, .34 + max(fwWall.x, fwWall.y), hDist)) * (1. - hatchFill) * roofFine;
+            albedo = mix(albedo, mix(C_CONC_LIGHT, C_CONC_MID, .45), hatchFill * .72);
+            ao *= 1. - .26 * hatchShadow;
+          }
+          vec3 parCol = (isModernHouse ? mix(baseWall, C_SIDING_GREIGE, .20) : mix(baseWall, C_CONC_LIGHT, .48)) * 1.16;
+          albedo = mix(albedo * (1. - .10 * innerSh), parCol, rim);
+          ao = mix(ao * (1. - .40 * innerSh), 1., rim);
         }
       }
     } else if (role > 5.5 && role < 6.5) {
@@ -1216,31 +1239,77 @@ ${allowDiscard ? `
       // Main facade walls (role == 0)
       float vy = vAux.z;
       float edgeMargin = vAux.w - abs(vAux.x);
-      float cornerKeep = smoothstep(.28, .44, edgeMargin);
+      float cornerKeep = smoothstep(.24, .40, edgeMargin);
       float hNorm = clamp(vy / max(H, 4.), 0., 1.);
+      // Aligned horizontal wall tangent & procedural architectural micro-normal relief (Nyquist-filtered)
+      vec2 wtMain = vec2(-n.z, n.x);
+      float wtMainLen = length(wtMain);
+      vec3 wallT = wtMainLen > 1e-4 ? vec3(wtMain.x, 0., wtMain.y) / wtMainLen : vec3(1., 0., 0.);
+      float tAlign = dot(dWorldX, wallT) * dWallUx + dot(dWorldY, wallT) * dWallUy;
+      if (tAlign < 0.) wallT = -wallT;
+      float reliefY = 0.;
+      float reliefX = 0.;
+      float wallDetailFade = 1. - smoothstep(.18, .52, max(fwWall.x, fwWall.y));
+      // Subtle grounded street-level contact shadow & splash-zone darkening (0..0.75 m)
+      ao *= mix(.84, 1., smoothstep(0., .75, vy));
 
       if (isShed) {
-        // Clean corrugated metal / warehouse / utility shed with realistic clerestory strip windows on taller sheds
-        albedo = baseWall * mix(.88, 1.04, hNorm);
-        float ribFw = fwWall.x / .25;
-        float ribFade = 1. - smoothstep(.12, .28, ribFw);
-        albedo *= 1. + sin(vWall.x * 25.1327) * .05 * ribFade;
+        // Corrugated metal / utility workshop / garage with micro-normal ribs, roller shutter & clerestory windows
+        float shedWeather = .91 + .14 * vnoise(vec2(vWall.x * .35, vy * .45) + seed * 17.3);
+        albedo = baseWall * mix(.86, 1.04, hNorm) * shedWeather;
+        float ribFw = fwWall.x / .24;
+        float ribFade = 1. - smoothstep(.12, .30, ribFw);
+        float ribPhase = vWall.x * 26.1799;
+        albedo *= 1. + sin(ribPhase) * .065 * ribFade;
+        reliefX += cos(ribPhase) * .20 * ribFade;
+        // Dark steel roof fascia trim + cast shadow lip near top
+        float fasciaBand = smoothstep(H - .38 - fwWall.y, H - .30 + fwWall.y, vy) * wallDetailFade;
+        float fasciaSh = smoothstep(H - .64 - fwWall.y, H - .42 + fwWall.y, vy) * (1. - fasciaBand) * wallDetailFade;
+        albedo = mix(albedo, C_CONC_DARK * 1.05, fasciaBand * .78);
+        ao *= 1. - .22 * fasciaSh;
+        reliefY -= .18 * fasciaSh;
         float curb = 1. - smoothstep(.24 - fwWall.y, .32 + fwWall.y, vy);
         albedo = mix(albedo, C_FOUNDATION, curb * .88);
-        if (H >= 5.5) {
-          float clY0 = H - 1.65;
-          float clY1 = H - .75;
+        // Ground-floor corrugated steel roller shutter (シャッター) on select bays so low sheds never look blank
+        if (H >= 2.8) {
+          float shBayW = 3.8;
+          float shFx = fract(vWall.x / shBayW);
+          float shId = floor(vWall.x / shBayW);
+          float shHas = step(.42, hash12(vec2(shId, seed * 11.3)));
+          float shX = smoothstep(.16 - fwWall.x / shBayW, .16 + fwWall.x / shBayW, shFx)
+                    * (1. - smoothstep(.84 - fwWall.x / shBayW, .84 + fwWall.x / shBayW, shFx));
+          float shY = smoothstep(.04 - fwWall.y, .10 + fwWall.y, vy)
+                    * (1. - smoothstep(2.22 - fwWall.y, 2.30 + fwWall.y, vy));
+          float shMask = shX * shY * shHas * cornerKeep * wallDetailFade;
+          if (shMask > .01) {
+            float slatFade = 1. - smoothstep(.12, .28, fwWall.y / .11);
+            float slatWave = sin(vy * 57.12);
+            vec3 shutterCol = mix(C_CONC_MID, C_SIDING_GREIGE, .52) * (.86 + .09 * slatWave * slatFade);
+            float boxTop = smoothstep(2.04 - fwWall.y, 2.16 + fwWall.y, vy);
+            shutterCol = mix(shutterCol, C_CONC_DARK, boxTop * .42);
+            albedo = mix(albedo, shutterCol, shMask);
+            ao *= mix(1., mix(.76, .52, boxTop), shMask);
+            reliefY += cos(vy * 57.12) * .12 * slatFade * shMask - .24 * boxTop * shMask;
+          }
+        }
+        if (H >= 4.0) {
+          float clY0 = H - 1.45;
+          float clY1 = H - .62;
           float clFwY = max(fwWall.y, .02);
           float clY = smoothstep(clY0 - clFwY, clY0 + clFwY, vy)
                     * (1. - smoothstep(clY1 - clFwY, clY1 + clFwY, vy));
-          float clX = smoothstep(.14, .22, fract(vWall.x / 3.4)) * (1. - smoothstep(.78, .86, fract(vWall.x / 3.4)));
+          float clFx = fract(vWall.x / 3.4);
+          float clX = smoothstep(.14, .22, clFx) * (1. - smoothstep(.78, .86, clFx));
           float clMask = clY * mix(clX, .65, smoothstep(.20, .50, fwWall.x / 3.4)) * cornerKeep;
-          albedo = mix(albedo, C_WIN_DAY * 1.1, clMask);
+          vec3 clGlass = mix(C_WIN_DAY * 1.35, mix(uHorizon, uZenith, .35) * .42, .45 * skyHint);
+          albedo = mix(albedo, clGlass, clMask);
+          glassSpecMask = max(glassSpecMask, clMask * .65);
           ao *= mix(1., .52, clMask);
         }
       } else if (isMachiya) {
-        // Historic Kyomachiya (京町家): smooth plaster/juraku upper story, fine 1F koshi ONLY on long facade(s), hisashi band
-        vec3 upperWall = baseWall;
+        // Historic Kyomachiya (京町家): organic plaster/juraku upper story, fine 1F koshi, hisashi micro-relief
+        float plasterGrain = .94 + .12 * vnoise(vec2(vWall.x * .65, vy * .75) + seed * 23.1);
+        vec3 upperWall = baseWall * mix(1., plasterGrain, wallDetailFade);
         albedo = upperWall * mix(.94, 1.04, hNorm);
         vec3 timber = r3 > .42 ? C_WOOD_CHARRED : C_WOOD_AGED;
         vec3 slatWood = mix(C_WOOD_AGED, C_WOOD_CEDAR, .36);
@@ -1250,9 +1319,11 @@ ${allowDiscard ? `
         shadeFwv = vec2(fwv.x * .20, fwv.y);
         shadeFw = max(fw, .38);
 
-        // Subtle stone base plinth (基礎石, 0.26 m)
+        // Subtle stone base plinth (基礎石, 0.26 m) + timber corner pillar accent (通し柱)
         float stonePlinth = 1. - smoothstep(.22 - fwWall.y, .28 + fwWall.y, vy);
         albedo = mix(albedo, mix(C_FOUNDATION, C_CONC_DARK, .42), stonePlinth);
+        float cornerPost = (1. - smoothstep(.14, .22 + fwWall.x * .5, edgeMargin)) * step(.26, vy) * wallDetailFade;
+        albedo = mix(albedo, timber, cornerPost * .62);
 
         float has2F = step(4.2, eave);
         float in1F = smoothstep(.22 - fwWall.y, .28 + fwWall.y, vy) * (1. - smoothstep(2.52 - fwWall.y, 2.62 + fwWall.y, vy));
@@ -1296,35 +1367,40 @@ ${allowDiscard ? `
               signedEmit = litShop * openGap * .85 * nightOn;
             }
             groundCol = mix(timber, koshiCol, koshiMask);
-            groundAo = mix(.92, mix(.62, .86, max(bar, kick)), koshiMask);
+            groundAo = mix(.92, mix(.58, .86, max(bar, kick)), koshiMask);
             albedo = mix(albedo, groundCol, in1F);
             ao *= mix(1., groundAo, in1F);
+            reliefX += (sf - .5) * .28 * (1. - slatTiny) * koshiMask * in1F;
           }
 
-          // Thin projecting / shaded eaves band (下屋庇) between 1F and 2F (y ≈ 2.55–2.86 m)
+          // Thin projecting / shaded eaves band (下屋庇) between 1F and 2F (y ≈ 2.55–2.86 m) with micro-normal slope
           if (has2F > .5) {
             float hisashiFade = 1. - smoothstep(.25, .75, fwWall.y / .30);
             float hisashiRoof = smoothstep(2.60 - fwWall.y, 2.66 + fwWall.y, vy)
                               * (1. - smoothstep(2.84 - fwWall.y, 2.90 + fwWall.y, vy)) * hisashiFade;
-            float hisashiShade = smoothstep(2.34 - fwWall.y, 2.46 + fwWall.y, vy)
+            float hisashiShade = smoothstep(2.30 - fwWall.y, 2.46 + fwWall.y, vy)
                                * (1. - smoothstep(2.58 - fwWall.y, 2.64 + fwWall.y, vy)) * hisashiFade;
             albedo = mix(albedo, mix(C_TILE_BASE, C_TILE_RIDGE, .42), hisashiRoof);
-            ao *= 1. - .28 * hisashiShade;
+            ao *= 1. - .34 * hisashiShade;
+            reliefY += .32 * hisashiRoof - .30 * hisashiShade;
           }
         } else {
-          // Side / party walls: quiet plaster or traditional charred-wood wainscot skirt (no koshi wrap!)
-          if (r4 < .42) {
-            float skirt = smoothstep(.24 - fwWall.y, .30 + fwWall.y, vy) * (1. - smoothstep(1.80 - fwWall.y, 1.90 + fwWall.y, vy));
-            albedo = mix(albedo, timber, skirt * .92);
+          // Side / party walls: plaster + charred-wood wainscot skirt (腰板) + vertical board joints
+          if (r4 < .58) {
+            float skirt = smoothstep(.24 - fwWall.y, .30 + fwWall.y, vy) * (1. - smoothstep(1.85 - fwWall.y, 1.95 + fwWall.y, vy));
+            float plankFade = 1. - smoothstep(.12, .28, fwWall.x / .22);
+            float plankS = 1. + sin(vWall.x * 28.56) * .055 * plankFade;
+            albedo = mix(albedo, timber * plankS, skirt * .92);
+            reliefX += cos(vWall.x * 28.56) * .14 * plankFade * skirt;
           }
         }
 
         // Upper story (2F): quiet horizontal 虫籠窓 (mushiko-mado) or dark-framed horizontal shoji sliding windows
         float upperH = eave - 2.92;
-        if (upperH >= 1.35) {
-          float winY0 = 2.92 + clamp(upperH * .26, .32, .82);
-          float winY1 = min(eave - .40, winY0 + clamp(upperH * .42, .68, .98));
-          if (winY1 - winY0 >= .55) {
+        if (upperH >= 1.25) {
+          float winY0 = 2.92 + clamp(upperH * .24, .30, .80);
+          float winY1 = min(eave - .36, winY0 + clamp(upperH * .44, .68, .98));
+          if (winY1 - winY0 >= .52) {
             float bayW = 2.85;
             float gx = vWall.x / bayW;
             float bxId = floor(gx);
@@ -1336,14 +1412,15 @@ ${allowDiscard ? `
 
             float wx = smoothstep(.17 - fwx, .17 + fwx, fx) * (1. - smoothstep(.83 - fwx, .83 + fwx, fx));
             float wy = smoothstep(winY0 - fwWall.y, winY0 + fwWall.y, vy) * (1. - smoothstep(winY1 - fwWall.y, winY1 + fwWall.y, vy));
-            float bayExists = step(isLongFace ? .38 : .74, hash12(vec2(bxId, 1.) + seed * 7.3));
-            float winMask = mix(wx, .58, tinyX) * wy * mix(bayExists, isLongFace ? .55 : .22, max(tinyX, tinyY)) * cornerKeep;
+            float bayExists = step(isLongFace ? .32 : .56, hash12(vec2(bxId, 1.) + seed * 7.3));
+            float winMask = mix(wx, .58, tinyX) * wy * mix(bayExists, isLongFace ? .60 : .36, max(tinyX, tinyY)) * cornerKeep;
 
             if (winMask > .001) {
               bool isMushiko = fract(seed * 37.3) < .46;
               float winNormY = clamp((vy - winY0) / max(winY1 - winY0, .01), 0., 1.);
               float paneJitter = .90 + .20 * hash12(vec2(bxId, 1.) + seed * 19.3);
-              vec3 dayPane = C_WIN_DAY * paneJitter + mix(uHorizon, uMid, .45) * (.035 * skyHint);
+              vec3 skyTintM = mix(uHorizon * .32 + vec3(.04, .055, .075), mix(uHorizon, uZenith, .35) * .45 + vec3(.035, .06, .095), smoothstep(.15, .90, winNormY));
+              vec3 dayPane = mix(C_WIN_DAY * 1.4, skyTintM, .48 * skyHint) * paneJitter + mix(uHorizon, uMid, .45) * (.04 * skyHint);
               vec3 paneCol = dayPane;
               float frameCov = 0.;
 
@@ -1369,49 +1446,81 @@ ${allowDiscard ? `
               float rate = max(uLit, .22) * .44 * awake;
               float litRoom = step(hash12(vec2(bxId, 1.) * vec2(1.7, 3.1) + seed * 31.3), rate);
               float glassCov = winMask * (1. - frameCov);
-              if (!isMushiko) glassSpecMask = glassCov * .75;
+              if (!isMushiko) glassSpecMask = glassCov * .85;
               if (uCity > .02 && litRoom > .5 && (glassCov > .30 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
                 paneCol = mix(paneCol, C_WIN_WARM * .92, smoothstep(.05, .40, uCity) * (1. - frameCov));
                 signedEmit = litRoom * glassCov * .92 * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
               }
               albedo = mix(albedo, paneCol, winMask);
-              ao *= mix(1., winNormY > .72 ? .52 : .64, winMask);
+              ao *= mix(1., winNormY > .74 ? .44 : .62, winMask);
+              reliefY += (winNormY < .14 ? .22 : (winNormY > .84 ? -.24 : 0.)) * winMask * (1. - tinyY);
             }
           }
         }
       } else if (isModernHouse) {
-        // Modern Japanese Detached House (現代の一軒家・戸建て)
-        // Preserve tactile siding/mortar texture while keeping vertical seams refined
+        // Modern Japanese Detached House (現代の一軒家・戸建て): tactile KMEW siding / Galvalume / stucco + recessed windows
         shadeUv = vec2(voxelUv.x * .38, voxelUv.y);
         shadeFwv = vec2(fwv.x * .38, fwv.y);
         shadeFw = max(fw, .26);
 
-        // Two-tone option (~30% of light-walled 2F+ houses): darker 1F charcoal/greige + light 2F ivory/warm
-        bool isTwoTone = r1 < .84 && r4 < .30 && eave > 4.4;
+        // Two-tone option (~34% of light-walled 2F+ houses): darker 1F charcoal/greige + light 2F ivory/warm
+        bool isTwoTone = r1 < .84 && r4 < .34 && eave > 4.4;
         vec3 lowerWall = isTwoTone ? mix(C_SIDING_CHAR, C_SIDING_GREIGE, r3 * .48) : baseWall;
         float split2F = smoothstep(2.62 - fwWall.y, 2.70 + fwWall.y, vy);
-        vec3 wallCol = mix(lowerWall, baseWall, split2F) * mix(.94, 1.03, hNorm) * (1. + lapWave);
+        float houseWeather = .94 + .12 * vnoise(vec2(vWall.x * .42, vy * .55) + seed * 19.7);
+        vec3 wallCol = mix(lowerWall, baseWall, split2F) * mix(.93, 1.04, hNorm) * mix(1., houseWeather, wallDetailFade);
+
+        // Distinct Japanese modern exterior cladding with micro-normal relief (Nyquist-filtered)
+        float cladType = fract(seed * 61.73);
+        if (cladType < .58) {
+          // Horizontal KMEW ceramic siding courses (0.36 m) + vertical panel joints (1.82 m)
+          float sidFwY = fwWall.y / .36;
+          float sidFadeY = 1. - smoothstep(.14, .34, sidFwY);
+          float sidF = fract(vy / .36);
+          float courseGroove = (1. - smoothstep(.05, .14 + sidFwY, sidF)) * sidFadeY;
+          float panelJointX = (1. - smoothstep(.02, .05 + fwWall.x / 1.82, min(fract(vWall.x / 1.82), 1. - fract(vWall.x / 1.82))))
+                            * (1. - smoothstep(.14, .38, fwWall.x / 1.82));
+          wallCol *= (1. + lapWave - .09 * courseGroove - .06 * panelJointX);
+          reliefY += (smoothstep(.04, .16, sidF) * (1. - smoothstep(.16, .30, sidF)) * .22 - courseGroove * .18) * sidFadeY;
+        } else if (cladType < .82) {
+          // Vertical Galvalume standing-seam steel cladding (0.36 m ribs)
+          float galvFw = fwWall.x / .36;
+          float galvFade = 1. - smoothstep(.12, .32, galvFw);
+          float galvP = vWall.x * 17.453;
+          wallCol *= 1. + sin(galvP) * .055 * galvFade;
+          reliefX += cos(galvP) * .18 * galvFade;
+        } else {
+          // Textured matte mortar/stucco with subtle vertical rainwater weathering under eaves
+          float stuccoN = vnoise(vec2(vWall.x * 1.6, vy * 1.6) + seed * 7.1);
+          wallCol *= 1. + (stuccoN - .5) * .07 * wallDetailFade;
+        }
 
         // Crisp eave overhang cast shadow ONLY on pitched eaves (hipped walls or gabled long eaves, never flat roofs or flush gable ends)
         float roofType = floor(faceBits * .5 + .01);
         float hasEaveOverhang = step(1.5, roofType) + step(.5, roofType) * (1. - step(1.5, roofType)) * (isLongFace ? 1. : 0.);
-        float eaveShadow = smoothstep(eave - .52 - fwWall.y, eave - .04 + fwWall.y, vy) * step(vy, eave + .1) * hasEaveOverhang;
-        ao *= 1. - .34 * eaveShadow;
+        float eaveShadow = smoothstep(eave - .58 - fwWall.y, eave - .04 + fwWall.y, vy) * step(vy, eave + .1) * hasEaveOverhang;
+        ao *= 1. - .38 * eaveShadow;
+        reliefY -= .20 * eaveShadow;
 
-        // Subtle horizontal trim strip (幕板) at two-tone transition
+        // Subtle horizontal trim strip (幕板) at two-tone transition with micro-normal lip & cast shadow
         if (isTwoTone) {
           float trimFade = 1. - smoothstep(.25, .70, fwWall.y / .14);
           float trimBand = smoothstep(2.58 - fwWall.y, 2.63 + fwWall.y, vy)
                          * (1. - smoothstep(2.69 - fwWall.y, 2.74 + fwWall.y, vy)) * trimFade;
-          wallCol = mix(wallCol, mix(C_SIDING_CHAR, C_CONC_MID, .45), trimBand * .75);
+          float trimSh = smoothstep(2.46 - fwWall.y, 2.54 + fwWall.y, vy)
+                       * (1. - smoothstep(2.57 - fwWall.y, 2.61 + fwWall.y, vy)) * trimFade;
+          wallCol = mix(wallCol, mix(C_SIDING_CHAR, C_CONC_MID, .45), trimBand * .78);
+          ao *= 1. - .20 * trimSh;
+          reliefY += .24 * trimBand - .18 * trimSh;
         }
 
         // Concrete foundation plinth (基礎, bottom 0.48 m) + crisp water-drip flashing (水切り)
         float foundMask = 1. - smoothstep(.46 - fwWall.y, .50 + fwWall.y, vy);
-        vec3 foundCol = C_FOUNDATION * mix(.88, 1.0, smoothstep(0., .28, vy));
+        vec3 foundCol = C_FOUNDATION * mix(.86, 1.0, smoothstep(0., .28, vy));
         albedo = mix(wallCol, foundCol, foundMask);
         float dripLine = smoothstep(.44 - fwWall.y, .48 + fwWall.y, vy) * (1. - smoothstep(.50 - fwWall.y, .55 + fwWall.y, vy));
-        ao *= 1. - .15 * dripLine * (1. - smoothstep(.20, .60, fwWall.y / .12));
+        ao *= 1. - .18 * dripLine * (1. - smoothstep(.20, .60, fwWall.y / .12));
+        reliefY += .16 * dripLine * wallDetailFade;
 
         // Story grid checked strictly against ACTUAL eave height (eave = H - rh * 0.5)
         float storyH = 2.65;
@@ -1419,39 +1528,42 @@ ${allowDiscard ? `
         float fi = floor(max(0., yRel) / storyH);
         float fyM = mod(max(0., yRel), storyH);
 
-        // Optional 2F recessed balcony (ベランダ) on sunny front long facade (~38% of 2F+ modern BoxBuilding houses)
-        bool hasBalcony = vAux.w < 60. && isLongFace && nLoc.z > .5 && fract(seed * 89.31) < .38 && eave >= 5.25;
-        float balHalfW = min(max(vAux.w - .65, 0.), 2.15);
-        float balTop = min(2.04, eave - (.48 + storyH) - .30);
+        // 2F recessed balcony (ベランダ) on front long facade (supports both BoxBuilding & PolyBuilding houses!)
+        bool hasBalcony = isLongFace && (vAux.w > 60. || nLoc.z > .5) && fract(seed * 89.31) < .46 && eave >= 5.10;
+        float balCoordX = vAux.w < 60. ? vAux.x : (fract(vWall.x / 6.4) - .5) * 6.4;
+        float balHalfW = vAux.w < 60. ? min(max(vAux.w - .65, 0.), 2.15) : 2.05;
+        float balTop = min(2.04, eave - (.48 + storyH) - .24);
         float balMask = 0.;
-        if (hasBalcony && balHalfW > .95 && balTop > 1.70 && abs(fi - 1.) < .5) {
-          float balX = smoothstep(-balHalfW - fwWall.x, -balHalfW + fwWall.x, vAux.x)
-                     * (1. - smoothstep(balHalfW - fwWall.x, balHalfW + fwWall.x, vAux.x));
+        if (hasBalcony && balHalfW > .95 && balTop > 1.65 && abs(fi - 1.) < .5) {
+          float balX = smoothstep(-balHalfW - fwWall.x, -balHalfW + fwWall.x, balCoordX)
+                     * (1. - smoothstep(balHalfW - fwWall.x, balHalfW + fwWall.x, balCoordX)) * cornerKeep;
           float balY = smoothstep(.02 - fwWall.y, .08 + fwWall.y, fyM)
                      * (1. - smoothstep(balTop - .06 - fwWall.y, balTop + fwWall.y, fyM));
           balMask = balX * balY;
           if (balMask > .001) {
-            float wallPanel = 1. - smoothstep(1.08 - fwWall.y, 1.14 + fwWall.y, fyM);
-            float coping = smoothstep(1.06 - fwWall.y, 1.10 + fwWall.y, fyM)
-                         * (1. - smoothstep(1.14 - fwWall.y, 1.19 + fwWall.y, fyM));
-            vec3 panelCol = mix(baseWall, r3 > .5 ? C_SIDING_CHAR : C_SIDING_IVORY, .26);
-            vec3 alcoveGlass = C_WIN_DAY * .85 + mix(uHorizon, uMid, .45) * (.025 * skyHint);
+            float wallPanel = 1. - smoothstep(1.06 - fwWall.y, 1.12 + fwWall.y, fyM);
+            float coping = smoothstep(1.04 - fwWall.y, 1.09 + fwWall.y, fyM)
+                         * (1. - smoothstep(1.13 - fwWall.y, 1.18 + fwWall.y, fyM));
+            float alcTopSh = smoothstep(balTop - .36 - fwWall.y, balTop - .06 + fwWall.y, fyM) * (1. - wallPanel);
+            vec3 panelCol = mix(baseWall, r3 > .5 ? C_SIDING_CHAR : C_SIDING_IVORY, .32);
+            vec3 alcoveGlass = mix(C_WIN_DAY * 1.2, mix(uHorizon, uZenith, .35) * .42, .45 * skyHint);
             float awakeB = step(.16, fract(seed * 5.31));
             float litB = step(hash12(vec2(3.7, 1.3) + seed * 31.3), max(uLit, .22) * .45 * awakeB);
             float alcoveCov = balMask * (1. - wallPanel) * (1. - coping);
-            glassSpecMask = alcoveCov * .65;
+            glassSpecMask = alcoveCov * .78;
             if (uCity > .02 && litB > .5 && alcoveCov > .30) {
               alcoveGlass = mix(alcoveGlass, C_WIN_WARM, smoothstep(.05, .40, uCity));
               signedEmit = litB * alcoveCov * .88 * nightOn;
             }
             vec3 balCol = mix(alcoveGlass, panelCol, wallPanel);
-            balCol = mix(balCol, C_CONC_LIGHT * .85, coping * (1. - smoothstep(.18, .55, fwWall.y / .12)));
+            balCol = mix(balCol, C_CONC_LIGHT * .92, coping * (1. - smoothstep(.18, .55, fwWall.y / .12)));
             albedo = mix(albedo, balCol, balMask);
-            ao *= mix(1., mix(.50, .94, wallPanel), balMask);
+            ao *= mix(1., mix(mix(.48, .32, alcTopSh), .92, wallPanel), balMask);
+            reliefY += (coping * .32 - alcTopSh * .28) * balMask * wallDetailFade;
           }
         }
 
-        // Japanese horizontal sliding windows (引き違い窓): ~1.54 m wide x 1.08 m tall with satin aluminum sash + center mullion
+        // Japanese horizontal sliding windows (引き違い窓): framed aluminum sash + lintel overhang shadow + bright sunlit sill
         if (vy >= .48 && balMask < .5) {
           float bayW = 2.90;
           float gx = vWall.x / bayW;
@@ -1465,30 +1577,40 @@ ${allowDiscard ? `
           float bayRand = hash12(bayId + seed * 7.3);
 
           // Patio full-height sliding window (掃き出し窓) on select 1F long-facade bays; standard horizontal sliding elsewhere
-          bool isPatio = isLongFace && fi < .5 && fract(bayRand * 19.7) < .24;
-          float wHalf = isLongFace ? .265 : .205; // 1.54 m wide on long facade, 1.19 m wide on narrow side wall
+          bool isPatio = isLongFace && fi < .5 && fract(bayRand * 19.7) < .26;
+          float wHalf = isLongFace ? .270 : .215; // 1.57 m wide on long facade, 1.25 m wide on side wall
           float yLo = isPatio ? .22 : .70;
           float yHi = isPatio ? 1.80 : (isLongFace ? 1.78 : 1.66);
           float winHeadAbs = .48 + fi * storyH + yHi;
-          float fitsUnderEave = step(winHeadAbs + .35, eave);
+          float fitsUnderEave = step(winHeadAbs + .20, eave);
 
           float wx = smoothstep((.5 - wHalf) - fwx, (.5 - wHalf) + fwx, fx)
                    * (1. - smoothstep((.5 + wHalf) - fwx, (.5 + wHalf) + fwx, fx));
           float wy = smoothstep(yLo - fwWall.y, yLo + fwWall.y, fyM)
                    * (1. - smoothstep(yHi - fwWall.y, yHi + fwWall.y, fyM));
-          float bayProb = isLongFace ? .72 : .46;
+          float bayProb = isLongFace ? .82 : .64;
           float bayHasWin = step(1. - bayProb, bayRand);
-          float winAvgX = isLongFace ? .54 : .42;
-          float winAvgY = isLongFace ? .42 : .38;
-          float winMask = mix(wx, winAvgX, tinyX) * mix(wy, winAvgY, tinyY)
-                        * mix(bayHasWin, bayProb, max(tinyX, tinyY))
-                        * fitsUnderEave * cornerKeep * (1. - balMask);
+          float winAvgX = isLongFace ? .55 : .44;
+          float winAvgY = isLongFace ? .43 : .39;
+          float bayPresent = mix(bayHasWin, bayProb, max(tinyX, tinyY)) * fitsUnderEave * cornerKeep * (1. - balMask);
+          float winMask = mix(wx, winAvgX, tinyX) * mix(wy, winAvgY, tinyY) * bayPresent;
+
+          // Subtle architectural exterior sill ledge & under-sill shadow right below each house window
+          if (bayPresent > .1 && tinyY < .55) {
+            float sillLip = smoothstep(yLo - .10 - fwWall.y, yLo - .06 + fwWall.y, fyM)
+                          * (1. - smoothstep(yLo - .01 - fwWall.y, yLo + .02 + fwWall.y, fyM)) * wx * bayPresent * (1. - tinyY);
+            float sillDrop = smoothstep(yLo - .19 - fwWall.y, yLo - .12 + fwWall.y, fyM)
+                           * (1. - smoothstep(yLo - .10 - fwWall.y, yLo - .06 + fwWall.y, fyM)) * wx * bayPresent * (1. - tinyY);
+            albedo = mix(albedo, mix(C_CONC_LIGHT, C_SIDING_IVORY, .45), sillLip * .65);
+            ao *= 1. - .20 * sillDrop;
+            reliefY += .28 * sillLip - .14 * sillDrop;
+          }
 
           if (winMask > .001) {
             float winNormY = clamp((fyM - yLo) / max(yHi - yLo, .01), 0., 1.);
             float fwWinY = fwWall.y / max(yHi - yLo, .5);
-            float sashW = .028; // ~0.08 m architectural bronze/charcoal aluminum sash frame
-            float sashH = .070;
+            float sashW = .032; // crisp architectural anodized aluminum sash frame
+            float sashH = .078;
             float borderX = (1. - smoothstep((.5 - wHalf + sashW) - fwx, (.5 - wHalf + sashW) + fwx, fx))
                           + smoothstep((.5 + wHalf - sashW) - fwx, (.5 + wHalf - sashW) + fwx, fx);
             float borderY = (1. - smoothstep(sashH - fwWinY, sashH + fwWinY, winNormY))
@@ -1497,10 +1619,14 @@ ${allowDiscard ? `
             float frameCov = clamp(max(max(borderX, borderY) * (1. - max(tinyX, tinyY)), mull), 0., 1.);
 
             vec3 sashCol = r1 >= .72 && r2 <= .55
-              ? C_CONC_DARK * 1.05
-              : mix(C_CONC_DARK, C_SIDING_GREIGE, .42);
+              ? C_CONC_DARK * 1.15
+              : mix(C_CONC_LIGHT, C_SIDING_GREIGE, .48);
             float paneJitter = .88 + .24 * hash12(bayId + seed * 19.3);
-            vec3 dayGlass = C_WIN_DAY * paneJitter + mix(uHorizon, uMid, .45) * (.022 * skyHint);
+            vec3 skyTintH = mix(uHorizon * .32 + vec3(.045, .062, .085), mix(uHorizon, uZenith, .38) * .48 + vec3(.04, .072, .118), smoothstep(.12, .92, winNormY));
+            vec3 dayGlass = mix(C_WIN_DAY * 1.45, skyTintH, .56 * skyHint) * paneJitter + mix(uHorizon, uMid, .45) * (.044 * skyHint);
+            // Subtle drawn curtain / interior shade on select daytime house windows
+            float hasCurtain = step(.56, fract(bayRand * 31.1)) * (1. - max(tinyX, tinyY));
+            dayGlass = mix(dayGlass, mix(vec3(.24, .23, .21), vec3(.32, .30, .27), fract(bayRand * 7.7)), hasCurtain * .36 * smoothstep(.20, .85, abs(fx - .5) / max(wHalf, .05)));
 
             float awake = step(.16, fract(seed * 5.31));
             float rate = max(uLit, .22) * .46 * awake;
@@ -1509,29 +1635,102 @@ ${allowDiscard ? `
             float litRoom = step(hash12(floor(bayId / k0) * vec2(1.7, 3.1) + seed * 31.3), rate);
             vec3 glassCol = dayGlass;
             float glassCov = winMask * (1. - frameCov);
-            glassSpecMask = glassCov * .78;
+            glassSpecMask = glassCov * .92;
             if (uCity > .02 && litRoom > .5 && (glassCov > .32 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
               glassCol = mix(dayGlass, C_WIN_WARM, smoothstep(.05, .40, uCity));
               signedEmit = litRoom * glassCov * .95 * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
             }
 
             vec3 winFinal = mix(glassCol, sashCol, frameCov);
+            float lintelSh = smoothstep(.74, .96, winNormY) * (1. - frameCov);
             albedo = mix(albedo, winFinal, winMask);
-            ao *= mix(1., mix(winNormY > .74 ? .40 : .52, .80, frameCov), winMask);
+            ao *= mix(1., mix(mix(.58, .34, lintelSh), .84, frameCov), winMask);
+            reliefY -= .26 * lintelSh * winMask * (1. - tinyY);
           }
         }
       } else {
-        // Urban concrete / apartment / shop / office / hotel facades (with directional fw anti-aliasing)
+        // Urban concrete / apartment / shop / office / hotel facades (architectural materials + micro-normals + recessed balconies & framed glass)
         curtain = curtainWall(use, seed, H);
         float ribbon = (1. - curtain) * step(.46, fract(seed * 41.9));
-        float podiumH = min(H * .46, 4.2 + 2. * r3);
-        float crownH = min(H * .20, 1.6 + 1.4 * r4);
+        float podiumH = min(H * .44, 4.0 + 1.8 * r3);
+        // Compact architectural roof parapet (0.75-1.40 m) so 3-4 story buildings keep upper-story windows instead of giant blank slabs
+        float crownH = min(H * .11, .75 + .65 * r4);
         float aa = clamp(.5 * fwWall.y, .04, 1.5);
         float podium = 1. - smoothstep(podiumH - aa, podiumH + aa, vy);
         float crown = smoothstep(H - crownH - aa, H - crownH + aa, vy);
-        float recess = smoothstep(H - crownH - .65 - aa, H - crownH - .45 + aa, vy) * (1. - crown);
-        albedo = baseWall * mix(.88, 1.09, hNorm) * (1. - .27 * podium - .32 * recess);
-        albedo = mix(albedo, mix(baseWall, C_CONC_LIGHT, .38) * 1.12, crown);
+        float recess = smoothstep(H - crownH - .42 - aa, H - crownH - .24 + aa, vy) * (1. - crown);
+        albedo = baseWall * mix(.88, 1.09, hNorm) * (1. - .24 * podium - .30 * recess);
+        albedo = mix(albedo, mix(baseWall, C_CONC_LIGHT, .40) * 1.12, crown);
+
+        // 4 Authentic Japanese urban facade finishes (Nyquist-filtered via fwWall so zero distant shimmer)
+        if (curtain < .5 && wallDetailFade > .01) {
+          float matPick = fract(seed * 67.19);
+          float weatherN = vnoise(vec2(vWall.x * .30, vy * .42) + seed * 31.3);
+          // Subtle parapet & cornice rainwater weathering streak (雨だれ)
+          float rainStreak = smoothstep(.32, .82, vnoise(vec2(vWall.x * 1.15, vy * .12) + seed * 9.7))
+                           * smoothstep(H - crownH - 1.6, H - crownH, vy) * (1. - crown);
+          albedo *= (.93 + .14 * weatherN) * (1. - .11 * rainStreak * wallDetailFade);
+          if (matPick < .40) {
+            // (1) Japanese 2-cho-gake ceramic facade tile grid (外壁タイル) with staggered brick bond & mortar joints
+            float tileH = .15;
+            float tileW = .42;
+            float tFwX = fwWall.x / tileW;
+            float tFwY = fwWall.y / tileH;
+            float tFade = (1. - smoothstep(.14, .36, tFwX)) * (1. - smoothstep(.14, .36, tFwY));
+            if (tFade > .01) {
+              float tRow = floor(vy / tileH);
+              float tX = vWall.x / tileW + mod(tRow, 2.) * .5;
+              float tCol = floor(tX);
+              vec2 tF = vec2(fract(tX), fract(vy / tileH));
+              float mortarX = 1. - smoothstep(.04, .11 + tFwX, min(tF.x, 1. - tF.x));
+              float mortarY = 1. - smoothstep(.07, .17 + tFwY, min(tF.y, 1. - tF.y));
+              float mortar = max(mortarX, mortarY) * tFade;
+              float tVar = (hash12(vec2(tCol, tRow) + seed * 13.7) - .5) * .12 * tFade;
+              albedo = mix(albedo * (1. + tVar), mix(albedo, C_CONC_DARK, .46), mortar * .72);
+              reliefY += (tF.y < .16 ? .16 : (tF.y > .84 ? -.14 : 0.)) * tFade;
+            }
+          } else if (matPick < .70) {
+            // (2) Architectural exposed RC formwork panels (打ち放しコンクリート / PCaパネル) + P-cone tie dots
+            float pW = 1.80;
+            float pH = .90;
+            float pFwX = fwWall.x / pW;
+            float pFwY = fwWall.y / pH;
+            float pFade = (1. - smoothstep(.14, .38, pFwX)) * (1. - smoothstep(.14, .38, pFwY));
+            if (pFade > .01) {
+              vec2 pId = floor(vec2(vWall.x / pW, vy / pH));
+              vec2 pF = fract(vec2(vWall.x / pW, vy / pH));
+              float jX = 1. - smoothstep(.014, .038 + pFwX, min(pF.x, 1. - pF.x));
+              float jY = 1. - smoothstep(.022, .052 + pFwY, min(pF.y, 1. - pF.y));
+              float joint = max(jX, jY) * pFade;
+              float panelShift = (hash12(pId + seed * 29.1) - .5) * .09 * pFade;
+              // Subtle formwork P-cone tie holes at (0.25, 0.5) and (0.75, 0.5)
+              vec2 tieD = vec2(abs(fract(pF.x * 2.) - .5) * (pW * .5), (pF.y - .5) * pH);
+              float tieHole = (1. - smoothstep(.032, .062 + max(fwWall.x, fwWall.y), length(tieD))) * pFade;
+              albedo = mix(albedo * (1. + panelShift), C_CONC_DARK, clamp(joint * .52 + tieHole * .42, 0., .65));
+              reliefY += (pF.y < .06 ? .16 : (pF.y > .94 ? -.14 : 0.)) * pFade;
+              reliefX += (pF.x < .04 ? .12 : (pF.x > .96 ? -.12 : 0.)) * pFade;
+            }
+          } else if (matPick < .88) {
+            // (3) Vertical ALC / architectural stone panel cladding (0.60 m modules)
+            float aW = .60;
+            float aFw = fwWall.x / aW;
+            float aFade = 1. - smoothstep(.14, .38, aFw);
+            if (aFade > .01) {
+              float aId = floor(vWall.x / aW);
+              float aF = fract(vWall.x / aW);
+              float aJoint = (1. - smoothstep(.025, .065 + aFw, min(aF, 1. - aF))) * aFade;
+              float aShift = (hash12(vec2(aId, seed * 41.3)) - .5) * .08 * aFade;
+              albedo = mix(albedo * (1. + aShift), C_CONC_DARK, aJoint * .45);
+              reliefX += (aF < .08 ? .15 : (aF > .92 ? -.15 : 0.)) * aFade;
+            }
+          } else {
+            // (4) Matte spray-textured stucco (吹付リシン) mineral grain
+            float gNoise = vnoise(vec2(vWall.x * 1.4, vy * 1.4) + seed * 17.3);
+            albedo *= 1. + (gNoise - .5) * .08 * wallDetailFade;
+          }
+        }
+        // Subtle sunlit coping bevel on top of roof parapet + shadow beneath parapet lip
+        reliefY += (smoothstep(H - .16, H - .04, vy) * .22 - recess * .26) * wallDetailFade;
 
         float bayW = abs(use - 2.) < .5 ? 3.0 : 2.5;
         float floorH = (abs(use - 4.) < .5 || H > 26.) ? 3.5 : 3.0;
@@ -1548,53 +1747,146 @@ ${allowDiscard ? `
         bool isUnknownTall = use < .5 && H >= 12.;
         bool commercialFront = !isHouseUse && abs(use - 2.) > .5 && (isShopOrHotel || (isUnknownTall && fract(seed * 11.37) > .34));
 
-        // Anti-aliased horizontal concrete floor spandrel line + subtle structural pilaster rhythm every 2 bays
-        float slabLine = (1. - smoothstep(.08 - fwB.y, .15 + fwB.y, f.y)) * step(1.5, vy) * (1. - tinyY);
+        // Sculptural horizontal concrete floor spandrel ledge + dark underside cast shadow + beveled vertical pilasters
+        float slabLine = (1. - smoothstep(.07 - fwB.y, .14 + fwB.y, f.y)) * step(1.5, vy) * (1. - tinyY);
+        float slabUnderSh = smoothstep(.86 - fwB.y, .96 + fwB.y, f.y) * step(1.5, vy) * (1. - crown) * (1. - tinyY);
         float pilaster = (1. - smoothstep(.045 - fwB.x, .085 + fwB.x, min(f.x, 1. - f.x)))
                        * step(.5, mod(bayId.x, 2.)) * (1. - tinyX) * (1. - curtain);
-        albedo = mix(albedo, mix(albedo, C_CONC_DARK, .34), slabLine);
-        albedo = mix(albedo, mix(albedo, C_CONC_LIGHT, .22), pilaster * .55);
-        ao *= 1. - .16 * slabLine - .08 * pilaster;
+        albedo = mix(albedo, mix(albedo, C_CONC_LIGHT, .36), slabLine * .72);
+        albedo = mix(albedo, mix(albedo, C_CONC_LIGHT, .24), pilaster * .58);
+        ao *= 1. - .12 * slabLine - .26 * slabUnderSh - .08 * pilaster;
+        reliefY += .26 * slabLine - .24 * slabUnderSh;
+        reliefX += (f.x < .10 ? .18 : (f.x > .90 ? -.18 : 0.)) * pilaster;
 
         bool isGroundFloor = vy >= 0. && vy < floorH;
+        bool hasUrbanBalcony = (curtain < .5) && !isGroundFloor && H >= 7.2 && H <= 28.
+                             && (abs(use - 2.) < .5 || (!isShopOrHotel && fract(seed * 59.13) < .52) || (isShopOrHotel && H <= 18. && fract(seed * 59.13) < .24));
+
         if (commercialFront && isGroundFloor) {
           float awningMask = smoothstep(.80 - fwB.y, .84 + fwB.y, f.y) * (1. - tinyY);
-          float shopX = smoothstep(.12 - fwB.x, .12 + fwB.x, f.x) * (1. - smoothstep(.88 - fwB.x, .88 + fwB.x, f.x));
-          float shopY = smoothstep(.14 - fwB.y, .14 + fwB.y, f.y) * (1. - smoothstep(.80 - fwB.y, .80 + fwB.y, f.y));
-          float shopGlass = mix(shopX, .74, tinyX) * mix(shopY, .62, tinyY);
+          float shopX = smoothstep(.10 - fwB.x, .10 + fwB.x, f.x) * (1. - smoothstep(.90 - fwB.x, .90 + fwB.x, f.x));
+          float shopY = smoothstep(.12 - fwB.y, .12 + fwB.y, f.y) * (1. - smoothstep(.80 - fwB.y, .80 + fwB.y, f.y));
+          float shopGlass = mix(shopX, .76, tinyX) * mix(shopY, .64, tinyY);
 
           vec3 shopFrame = mix(C_CONC_DARK, C_WOOD_AGED, .15);
           albedo = mix(shopFrame, fasciaColor(seed), awningMask);
-          ao *= mix(.92, .74, awningMask);
+          ao *= mix(.92, .70, awningMask);
+          reliefY += (.26 * smoothstep(.82, .94, f.y) - .26 * smoothstep(.74, .82, f.y)) * (1. - tinyY);
           if (shopGlass > .001) {
             float shopOn = step(.22, fract(seed * 17.7 + bayId.x * .13));
-            float lobbyDepth = clamp((f.y - .14) / .66, 0., 1.);
-            float lobbyU = clamp((f.x - .12) / .76, 0., 1.);
+            float lobbyDepth = clamp((f.y - .12) / .68, 0., 1.);
+            float lobbyU = clamp((f.x - .10) / .80, 0., 1.);
             // Warm recessed 1F storefront / office lobby interior with vertical entrance mullions & warm overhead cove
             float entryMull = (1. - smoothstep(.016, .034 + fwB.x, abs(lobbyU - .5))) * (1. - tinyX);
-            vec3 interiorShop = mix(vec3(.095, .078, .062), mix(C_WIN_DAY * .92, vec3(.22, .20, .17), smoothstep(.62, .96, lobbyDepth)), smoothstep(.18, .85, lobbyDepth));
-            vec3 glassCol = mix(interiorShop + mix(uHorizon, uMid, .45) * (.072 * skyHint), shopFrame, entryMull * .75);
-            glassSpecMask = shopGlass * (1.15 - .65 * entryMull);
+            vec3 interiorShop = mix(vec3(.095, .078, .062), mix(C_WIN_DAY * 1.1, vec3(.24, .22, .19), smoothstep(.58, .95, lobbyDepth)), smoothstep(.18, .85, lobbyDepth));
+            vec3 glassCol = mix(interiorShop + mix(uHorizon, uMid, .45) * (.085 * skyHint), shopFrame, entryMull * .75);
+            glassSpecMask = shopGlass * (1.20 - .65 * entryMull);
             if (uCity > .02 && shopOn > .5 && (shopGlass > .32 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
               float shopCeil = mix(.82, 1.24, smoothstep(.42, .92, lobbyDepth));
               glassCol = mix(glassCol, C_WIN_WARM * shopCeil, smoothstep(.05, .40, uCity) * (1. - entryMull * .7));
               signedEmit = shopOn * shopGlass * (1. - entryMull * .7) * 1.15 * mix(.86, 1.14, lobbyDepth) * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
             }
             albedo = mix(albedo, glassCol, shopGlass);
-            ao *= mix(1., f.y > .64 ? .46 : .62, shopGlass);
+            ao *= mix(1., f.y > .64 ? .44 : .60, shopGlass);
+          }
+        } else if (hasUrbanBalcony && crown < .5 && recess < .5) {
+          // Recessed Japanese RC Apartment / Mansion Balconies (ベランダ・バルコニー):
+          // Concrete floor slab edge + frosted-glass or solid parapet balustrade + deeply shaded recessed patio alcove
+          float validB = step(.45, vy) * (1. - crown) * (1. - recess);
+          float balX = smoothstep(.06 - fwB.x, .10 + fwB.x, f.x) * (1. - smoothstep(.90 - fwB.x, .94 + fwB.x, f.x));
+          float balBay = mix(balX, .82, tinyX) * validB;
+          float slabLip = (1. - smoothstep(.11 - fwB.y, .15 + fwB.y, f.y)) * (1. - tinyY);
+          float railZone = smoothstep(.12 - fwB.y, .16 + fwB.y, f.y) * (1. - smoothstep(.43 - fwB.y, .47 + fwB.y, f.y));
+          float handrail = smoothstep(.42 - fwB.y, .45 + fwB.y, f.y) * (1. - smoothstep(.47 - fwB.y, .50 + fwB.y, f.y)) * (1. - tinyY);
+          float alcoveZone = smoothstep(.46 - fwB.y, .50 + fwB.y, f.y) * (1. - smoothstep(.90 - fwB.y, .94 + fwB.y, f.y));
+          float soffitZone = smoothstep(.88 - fwB.y, .93 + fwB.y, f.y);
+
+          if (balBay > .001) {
+            bool frostedGlassRail = fract(seed * 47.31) < .46;
+            // Balustrade: solid contrasting architectural parapet OR translucent frosted-glass panels with stanchions
+            vec3 solidRailCol = mix(albedo, C_CONC_LIGHT, .28);
+            float stanchion = (1. - smoothstep(.016, .034 + fwB.x, min(abs(f.x - .33), abs(f.x - .67)))) * (1. - tinyX);
+            vec3 frostCol = mix(mix(C_CONC_MID * .72, vec3(.22, .30, .38), .52) + uHorizon * (.08 * skyHint), C_CONC_DARK, stanchion * .82);
+            vec3 railCol = frostedGlassRail ? frostCol : solidRailCol;
+            if (frostedGlassRail) glassSpecMask = max(glassSpecMask, railZone * balBay * (1. - stanchion) * .58);
+
+            // Deeply shaded recessed alcove with aluminum sliding patio doors
+            float roomHash = hash12(bayId + seed * 19.3);
+            paneWobbleSeed = roomHash;
+            float patioMull = (1. - smoothstep(.016, .034 + fwB.x, abs(f.x - .5))) * (1. - tinyX);
+            float patioTopFrame = smoothstep(.84 - fwB.y, .89 + fwB.y, f.y) * (1. - tinyY);
+            float patioFrame = clamp(max(patioMull, patioTopFrame), 0., 1.);
+            float alcNormY = clamp((f.y - .46) / .44, 0., 1.);
+            vec3 alcSky = mix(uHorizon * .24 + vec3(.03, .042, .058), mix(uHorizon, uZenith, .35) * .38 + vec3(.035, .058, .092), alcNormY);
+            vec3 alcGlass = mix(C_WIN_DAY * 1.1, alcSky, .48 * skyHint) * (.90 + .20 * roomHash);
+
+            float awake = step(.16, fract(seed * 5.31));
+            float effLit = max(uLit, .22);
+            float rate = effLit * .56 * awake;
+            float lod = clamp(log2(max(fw * .45, 1.)), 0., 3.);
+            vec2 k0 = vec2(exp2(floor(lod)), 1.);
+            float litRoom = step(hash12(floor(bayId / k0) * vec2(1.7, 3.1) + seed * 31.3), rate);
+            float tempVar = fract(roomHash * 3.71);
+            vec3 warmB = mix(vec3(.96, .42, .12), mix(C_WIN_WARM, vec3(.92, .70, .42), smoothstep(.40, .92, tempVar)), smoothstep(.08, .42, tempVar));
+            float alcGlassCov = alcoveZone * balBay * (1. - patioFrame);
+            glassSpecMask = max(glassSpecMask, alcGlassCov * .85);
+            if (uCity > .02 && litRoom > .5 && (alcGlassCov > .24 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
+              alcGlass = mix(alcGlass, warmB, smoothstep(.05, .40, uCity));
+              signedEmit = litRoom * alcGlassCov * 1.02 * (.86 + .24 * fract(roomHash * 9.37)) * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
+            }
+            vec3 alcoveCol = mix(alcGlass, C_CONC_DARK * 1.1, patioFrame);
+
+            // Composite balcony layers cleanly over wall pier
+            albedo = mix(albedo, mix(albedo, C_CONC_LIGHT, .44), slabLip * balBay);
+            albedo = mix(albedo, railCol, railZone * balBay);
+            albedo = mix(albedo, C_CONC_LIGHT * 1.12, handrail * balBay);
+            albedo = mix(albedo, alcoveCol, alcoveZone * balBay);
+            // Deep recessed overhang shadow inside balcony alcove & under slab soffit
+            ao *= mix(1., .88, railZone * balBay);
+            ao *= mix(1., mix(.48, .32, smoothstep(.58, .92, f.y)), alcoveZone * balBay);
+            ao *= mix(1., .46, soffitZone * balBay);
+            reliefY += (.28 * slabLip + .30 * handrail - .32 * soffitZone) * balBay * (1. - tinyY);
           }
         } else {
-          // Three shaft types: glazed curtain-wall grid, continuous ribbon and punched masonry.
-          float inset = .18 - .145 * curtain - .105 * ribbon;
-          float sill = .30 - .15 * curtain - .04 * ribbon;
+          // Three shaft types: glazed curtain-wall grid, continuous ribbon and punched masonry — ALL with real architectural framing & depth
+          float inset = .17 - .135 * curtain - .095 * ribbon;
+          float sill = .28 - .13 * curtain - .04 * ribbon;
           float head = .84 + .11 * curtain;
           float wx = smoothstep(inset - fwB.x, inset + fwB.x, f.x) * (1. - smoothstep(1. - inset - fwB.x, 1. - inset + fwB.x, f.x));
           float wy = smoothstep(sill - fwB.y, sill + fwB.y, f.y) * (1. - smoothstep(head - fwB.y, head + fwB.y, f.y));
           float valid = step(.45, vy) * (1. - crown) * (1. - recess);
-          float winMask = mix(wx, 1. - 2. * inset, tinyX) * mix(wy, head - sill, tinyY);
-          float mullion = (1. - smoothstep(.009, .023 + fwB.x, abs(f.x - .5))) * (1. - tinyX) * curtain;
-          float cwTransom = (1. - smoothstep(.018, .036 + fwB.y, abs(f.y - (sill + .02)))) * (1. - tinyY) * curtain;
-          winMask *= 1. - .84 * clamp(max(mullion, cwTransom * .85), 0., 1.);
+          float rawWinMask = mix(wx, 1. - 2. * inset, tinyX) * mix(wy, head - sill, tinyY);
+
+          // Exterior architectural concrete/aluminum sill ledge + cast shadow below sill + top lintel reveal shadow (non-curtain)
+          if (curtain < .5 && valid > .5 && tinyY < .65) {
+            float sillLedge = smoothstep(sill - .07 - fwB.y, sill - .04 + fwB.y, f.y)
+                            * (1. - smoothstep(sill - .005 - fwB.y, sill + .015 + fwB.y, f.y)) * wx * (1. - tinyY);
+            float sillCast = smoothstep(sill - .13 - fwB.y, sill - .08 + fwB.y, f.y)
+                           * (1. - smoothstep(sill - .06 - fwB.y, sill - .03 + fwB.y, f.y)) * wx * (1. - tinyY);
+            float lintelLip = smoothstep(head - .01 - fwB.y, head + .02 + fwB.y, f.y)
+                            * (1. - smoothstep(head + .05 - fwB.y, head + .08 + fwB.y, f.y)) * wx * (1. - tinyY);
+            albedo = mix(albedo, mix(albedo, C_CONC_LIGHT, .52), sillLedge * .78);
+            ao *= 1. - .22 * sillCast - .20 * lintelLip;
+            reliefY += .30 * sillLedge - .16 * sillCast - .24 * lintelLip;
+          }
+
+          // Crisp architectural mullions & transoms on BOTH curtain walls AND punched/ribbon windows!
+          float winMask = rawWinMask;
+          float mullion = (1. - smoothstep(.009, .023 + fwB.x, abs(f.x - .5))) * (1. - tinyX) * mix(.85, 1.0, curtain);
+          float cwTransom = (1. - smoothstep(.016, .034 + fwB.y, abs(f.y - (curtain > .5 ? (sill + .02) : mix(sill, head, .68))))) * (1. - tinyY) * mix(.65, 1.0, curtain);
+          // Thin anodized aluminum outer sash border inside punched/ribbon window bays
+          float sashBx = (1. - smoothstep(inset + .028 - fwB.x, inset + .044 + fwB.x, f.x))
+                       + smoothstep(1. - inset - .044 - fwB.x, 1. - inset - .028 + fwB.x, f.x);
+          float sashBy = (1. - smoothstep(sill + .034 - fwB.y, sill + .052 + fwB.y, f.y))
+                       + smoothstep(head - .052 - fwB.y, head - .034 + fwB.y, f.y);
+          float sashFrame = clamp(max(sashBx, sashBy), 0., 1.) * (1. - max(tinyX, tinyY)) * (1. - curtain);
+          float frameMetal = clamp(max(max(mullion, cwTransom * .85), sashFrame), 0., 1.);
+          // Paint subtle metallic sash tone on window frame bars before applying glass interior
+          if (rawWinMask * frameMetal * valid > .01) {
+            vec3 aluFrameCol = mix(C_CONC_DARK * 1.15, C_CONC_MID, .45);
+            albedo = mix(albedo, aluFrameCol, rawWinMask * frameMetal * valid * .82);
+          }
+          winMask *= 1. - .86 * frameMetal;
           float midMask = smoothstep(.30, .95, max(tinyX, tinyY));
           if (midMask > 0.) {
             vec2 macro = macroFacade(g, fwB, curtain);
@@ -1614,7 +1906,7 @@ ${allowDiscard ? `
             // Projects camera ray into each legible window cell to render 3D room ceiling troffers,
             // floor slabs, back wall depth, side partitions & venetian blinds with live horizontal parallax.
             float roomDetail = (1. - midMask) * (1. - max(tinyX, tinyY));
-            float blindDrop = step(.48, fract(roomHash * 7.13)) * mix(.22, .68, fract(roomHash * 13.9));
+            float blindDrop = step(.44, fract(roomHash * 7.13)) * mix(.22, .68, fract(roomHash * 13.9));
             float inBlind = smoothstep(1. - blindDrop - .04, 1. - blindDrop + .02, winNormY) * step(.01, blindDrop) * roomDetail;
             float ceilBand = 0.;
             float floorShade = 0.;
@@ -1623,12 +1915,6 @@ ${allowDiscard ? `
             if (roomDetail > .02) {
               vec3 vDelta = vWorld - cameraPosition;
               vec3 vDirW = vDelta / max(length(vDelta), 1e-4);
-              vec2 wt = vec2(-n.z, n.x);
-              float wtLen = length(wt);
-              vec3 wallT = wtLen > 1e-4 ? vec3(wt.x, 0., wt.y) / wtLen : vec3(1., 0., 0.);
-              // Align horizontal wall tangent with increasing vWall.x across both box faces and arbitrary polygon windings.
-              float tAlign = dot(dWorldX, wallT) * dWallUx + dot(dWorldY, wallT) * dWallUy;
-              if (tAlign < 0.) wallT = -wallT;
               float rvx = dot(vDirW, wallT);
               float rvy = vDirW.y;
               float rvz = max(-dot(vDirW, n), .14);
@@ -1652,11 +1938,19 @@ ${allowDiscard ? `
               trofferGlow = (hitCeil ? (stripX * stripZ) : 0.) * roomDetail;
             }
 
-            vec3 dayGlass = mix(C_WIN_DAY, baseWall * .32, curtain) * paneJitter + mix(uHorizon, uMid, .45) * (.038 * skyHint);
+            // Realistic daytime sky-reflecting low-E / architectural glass gradient (never flat black stickers!)
+            vec3 skyWinGrad = mix(
+              uHorizon * .32 + vec3(.042, .056, .076),
+              mix(uHorizon, uZenith, .38) * .50 + vec3(.038, .070, .118),
+              smoothstep(.12, .94, winNormY)
+            );
+            vec3 baseGlassDay = mix(C_WIN_DAY * 1.45, skyWinGrad, .56 * skyHint);
+            vec3 dayGlass = mix(baseGlassDay, mix(baseWall * .34, skyWinGrad, .40 * skyHint), curtain) * paneJitter
+                          + mix(uHorizon, uMid, .45) * (.048 * skyHint);
             // Daytime room interior: pale drawn blinds, recessed ceiling panels, shaded floors & side partitions
-            vec3 blindTone = mix(vec3(.20, .21, .22), vec3(.31, .29, .26), fract(roomHash * 11.7));
-            vec3 roomDayTint = dayGlass * (1. - .26 * floorShade - .18 * sideShade + .18 * ceilBand + .24 * trofferGlow);
-            dayGlass = mix(roomDayTint, blindTone, inBlind * mix(.42, .28, curtain));
+            vec3 blindTone = mix(vec3(.22, .23, .25), vec3(.34, .32, .29), fract(roomHash * 11.7));
+            vec3 roomDayTint = dayGlass * (1. - .26 * floorShade - .18 * sideShade + .20 * ceilBand + .28 * trofferGlow);
+            dayGlass = mix(roomDayTint, blindTone, inBlind * mix(.46, .30, curtain));
 
             float awake = step(.16, fract(seed * 5.31));
             float urbanTall = smoothstep(14., 38., H);
@@ -1675,13 +1969,16 @@ ${allowDiscard ? `
             float roomBright = .84 + .28 * fract(roomHash * 9.37);
             float roomLum = mix(1.0, clamp(.78 + .26 * ceilBand + .28 * trofferGlow - .22 * floorShade - .16 * sideShade, .38, 1.30) * (1. - .38 * inBlind), roomDetail);
             vec3 glassCol = dayGlass;
-            glassSpecMask = winMask * mix(.84, 1.24, urbanTall) * (1. + .52 * curtain) * (1. - .35 * inBlind);
+            glassSpecMask = winMask * mix(.96, 1.28, urbanTall) * (1. + .48 * curtain) * (1. - .32 * inBlind);
             if (uCity > .02 && litRoom > .5 && (winMask > .32 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
               glassCol = mix(dayGlass, glowCol, smoothstep(.05, .40, uCity));
               signedEmit = litRoom * winMask * 1.06 * roomLum * roomBright * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
             }
+            // Recessed lintel overhang & side jamb depth shadows inside punched/ribbon windows
+            float lintelRecess = smoothstep(.74, .97, winNormY) * (1. - curtain) * (1. - tinyY);
+            float jambRecess = (1. - smoothstep(.02, .12, min(winNormX, 1. - winNormX))) * (1. - curtain) * (1. - tinyX);
             albedo = mix(albedo, glassCol, winMask);
-            ao *= mix(1., mix(mix(f.y > .68 ? .36 : .48, .46, tinyY), .76, curtain), winMask);
+            ao *= mix(1., mix(mix(mix(.58, .32, lintelRecess) * (1. - .16 * jambRecess), .52, tinyY), .78, curtain), winMask);
           }
           // Subtle warm horizontal cornice / terrace cove accent strip on select tall commercial complexes at night
           if (
@@ -1703,6 +2000,11 @@ ${allowDiscard ? `
             }
           }
         }
+      }
+
+      // Apply band-limited architectural micro-normal perturbation (sunlit sills/ledges, shaded lintels/overhangs, masonry joints)
+      if (abs(reliefY) > .001 || abs(reliefX) > .001) {
+        shadeNormalW = normalize(shadeNormalW + vec3(0., clamp(reliefY, -.42, .42), 0.) + wallT * clamp(reliefX, -.34, .34));
       }
     }
 
@@ -1744,7 +2046,7 @@ ${allowDiscard ? `
       float ndotv = clamp(dot(-viewW, nRefl), 0., 1.);
       float omv = 1. - ndotv;
       float omv2 = omv * omv;
-      float fres = .035 + .40 * (omv2 * omv2 * omv) + .08 * curtain;
+      float fres = .085 + .46 * (omv2 * omv2 * omv) + .09 * curtain;
       vec3 reflDir = reflect(viewW, nRefl);
       float reflElev = reflDir.y;
       reflDir.y = clamp(reflDir.y + .06, .01, 1.);
@@ -1755,7 +2057,7 @@ ${allowDiscard ? `
       if (dayKeep > .05 && uCloudShadowCover > .01) {
         float cMask = smoothstep(.46, .78, vnoise(rNorm.xz / max(rNorm.y + .22, .22) * 1.9 + vec2(uTime * .002, 0.)))
                     * smoothstep(.04, .30, rNorm.y);
-        skyRefl = mix(skyRefl, mix(uCloudLight * .92 + uHorizon * .24, uHorizon * .42, uCity), cMask * mix(.18, .42, clamp(uCloudShadowCover, 0., 1.)));
+        skyRefl = mix(skyRefl, mix(uCloudLight * .92 + uHorizon * .24, uHorizon * .42, uCity), cMask * mix(.22, .48, clamp(uCloudShadowCover, 0., 1.)));
       }
       skyRefl = mix(skyRefl, uHorizon * .40 + vec3(.024, .030, .040), (1. - smoothstep(-.06, .05, reflElev)) * .56);
       float sunGlint = dayKeep > .01
@@ -1765,7 +2067,7 @@ ${allowDiscard ? `
                       ? pow(clamp(dot(rNorm, uMoonDir), 0., 1.), 56.) * (.90 + .70 * curtain) * uCity
                       : 0.;
       float tr = hazeTransmittance(vWorld) * valleyMistTransmittance(vWorld);
-      float reflGain = mix(.12, .24, dayKeep) * mix(.54, 1.14, curtain);
+      float reflGain = mix(.12, .24, dayKeep) * mix(.76, 1.24, curtain);
       col += (skyRefl * fres * reflGain + uSunLight * sunGlint + uMoonLight * moonGlint) * glassSpecMask * tr;
     }
     gl_FragColor = vec4(col, 1.);

@@ -82,27 +82,97 @@ function getRoadFieldMaterial(renderer: THREE.WebGLRenderer): THREE.ShaderMateri
  *   b  distance to the centre line of the nearest avenue
  *   a  signed distance to the edge of the nearest railway
  */
-export function buildRoadField(renderer: THREE.WebGLRenderer, lines: LineFeature[], size: number, box:Box=BUILDINGS_BOX, resident=false) {
+export function buildRoadField(
+  renderer: THREE.WebGLRenderer,
+  lines: LineFeature[],
+  size: number,
+  box: Box = BUILDINGS_BOX,
+  resident = false,
+  isBuilding?: (x: number, z: number) => boolean,
+) {
   const [minX, minZ, maxX, maxZ] = box;
   const segs: number[] = [];
   for (const f of lines) {
     let half: number;
     let kind: number;
+    let isMajorRoad = false;
     if (f.kind === LINE.road) {
       const rank = f.attr & 15;
       if (rank >= ROAD_WIDTH.length) continue;
-      half = rank===0 ? 1.15 : ROAD_WIDTH[rank] / 2;
+      half = rank === 0 ? 1.15 : ROAD_WIDTH[rank] / 2;
       kind = rank >= 3 ? 1 : 0;
+      isMajorRoad = rank >= 2 && (f.attr >> 4) !== 3;
     } else if (f.kind === LINE.rail) {
       // ballast for one or two tracks; elevated lines are drawn as structures elsewhere
       if (f.attr & RAIL.elevated) continue;
-      half = f.attr & (RAIL.siding|RAIL.individual) ? 1.55 : f.attr & RAIL.multiple ? 5 : 2.6;
+      half = f.attr & (RAIL.siding | RAIL.individual) ? 1.55 : f.attr & RAIL.multiple ? 5 : 2.6;
       kind = 2;
     } else continue;
     const p = f.pts;
-    for (let i = 0; i < p.length - 2; i += 2) {
-      if (p[i] === p[i + 2] && p[i + 1] === p[i + 3]) continue;
-      segs.push(p[i], p[i + 1], p[i + 2], p[i + 3], half, kind);
+    if (isMajorRoad && isBuilding) {
+      // Subdivide long major-road segments and clamp terrain asphalt half-width against real building facades
+      // (with a continuous +/-1 chunk envelope minimum so narrow alley gaps never create jagged asphalt bulges).
+      const chunks: { ax: number; az: number; bx: number; bz: number; ux: number; uz: number; rawClear: number }[] = [];
+      const probeMax = half + 2.4;
+      for (let i = 0; i < p.length - 2; i += 2) {
+        const x0 = p[i], z0 = p[i + 1], x1 = p[i + 2], z1 = p[i + 3];
+        const dx = x1 - x0, dz = z1 - z0;
+        const segLen = Math.hypot(dx, dz);
+        if (segLen < 0.01) continue;
+        const ux = dx / segLen, uz = dz / segLen;
+        const rx = uz, rz = -ux;
+        const subCount = Math.max(1, Math.ceil(segLen / 18));
+        for (let k = 0; k < subCount; k++) {
+          const t0 = k / subCount;
+          const t1 = (k + 1) / subCount;
+          const ax = x0 + dx * t0, az = z0 + dz * t0;
+          const bx = x0 + dx * t1, bz = z0 + dz * t1;
+          const mx = 0.5 * (ax + bx), mz = 0.5 * (az + bz);
+          if (mx < minX - 40 || mx > maxX + 40 || mz < minZ - 40 || mz > maxZ + 40) {
+            chunks.push({ ax, az, bx, bz, ux, uz, rawClear: probeMax });
+            continue;
+          }
+          const subLen = segLen / subCount;
+          let minSide = probeMax;
+          for (const alongFrac of [-0.36, 0, 0.36]) {
+            const sx = mx + ux * (subLen * alongFrac);
+            const sz = mz + uz * (subLen * alongFrac);
+            for (const side of [-1, 1] as const) {
+              for (let d = 1.5; d < minSide; d += 1.0) {
+                if (isBuilding(sx + rx * (side * d), sz + rz * (side * d))) {
+                  minSide = d > 1.5 && isBuilding(sx + rx * (side * (d - 0.5)), sz + rz * (side * (d - 0.5))) ? d - 0.5 : d;
+                  break;
+                }
+              }
+            }
+          }
+          chunks.push({ ax, az, bx, bz, ux, uz, rawClear: minSide });
+        }
+      }
+      for (let k = 0; k < chunks.length; k++) {
+        const c = chunks[k];
+        let env = c.rawClear;
+        for (let d = -2; d <= 2; d++) {
+          const j = k + d;
+          if (j < 0 || j >= chunks.length || d === 0) continue;
+          const nb = chunks[j];
+          if (nb.ux * c.ux + nb.uz * c.uz > 0.85 && nb.rawClear < env) env = nb.rawClear;
+        }
+        const effHalf = env >= probeMax ? half : Math.max(2.2, Math.min(half, env - 1.45));
+        segs.push(c.ax, c.az, c.bx, c.bz, effHalf, kind);
+      }
+    } else {
+      const skipSanjoRandenBallast = kind === 2;
+      for (let i = 0; i < p.length - 2; i += 2) {
+        if (p[i] === p[i + 2] && p[i + 1] === p[i + 3]) continue;
+        if (skipSanjoRandenBallast) {
+          const rmx = 0.5 * (p[i] + p[i + 2]);
+          const rmz = 0.5 * (p[i + 1] + p[i + 3]);
+          // Sanjo-dori Randen shared-road tramway (`嵐電 併用軌道`): inlaid street rails on asphalt, not gravel ballast
+          if (rmx >= -3710 && rmx <= -2528 && rmz >= -544 && rmz <= -506) continue;
+        }
+        segs.push(p[i], p[i + 1], p[i + 2], p[i + 3], half, kind);
+      }
     }
   }
   const count = segs.length / 6;

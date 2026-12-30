@@ -40,6 +40,13 @@ import type { CinemaCut } from './cinema-mode';
 import type { HeroTrip } from './labels';
 import type {Season} from './seasons';
 import type { LiveKyotoWeather } from '../../lib/jma-weather';
+import { fetchLiveLocalWeather, liveWeatherBucketKey } from './live-weather';
+import { resolveQuickModeKey } from './quick-mode-switch';
+import {
+  armMobileOomSafeLiteRetry,
+  detectMobileOomRecovery,
+  startMobileOomHeartbeat,
+} from './mobile-oom-guard';
 import type { RideSeat, RideSnapshot } from './ride-mode';
 import type { SpaceMouseCap, SpaceMouseStatus } from './spacemouse-input';
 import type { SpaceMouseSettings } from './spacemouse-camera';
@@ -3429,20 +3436,41 @@ export async function startHome(driver?: SceneDriver) {
   }, { once: true });
   const cores = navigator.hardwareConcurrency || 4;
   const memoryGb = (navigator as { deviceMemory?: number }).deviceMemory;
-  const priorSustainedTier0 = qualityPreset === 'auto' && readSustainedTier0(typeof localStorage !== 'undefined' ? localStorage : null);
-  const quality = detectHeroQuality({
+  const oomStorage = typeof localStorage !== 'undefined' ? localStorage : null;
+  const oomDecision = detectMobileOomRecovery({
+    coarse,
+    userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+    search: typeof location !== 'undefined' ? location.search : '',
+    storage: oomStorage,
+  });
+  const oomSafeLite = oomDecision.mode === 'safe-lite';
+  const oomManualGate = oomDecision.mode === 'manual-gate';
+  const bootQualityPreset: QualityPreset = oomSafeLite ? 'lowest' : qualityPreset;
+  const priorSustainedTier0 = bootQualityPreset === 'auto' && readSustainedTier0(oomStorage);
+  const rawQuality = detectHeroQuality({
     coarse,
     cores,
     memoryGb,
     width: window.innerWidth,
-    preset: qualityPreset,
+    preset: bootQualityPreset,
     sustainedTier0: priorSustainedTier0,
   });
+  const quality = oomSafeLite ? Math.min(rawQuality, 0.5) : rawQuality;
+  let stopOomHeartbeat: (() => void) | null = null;
+  if (!oomManualGate && driver) {
+    stopOomHeartbeat = startMobileOomHeartbeat({
+      coarse,
+      userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+      storage: oomStorage,
+    });
+  }
 
   let stopRefraction: (() => void)[] = [];
   const removeRefraction = () => { stopRefraction.forEach(stop => stop()); stopRefraction = []; };
-  window.addEventListener('pagehide', event => { if (!event.persisted) removeRefraction(); });
+  window.addEventListener('pagehide', event => { if (!event.persisted) { removeRefraction(); stopOomHeartbeat?.(); } });
   const fallback = () => {
+    stopOomHeartbeat?.();
+    stopOomHeartbeat = null;
     tourCancelGen++;
     const activeTourStep = heroTour?.getStepIndex();
     if (activeTourStep === 0 || activeTourStep === 1) closeTour(false);
@@ -3476,6 +3504,25 @@ export async function startHome(driver?: SceneDriver) {
   };
   let onMinimapContextRestored: (() => void) | null = null;
   let mounted = null;
+  if (oomManualGate) {
+    hero.dataset.oomGate = 'manual';
+    fallback();
+    const gateBtn = document.createElement('button');
+    gateBtn.type = 'button';
+    gateBtn.dataset.oomRetry = 'true';
+    gateBtn.className = 'oom-retry-pill';
+    gateBtn.textContent = en ? 'Reload 3D in lightweight mode' : '省メモリモードで3Dを再表示';
+    gateBtn.style.cssText =
+      'position:absolute;left:50%;bottom:max(24px,env(safe-area-inset-bottom,16px));transform:translateX(-50%);z-index:26;padding:10px 18px;border-radius:999px;border:1px solid rgba(255,255,255,.32);background:rgba(15,23,42,.82);color:#f8fafc;font:600 13px/1.2 system-ui,sans-serif;cursor:pointer;backdrop-filter:blur(10px);box-shadow:0 8px 24px rgba(0,0,0,.35);';
+    gateBtn.addEventListener('click', () => {
+      armMobileOomSafeLiteRetry(oomStorage);
+      const nextUrl = new URL(location.href);
+      nextUrl.searchParams.delete('again');
+      location.replace(nextUrl.toString());
+    });
+    hero.appendChild(gateBtn);
+  } else {
+  if (oomSafeLite) hero.dataset.oomGate = 'safe-lite';
   try { mounted = driver?.mountStage(
     stage,
     (renderer, el, invalidate) => {
@@ -3486,15 +3533,16 @@ export async function startHome(driver?: SceneDriver) {
         const dbg = gl.getExtension('WEBGL_debug_renderer_info');
         gpuRenderer = String((dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) ?? '');
       } catch { /* Renderer probe is optional. */ }
-      const resolvedQuality = detectHeroQuality({
+      const rawResolvedQuality = detectHeroQuality({
         coarse,
         cores,
         memoryGb,
         width: window.innerWidth,
         renderer: gpuRenderer,
-        preset: qualityPreset,
+        preset: bootQualityPreset,
         sustainedTier0: priorSustainedTier0,
       });
+      const resolvedQuality = oomSafeLite ? Math.min(rawResolvedQuality, 0.5) : rawResolvedQuality;
       const h = driver.createHero(renderer, el, {
         previousOpening, requestedOpening:new URLSearchParams(location.search).get('view'),
         initialShare,
@@ -3508,7 +3556,7 @@ export async function startHome(driver?: SceneDriver) {
         },
         cloudTravelMinutes: () => sky.clouds(performance.now()),
         quality: resolvedQuality,
-        qualityPreset,
+        qualityPreset: bootQualityPreset,
         taaMode,
         soundMode,
         lang: en?'en':'ja',
@@ -3806,8 +3854,9 @@ export async function startHome(driver?: SceneDriver) {
     },
     // The scene already uses a multisampled HDR target. Its final full-screen quad
     // needs no second antialiasing buffer on the default framebuffer.
-    { maxDpr: quality < 0.75 ? 1.5 : coarse ? 2.0 : 2.25, alwaysOn: false, antialias: false },
+    { maxDpr: oomSafeLite ? 1.25 : quality < 0.75 ? 1.5 : coarse ? 2.0 : 2.25, alwaysOn: false, antialias: false },
   ) ?? null; } catch (error) { console.warn('Kyoto scene unavailable', error); }
+  }
 
   const renderTelemetry = (t: HeroTelemetry) => {
     const active = minimalActive || cinemaActive || rideActive || birdActive || hero.classList.contains('is-exploring');
@@ -3819,6 +3868,16 @@ export async function startHome(driver?: SceneDriver) {
     if (telemetryRight) {
       const sunAlt = `${t.sunAltDeg >= 0 ? '+' : ''}${Math.round(t.sunAltDeg)}°`;
       telemetryRight.textContent = t.kelvin ? `SUN ${sunAlt} · ${t.kelvin}K` : `NIGHT · SUN ${sunAlt}`;
+    }
+    if (weatherChoice === 'live' && !stratActive && !cinemaActive && !document.hidden) {
+      const nextBucket = liveWeatherBucketKey(t.lat, t.lon);
+      if (lastLiveWeatherBucket && nextBucket !== lastLiveWeatherBucket) {
+        if (liveWeatherTravelTimer !== null) window.clearTimeout(liveWeatherTravelTimer);
+        liveWeatherTravelTimer = window.setTimeout(() => {
+          liveWeatherTravelTimer = null;
+          if (weatherChoice === 'live' && !document.hidden) void fetchAndApplyLiveWeather();
+        }, 1200);
+      }
     }
     if (arrivalBannerEnabled && !cinemaActive) {
       const suppressed =
@@ -4357,7 +4416,7 @@ export async function startHome(driver?: SceneDriver) {
           snow: '雪',
           storm: '雷雨',
         };
-    const liveTip = en ? 'Live: current Kyoto weather (JMA)' : 'ライブ：京都の今の天気（気象庁）';
+    const liveTip = en ? 'Live: real-time local weather (JMA / Open-Meteo)' : 'ライブ：現在地のリアル気象（気象庁 / Open-Meteo）';
     for (const btn of weatherButtons) {
       const choice = parseWeatherChoice(btn.dataset.weatherPreset);
       btn.textContent = labels[choice];
@@ -4370,15 +4429,16 @@ export async function startHome(driver?: SceneDriver) {
     if (!liveWeatherMeta) return;
     if (weatherChoice === 'live' && liveWeatherState === 'loading') {
       liveWeatherMeta.hidden = false;
-      liveWeatherMeta.textContent = en ? 'Fetching JMA Kyoto weather…' : '気象庁の京都気象を取得中…';
+      liveWeatherMeta.textContent = en ? 'Fetching live local weather…' : '現在のリアル気象を取得中…';
     } else if (weatherChoice === 'live' && liveWeatherState === 'error') {
       liveWeatherMeta.hidden = false;
-      liveWeatherMeta.textContent = en ? 'JMA weather unavailable; using seasonal sky' : '取得失敗のため標準の空を表示しています';
+      liveWeatherMeta.textContent = en ? 'Live weather unavailable; using seasonal sky' : '取得失敗のため標準の空を表示しています';
     } else if (weatherChoice === 'live' && liveWeatherState === 'on' && liveWeather) {
       const parts = [en ? liveWeather.summaryEn : liveWeather.summaryJa];
       if (liveWeather.tempC !== null) parts.push(en ? `${liveWeather.tempC.toFixed(1)}°C` : `${liveWeather.tempC.toFixed(1)}℃`);
+      if (liveWeather.windMs !== null) parts.push(en ? `${liveWeather.windMs.toFixed(1)}m/s` : `風 ${liveWeather.windMs.toFixed(1)}m/s`);
       if (liveWeather.humidityPct !== null) parts.push(`${Math.round(liveWeather.humidityPct)}%`);
-      parts.push(en ? 'JMA' : '気象庁');
+      parts.push(liveWeather.source === 'open-meteo' ? 'Open-Meteo' : (en ? 'JMA' : '気象庁'));
       liveWeatherMeta.hidden = false;
       liveWeatherMeta.textContent = parts.join(' · ');
     } else {
@@ -4387,7 +4447,13 @@ export async function startHome(driver?: SceneDriver) {
     }
   };
   syncLiveWeatherUi();
+  let lastLiveWeatherBucket: string | null = null;
+  let liveWeatherTravelTimer: number | null = null;
   const fetchAndApplyLiveWeather = async () => {
+    if (liveWeatherTravelTimer !== null) {
+      window.clearTimeout(liveWeatherTravelTimer);
+      liveWeatherTravelTimer = null;
+    }
     liveWeatherAbort?.abort();
     const ctrl = new AbortController();
     liveWeatherAbort = ctrl;
@@ -4395,10 +4461,11 @@ export async function startHome(driver?: SceneDriver) {
     liveWeatherState = 'loading';
     syncLiveWeatherUi();
     try {
-      const res = await fetch('/api/kyoto-weather.json', { signal: ctrl.signal });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as LiveKyotoWeather;
-      if (liveWeatherAbort !== ctrl || data?.source !== 'jma' || weatherChoice !== 'live') return;
+      const wp = demo?.getWorldPosition();
+      const geo = wp ? fromLocal(wp.x, wp.z) : { lat: 35.0116, lon: 135.7681 };
+      lastLiveWeatherBucket = liveWeatherBucketKey(geo.lat, geo.lon);
+      const data = await fetchLiveLocalWeather(geo.lat, geo.lon, { signal: ctrl.signal });
+      if (liveWeatherAbort !== ctrl || weatherChoice !== 'live') return;
       liveWeather = data;
       liveWeatherState = 'on';
       demo?.setWeatherPreset('live', data);
@@ -4419,15 +4486,14 @@ export async function startHome(driver?: SceneDriver) {
     if (normalized === 'live') {
       weatherChoice = 'live';
       saveWeatherChoice('live');
-      if (liveWeatherState === 'on' && liveWeather) {
-        demo?.setWeatherPreset('live', liveWeather);
-        syncLiveWeatherUi();
-        invalidateStage?.();
-        return;
-      }
       void fetchAndApplyLiveWeather();
       return;
     }
+    if (liveWeatherTravelTimer !== null) {
+      window.clearTimeout(liveWeatherTravelTimer);
+      liveWeatherTravelTimer = null;
+    }
+    lastLiveWeatherBucket = null;
     liveWeatherAbort?.abort();
     liveWeatherAbort = null;
     liveWeatherState = 'off';
@@ -4650,6 +4716,30 @@ export async function startHome(driver?: SceneDriver) {
       e.stopImmediatePropagation();
       applyWorldFrozen(!worldFrozen, true);
       return;
+    }
+    if (!e.defaultPrevented && !e.repeat && sceneReady && demo && !cinemaActive && !cameraActive && !stratActive && !isAtlasOpen() && !rideActive) {
+      const inAirliner = birdActive && lastFlightSnap?.vehicle === 'airliner';
+      const quickMode = resolveQuickModeKey(e.code, { shiftKey: e.shiftKey, inAirliner });
+      if (quickMode) {
+        if (hero.querySelector('.cs-wrap.is-open')) return;
+        if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input, textarea, select, [role="listbox"]'))) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (heroTour?.getStepIndex() !== undefined) closeTour(false);
+        if (skyOpen) setSkyOpen(false);
+        if (minimalActive) setMinimal(false);
+        suppressAutoSaveFromShare = false;
+        if (quickMode === 'walk') {
+          if (birdActive) demo.setBirdFlight(false, true);
+          else if (!demo.exploring) demo.setExploring(true);
+        } else {
+          // setFlightVehicle() internally awaits ensureBirdFlightStartedAsync() — calling setBirdFlight(true)
+          // first would bump pendingBirdStartGen and cancel the vehicle switch.
+          void demo.setFlightVehicle(quickMode);
+        }
+        invalidateStage?.();
+        return;
+      }
     }
     if (e.key === 'Escape' && isAtlasOpen()) {
       const placeList = minimapEl?.querySelector<HTMLElement>('[data-atlas-place-results]');
@@ -5739,7 +5829,7 @@ export async function startHome(driver?: SceneDriver) {
     viewButtons[next].focus({ preventScroll: true });
   });
 
-  if (!mounted) {
+  if (!mounted && !oomManualGate) {
     stage.classList.add('no-gl');
     fallback();
   }

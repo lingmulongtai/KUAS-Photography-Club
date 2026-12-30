@@ -120,7 +120,7 @@ import type { LiveKyotoWeather, WeatherCategory } from '../../lib/jma-weather';
 import { createLookRotation, createViewZoom, mountLookControls, wheelZoomRatio } from './look-controls';
 import {createKamoChannel,kamoMask} from './kamo-channel';
 import type { TransportSpan } from './transport-spans';
-import { createBuildingMaskAsync, type createBuildingMask } from './vegetation-mask';
+import { createBuildingMaskAsync, createExactBuildingFootprintFromCsr, type createBuildingMask } from './vegetation-mask';
 import type { Woodland } from './woodland';
 import { buildWoodlandTextureAsync, buildWoodlandTextureFromDensity, decodeWoodlandDensity } from './woodland-texture';
 import { decodeForestBiome, sampleForestBiome, type ForestBiome } from './forest-biome';
@@ -2784,6 +2784,7 @@ export function createHero(
     preuploadTexture(coreBuilt);
     setBuiltUniforms(coreBuilt, null);
     const buildingsMask = await createBuildingMaskAsync(buildings.boxes, buildings.polys);
+    const exactBuildingFootprint = createExactBuildingFootprintFromCsr(buildingsMask.toCsr(), 0.25);
     loading.step(3);
     let outerExcluded:(x:number,z:number)=>boolean=()=>false;
     // Defer core Kyoto collider indexing until Priority 0 (time-sliced async), with an instant sync guard
@@ -3327,7 +3328,7 @@ export function createHero(
       const budgetRoad = heroOpened ? getEffectBudget().roadFieldSize : Math.min(2048, getEffectBudget().roadFieldSize);
       const nextSize=Math.min(renderer.capabilities.maxTextureSize,budgetRoad);
       coreRoadField?.dispose();
-      coreRoadField=buildRoadField(renderer,sourceLines,nextSize,roadBox,true);
+      coreRoadField=buildRoadField(renderer,sourceLines,nextSize,roadBox,true,exactBuildingFootprint);
       coreRoadFieldSize=nextSize;
       terrain.uniforms.uRoads.value=coreRoadField.texture;
     };
@@ -3881,6 +3882,7 @@ export function createHero(
               tier: Math.min(adaptiveQuality.tier, 2),
               bounds: r.box,
               includeSkylinePylons: false,
+              isBuilding: mask ? createExactBuildingFootprintFromCsr(mask.toCsr(), 0.25) : undefined,
             });
             if (released || pageHidden || Number(adaptiveQuality.tier) === 0) {
               kit.dispose();
@@ -4775,7 +4777,10 @@ export function createHero(
           await nextAnimationFrame();
           const buildTier = adaptiveQuality.tier;
           if (buildTier === 0 || pageHidden) return;
-          const vRoads = await voxel.buildRoadsAsync(env, hf, roadLines, roadHeight, { tier: buildTier });
+          const vRoads = await voxel.buildRoadsAsync(env, hf, roadLines, roadHeight, {
+            tier: buildTier,
+            isBuilding: exactBuildingFootprint,
+          });
           if (pageHidden) {
             vRoads.dispose();
             return;
@@ -4889,7 +4894,10 @@ export function createHero(
       jpStreetKitLoading = true;
       void (async () => {
         try {
-          const { buildJapaneseStreetKitAsync } = await import('./japanese-street-kit');
+          const [{ buildJapaneseStreetKitAsync }, { getDefaultKyotoStreetMeta }] = await Promise.all([
+            import('./japanese-street-kit'),
+            import('./osm-street-meta'),
+          ]);
           if (vRoadsPromise && !vRoadsHandle) {
             await vRoadsPromise.catch(() => undefined);
           }
@@ -4903,6 +4911,9 @@ export function createHero(
           const kit = await buildJapaneseStreetKitAsync(env, hf, kitLines, roadHeight, {
             tier: adaptiveQuality.tier,
             intersections: vRoadsHandle?.intersections,
+            streetMeta: getDefaultKyotoStreetMeta(),
+            includeRandenTracks: true,
+            isBuilding: exactBuildingFootprint,
           });
           if (extrasDisposed || pageHidden) {
             kit.dispose();
@@ -5193,7 +5204,27 @@ export function createHero(
       updateSakuraGionDetails = null;
     };
 
-    // Priority 0a: Deferred Kyoto landmark compounds (pre-baked VXB1 incl. Katsura Station -> 0ms live voxelization).
+    // Priority 0a: Raised 3D voxel roads + Wave Q Japanese street kit + Wave U pedestrians & seasonal illumination
+    // (scheduled ahead of distant deferred landmarks so street-level views mount roads, curbs & tram tracks immediately).
+    schedulePostOpenUpgrade(async () => {
+      if (adaptiveQuality.tier === 0 || (coarse && adaptiveQuality.preset !== 'ultra')) {
+        jpStreetKitDone = true;
+        streetPedsDone = true;
+        maybeReleaseCoreLines();
+        return;
+      }
+      ensureVoxelRoads();
+      ensureJpStreetKit();
+      ensureStreetPedestrians();
+      ensureSeasonalIllumination();
+      ensureSakuraGionDetails();
+    }, coreDecorPrio, false, () => {
+      jpStreetKitDone = true;
+      streetPedsDone = true;
+      maybeReleaseCoreLines();
+    });
+
+    // Priority 0b: Deferred Kyoto landmark compounds (pre-baked VXB1 incl. Katsura Station -> 0ms live voxelization).
     // Skipped on Tier 0 and mobile-safe coarse devices (iconic landmarks already ship in voxel-landmarks-opening.vxb.gz).
     schedulePostOpenUpgrade(async () => {
       if (adaptiveQuality.tier === 0 || (coarse && adaptiveQuality.preset !== 'ultra')) {
@@ -5229,25 +5260,6 @@ export function createHero(
       }
     }, coreDecorPrio, false, () => {
       deferredLandmarkParts.length = 0;
-    });
-
-    // Priority 0b: Raised 3D voxel roads + Wave Q Japanese street kit + Wave U pedestrians & seasonal illumination.
-    schedulePostOpenUpgrade(async () => {
-      if (adaptiveQuality.tier === 0 || (coarse && adaptiveQuality.preset !== 'ultra')) {
-        jpStreetKitDone = true;
-        streetPedsDone = true;
-        maybeReleaseCoreLines();
-        return;
-      }
-      ensureVoxelRoads();
-      ensureJpStreetKit();
-      ensureStreetPedestrians();
-      ensureSeasonalIllumination();
-      ensureSakuraGionDetails();
-    }, coreDecorPrio, false, () => {
-      jpStreetKitDone = true;
-      streetPedsDone = true;
-      maybeReleaseCoreLines();
     });
 
     // Priority 0c: Pre-baked Kyoto street-life props (~4.2ms decode, <= 3ms tile build; skipped on Tier 0 & mobile-safe).

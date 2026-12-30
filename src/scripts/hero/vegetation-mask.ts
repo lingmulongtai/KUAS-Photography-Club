@@ -136,6 +136,87 @@ export function createBuildingMaskFromCsr(csr: BuildingMaskCsr): (x: number, z: 
   };
 }
 
+/**
+ * Create an exact (or custom-margin) building-footprint predicate from an existing `BuildingMaskCsr`
+ * snapshot with zero extra spatial indexing and zero per-query allocations.
+ * Unlike `createBuildingMaskFromCsr()` (which carries a 5 m tree-canopy exclusion buffer), this
+ * strips the 5 m padding down to `margin` (default `0.25 m`) so road decks, lane dashes, curbs,
+ * sidewalks, and street furniture stop flush outside real PLATEAU building walls.
+ */
+export function createExactBuildingFootprintFromCsr(
+  csr: BuildingMaskCsr,
+  margin = 0.25,
+): (x: number, z: number) => boolean {
+  const { cellKeys, cellOffsets, cellEntries, boxData, polyBounds, polyRingOffsets, polyRingCoords } = csr;
+  const nCells = cellKeys.length;
+  const minKey = nCells > 0 ? cellKeys[0] : 0;
+  const maxKey = nCells > 0 ? cellKeys[nCells - 1] : -1;
+  const clampedMargin = Math.max(0, Math.min(5, Number.isFinite(margin) ? margin : 0.25));
+  const padDelta = 5 - clampedMargin;
+  const marginSq = clampedMargin * clampedMargin;
+
+  return (x: number, z: number) => {
+    if (nCells === 0) return false;
+    const key = Math.floor(x * INV_CELL_SIZE) * CELL_KEY_STRIDE + Math.floor(z * INV_CELL_SIZE);
+    if (key < minKey || key > maxKey) return false;
+    let lo = 0;
+    let hi = nCells - 1;
+    let cellIdx = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const mk = cellKeys[mid];
+      if (mk === key) {
+        cellIdx = mid;
+        break;
+      }
+      if (mk < key) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    if (cellIdx < 0) return false;
+    const start = cellOffsets[cellIdx];
+    const end = cellOffsets[cellIdx + 1];
+    for (let h = start; h < end; h++) {
+      const entry = cellEntries[h];
+      if (entry >= 0) {
+        const o = entry * 6;
+        const dx = x - boxData[o];
+        const dz = z - boxData[o + 1];
+        const c = boxData[o + 2];
+        const s = boxData[o + 3];
+        const hw = Math.max(0.05, boxData[o + 4] - padDelta);
+        const hd = Math.max(0.05, boxData[o + 5] - padDelta);
+        if (Math.abs(dx * c + dz * s) < hw && Math.abs(-dx * s + dz * c) < hd) return true;
+      } else {
+        const p = -entry - 1;
+        const bo = p * 4;
+        if (x < polyBounds[bo] || x > polyBounds[bo + 2] || z < polyBounds[bo + 1] || z > polyBounds[bo + 3]) continue;
+        const rStart = polyRingOffsets[p];
+        const rEnd = polyRingOffsets[p + 1];
+        if (rEnd - rStart < 2) continue;
+        let inside = false;
+        for (let i = rStart, j = rEnd - 2; i < rEnd; j = i, i += 2) {
+          const ax = polyRingCoords[j];
+          const az = polyRingCoords[j + 1];
+          const bx = polyRingCoords[i];
+          const bz = polyRingCoords[i + 1];
+          if ((az > z) !== (bz > z) && x < ((bx - ax) * (z - az)) / (bz - az) + ax) inside = !inside;
+          if (marginSq > 0) {
+            const dx = bx - ax;
+            const dz = bz - az;
+            const lenSq = dx * dx + dz * dz;
+            const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (lenSq > 1e-8 ? lenSq : 1e-8)));
+            const px = x - ax - t * dx;
+            const pz = z - az - t * dz;
+            if (px * px + pz * pz < marginSq) return true;
+          }
+        }
+        if (inside) return true;
+      }
+    }
+    return false;
+  };
+}
+
 function wrapMaskCsr(csr: BuildingMaskCsr): BuildingMaskFn {
   const fn = createBuildingMaskFromCsr(csr) as BuildingMaskFn;
   fn.toCsr = () => csr;

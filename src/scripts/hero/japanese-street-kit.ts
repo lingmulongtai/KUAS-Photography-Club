@@ -4,6 +4,7 @@ import { ENV_GLSL, SHADOW_GLSL, type Env } from './env.ts';
 import { toLocal } from './geo.ts';
 import type { Heightfield } from './heightfield.ts';
 import { LINE, type LineFeature } from './lines-data.ts';
+import { getDefaultKyotoStreetMeta, resolveOsmTurnStencilCell, type OsmStreetMeta } from './osm-street-meta.ts';
 import { releaseAttributeOnUpload, releaseGeometryOnUpload } from './geometry-memory.ts';
 import { hasFrameBudget, yieldFrameWork } from './task-yield.ts';
 import { hash1 } from './util.ts';
@@ -39,6 +40,7 @@ export interface JapaneseStreetBudget {
   readonly maxGuardrails: number;
   readonly maxSigns: number;
   readonly maxStencils: number;
+  readonly maxBikeArrows: number;
   readonly maxPylons: number;
 }
 
@@ -46,18 +48,18 @@ export interface JapaneseStreetBudget {
 export function japaneseStreetBudgetForTier(tier: number): JapaneseStreetBudget {
   const t = Number.isFinite(tier) ? Math.floor(tier) : 4;
   if (t <= 0) {
-    return { cullRadius: 0, maxPoles: 0, maxMirrors: 0, maxGuardrails: 0, maxSigns: 0, maxStencils: 0, maxPylons: 0 };
+    return { cullRadius: 0, maxPoles: 0, maxMirrors: 0, maxGuardrails: 0, maxSigns: 0, maxStencils: 0, maxBikeArrows: 0, maxPylons: 0 };
   }
   if (t === 1) {
-    return { cullRadius: 210, maxPoles: 650, maxMirrors: 180, maxGuardrails: 550, maxSigns: 160, maxStencils: 320, maxPylons: 28 };
+    return { cullRadius: 210, maxPoles: 650, maxMirrors: 180, maxGuardrails: 700, maxSigns: 160, maxStencils: 320, maxBikeArrows: 240, maxPylons: 28 };
   }
   if (t === 2) {
-    return { cullRadius: 270, maxPoles: 1400, maxMirrors: 360, maxGuardrails: 1100, maxSigns: 320, maxStencils: 640, maxPylons: 48 };
+    return { cullRadius: 270, maxPoles: 1400, maxMirrors: 360, maxGuardrails: 1500, maxSigns: 320, maxStencils: 640, maxBikeArrows: 550, maxPylons: 48 };
   }
   if (t === 3) {
-    return { cullRadius: 340, maxPoles: 2400, maxMirrors: 600, maxGuardrails: 1800, maxSigns: 520, maxStencils: 1000, maxPylons: 68 };
+    return { cullRadius: 340, maxPoles: 2400, maxMirrors: 600, maxGuardrails: 2600, maxSigns: 520, maxStencils: 1000, maxBikeArrows: 900, maxPylons: 68 };
   }
-  return { cullRadius: 420, maxPoles: 3400, maxMirrors: 850, maxGuardrails: 2600, maxSigns: 720, maxStencils: 1400, maxPylons: 84 };
+  return { cullRadius: 420, maxPoles: 3400, maxMirrors: 850, maxGuardrails: 3800, maxSigns: 720, maxStencils: 1400, maxBikeArrows: 1400, maxPylons: 84 };
 }
 
 export interface UtilityPolePlacement {
@@ -120,6 +122,13 @@ export interface RoadStencilPlacement {
   readonly length: number;
 }
 
+export interface BikeNavArrowPlacement {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly yaw: number;
+}
+
 export interface SkylinePylonPlacement {
   readonly x: number;
   readonly y: number;
@@ -137,9 +146,30 @@ export interface JapaneseStreetPlan {
   readonly guardrails: readonly GuardrailPlacement[];
   readonly signs: readonly SignPlacement[];
   readonly stencils: readonly RoadStencilPlacement[];
+  readonly bikeArrows: readonly BikeNavArrowPlacement[];
   readonly pylons: readonly SkylinePylonPlacement[];
   readonly pylonWireSpans: readonly PowerWireSpan[];
 }
+
+/**
+ * Exact Kyoto Randen Arashiyama Line street-running shared-road alignment (`嵐電 併用軌道・三条通`)
+ * from Nishioji-Sanjo past Yamanouchi & Uzumasa Tenjingawa (next to KUAS, ending where tracks leave
+ * Sanjo-dori onto dedicated right-of-way), extracted directly from `public/kyoto/lines.bin` (+x east, +z south).
+ */
+export const RANDEN_SANJO_SHARED_TRACK: readonly (readonly [number, number])[] = [
+  [-2532.0, -525.5],
+  [-2553.5, -532.5],
+  [-2567.0, -533.0],
+  [-2764.0, -527.5],
+  [-2790.5, -525.5],
+  [-2855.5, -517.0],
+  [-3061.0, -523.0],
+  [-3140.5, -524.5],
+  [-3211.5, -525.5],
+  [-3280.5, -523.5],
+  [-3356.5, -523.0],
+  [-3706.5, -518.0],
+] as const;
 
 export interface StreetSignAtlasCell {
   readonly id: string;
@@ -252,6 +282,12 @@ export interface JapaneseStreetKitOptions {
   readonly bounds?: readonly [number, number, number, number];
   /** Include Kyoto perimeter skyline pylons (default true in Kyoto basin). */
   readonly includeSkylinePylons?: boolean;
+  /** Optional OSM `street-meta.json.gz` payload for real turn-lane markings & pylon heights/voltages. */
+  readonly streetMeta?: OsmStreetMeta | null;
+  /** Include Kyoto Randen Sanjo-dori shared-road street-tram track inlay near KUAS (default true in Kyoto basin). */
+  readonly includeRandenTracks?: boolean;
+  /** Optional exact building-footprint predicate so poles, guardrails, signs & bike arrows never clip facades. */
+  readonly isBuilding?: (x: number, z: number) => boolean;
 }
 
 export interface JapaneseStreetKitResult {
@@ -263,6 +299,8 @@ export interface JapaneseStreetKitResult {
     readonly guardrails: number;
     readonly signs: number;
     readonly stencils: number;
+    readonly bikeArrows: number;
+    readonly randenTrackSegments: number;
     readonly pylons: number;
   };
   update(camPos: THREE.Vector3): void;
@@ -398,6 +436,7 @@ export async function planJapaneseStreetKitAsync(
   const yieldSlice = options?.yieldSlice ?? (() => yieldFrameWork(3));
   const bounds = options?.bounds;
   const includeSkylinePylons = options?.includeSkylinePylons ?? !bounds;
+  const isBuilding = options?.isBuilding;
 
   if (budget.cullRadius <= 0) {
     return {
@@ -407,6 +446,7 @@ export async function planJapaneseStreetKitAsync(
       guardrails: [],
       signs: [],
       stencils: [],
+      bikeArrows: [],
       pylons: [],
       pylonWireSpans: [],
     };
@@ -469,14 +509,17 @@ export async function planJapaneseStreetKitAsync(
   const guardrails: GuardrailPlacement[] = [];
   const signs: SignPlacement[] = [];
   const stencils: RoadStencilPlacement[] = [];
+  const bikeArrows: BikeNavArrowPlacement[] = [];
   const pylons: SkylinePylonPlacement[] = [];
   const pylonWireSpans: PowerWireSpan[] = [];
+  const activeStreetMeta = options?.streetMeta !== undefined ? options.streetMeta : (!options?.bounds ? getDefaultKyotoStreetMeta() : null);
 
   // Deduplication grids so poles/mirrors/signs/stencils never overlap at shared vertices
   const poleCells = new Set<number>();
   const mirrorCells = new Set<number>();
   const signCells = new Set<number>();
   const stencilCells = new Set<number>();
+  const bikeArrowCells = new Set<number>();
   const railCells = new Set<number>();
 
   // 1. Intersection-driven placements: Blue Gantry Signs (`青看板`), Stop/40 Signs, Road Stencils (`止まれ/40/Arrows`), & Corner Mirrors
@@ -561,7 +604,7 @@ export async function planJapaneseStreetKitAsync(
                   [arm.width * 0.35, 2], // outer straight arrow
                 ];
           for (let li = 0; li < laneSpecs.length && stencils.length < budget.maxStencils; li++) {
-            const [latOff, cellIdx] = laneSpecs[li];
+            const [latOff, fallbackCellIdx] = laneSpecs[li];
             const px = j.x + arm.ux * stopAhead + lx * latOff;
             const pz = j.z + arm.uz * stopAhead + lz * latOff;
             const stk = cellHashKey(Math.floor(px / 3), Math.floor(pz / 3));
@@ -569,9 +612,21 @@ export async function planJapaneseStreetKitAsync(
             const surf = safeGroundY(hf, roadHeight, px, pz, arm.ux, arm.uz);
             if (surf.elevated) continue;
             stencilCells.add(stk);
+            // Outer-to-inner lane index (0 = curbside lane, increasing toward center) for OSM turn:lanes lookup
+            const osmLaneIdx = laneSpecs.length - 1 - li;
+            const osmCellIdx = resolveOsmTurnStencilCell(
+              activeStreetMeta,
+              px,
+              pz,
+              -arm.ux,
+              -arm.uz,
+              osmLaneIdx,
+              28,
+              laneSpecs.length,
+            );
             const gMax = maxStencilGroundY(hf, roadHeight, px, pz, arm.ux, arm.uz, 0.85, 2.2);
             stencils.push({
-              cellIndex: cellIdx,
+              cellIndex: osmCellIdx ?? fallbackCellIdx,
               x: px,
               y: gMax + DECK_TOP_OFFSET + 0.06,
               z: pz,
@@ -689,7 +744,7 @@ export async function planJapaneseStreetKitAsync(
         const mx = ex + ux * 2.5 - uz * (halfW + 0.65);
         const mz = ez + uz * 2.5 + ux * (halfW + 0.65);
         const mk = cellHashKey(Math.floor(mx / 22), Math.floor(mz / 22));
-        if (!mirrorCells.has(mk) && hash1(fIdx * 71 + 9) < 0.38) {
+        if (!mirrorCells.has(mk) && hash1(fIdx * 71 + 9) < 0.38 && !isBuilding?.(mx, mz)) {
           const surf = safeGroundY(hf, roadHeight, mx, mz, ux, uz);
           if (!surf.elevated) {
             mirrorCells.add(mk);
@@ -725,18 +780,46 @@ export async function planJapaneseStreetKitAsync(
         continue;
       }
 
+      // Measure clear road half-width lazily per side ONLY when a street element actually uses this segment
+      let clearPosVal = NaN;
+      let clearNegVal = NaN;
+      const clearSideHalf = (sideSign: -1 | 1): number => {
+        if (!isBuilding) return halfW;
+        const cached = sideSign > 0 ? clearPosVal : clearNegVal;
+        if (!Number.isNaN(cached)) return cached;
+        const probeMax = halfW + 1.8;
+        let hit = probeMax;
+        for (const frac of [0.18, 0.5, 0.82]) {
+          const sx = ax + dx * frac;
+          const sz = az + dz * frac;
+          for (let d = 2.0; d < hit; d += 1.0) {
+            if (isBuilding(sx + rx * (sideSign * d), sz + rz * (sideSign * d))) {
+              // Refine backward by 0.5 m for sub-metre accuracy at half the probe cost
+              hit = d > 2.0 && isBuilding(sx + rx * (sideSign * (d - 0.5)), sz + rz * (sideSign * (d - 0.5))) ? d - 0.5 : d;
+              break;
+            }
+          }
+        }
+        const res = Math.max(2.6, Math.min(halfW, hit - 0.55));
+        if (sideSign > 0) clearPosVal = res;
+        else clearNegVal = res;
+        return res;
+      };
+
       // (a) Concrete Utility Poles (`電柱`) + Catenary Power Lines (`架空電線`)
       const allowPoles =
         poles.length < budget.maxPoles &&
         (rank === 1 || rank === 2 || (rank === 3 && midX * midX + midZ * midZ > 3200 * 3200));
 
       if (allowPoles) {
+        const poleHalf = clearSideHalf(poleSide > 0 ? 1 : -1);
         let s = poleAccum;
         while (s <= segLen && poles.length < budget.maxPoles) {
-          const px = ax + ux * s + rx * (poleSide * (halfW + (rank >= 2 ? 1.55 : 0.72)));
-          const pz = az + uz * s + rz * (poleSide * (halfW + (rank >= 2 ? 1.55 : 0.72)));
+          const latPole = poleHalf + (rank >= 2 ? 1.15 : 0.65);
+          const px = ax + ux * s + rx * (poleSide * latPole);
+          const pz = az + uz * s + rz * (poleSide * latPole);
 
-          if (!isUndergroundedKyotoZone(px, pz) && !nearIntersection(px, pz, 4.5)) {
+          if (!isUndergroundedKyotoZone(px, pz) && !nearIntersection(px, pz, 4.5) && !isBuilding?.(px, pz)) {
             const pk = cellHashKey(Math.floor(px / 18), Math.floor(pz / 18));
             if (!poleCells.has(pk)) {
               const surf = safeGroundY(hf, roadHeight, px, pz, ux, uz);
@@ -791,11 +874,12 @@ export async function planJapaneseStreetKitAsync(
           // Leave clean pedestrian openings (~55% coverage on avenues, ~40% on rank-2 roads)
           const runSeed = hash1(((fIdx * 97 + i * 13 + (side > 0 ? 7 : 3)) | 0));
           if (runSeed > (rank >= 3 ? 0.58 : 0.42)) continue;
-          const latOff = side * (halfW + 0.48);
+          const sideHalf = clearSideHalf(side);
+          const latOff = side * (sideHalf + 0.42);
           for (let gAlong = startOff; gAlong + GUARDRAIL_PANEL_M <= endOff && guardrails.length < budget.maxGuardrails; gAlong += GUARDRAIL_PANEL_M) {
             const gx = ax + ux * (gAlong + GUARDRAIL_PANEL_M * 0.5) + rx * latOff;
             const gz = az + uz * (gAlong + GUARDRAIL_PANEL_M * 0.5) + rz * latOff;
-            if (nearIntersection(gx, gz, 5.0)) continue;
+            if (nearIntersection(gx, gz, 5.0) || isBuilding?.(gx, gz)) continue;
             const rk = cellHashKey(Math.floor(gx / 3.5), Math.floor(gz / 3.5));
             if (railCells.has(rk)) continue;
             const surf = safeGroundY(hf, roadHeight, gx, gz, ux, uz);
@@ -808,6 +892,37 @@ export async function planJapaneseStreetKitAsync(
               yaw: panelYaw,
               length: GUARDRAIL_PANEL_M,
               style: isKyotoHistoricCentralZone(gx, gz) ? 1 : 0,
+            });
+          }
+        }
+      }
+
+      // (c) Japanese Blue Bicycle Navigation Arrows (`自転車ナビマーク`) on wide Kyoto avenue left curb lanes
+      if (rank >= 3 && segLen >= 22 && bikeArrows.length < budget.maxBikeArrows) {
+        for (const dirSign of [1, -1] as const) {
+          // In right-handed Y-up Kyoto coords (+X east, +Z south), (rx, rz) = (uz, -ux) is ALREADY 90 deg CCW
+          // (LEFT) of +(ux, uz). Thus left-hand traffic traveling along +dirSign*(ux, uz) hugs +dirSign*(rx, rz).
+          const laneHalf = clearSideHalf(dirSign);
+          if (laneHalf < 3.4) continue;
+          const curbInset = Math.max(2.2, laneHalf - 1.15);
+          const bxOff = dirSign * rx * curbInset;
+          const bzOff = dirSign * rz * curbInset;
+          const arrowYaw = Math.atan2(-dirSign * ux, -dirSign * uz);
+          for (let bAlong = 14; bAlong <= segLen - 14 && bikeArrows.length < budget.maxBikeArrows; bAlong += 46) {
+            const bx2 = ax + ux * bAlong + bxOff;
+            const bz2 = az + uz * bAlong + bzOff;
+            if (nearIntersection(bx2, bz2, 6.0) || isHistoricCobbleZone(bx2, bz2) || isBuilding?.(bx2, bz2)) continue;
+            const bk = cellHashKey(Math.floor(bx2 / 14), Math.floor(bz2 / 14));
+            if (bikeArrowCells.has(bk)) continue;
+            const surf = safeGroundY(hf, roadHeight, bx2, bz2, ux, uz);
+            if (surf.elevated) continue;
+            bikeArrowCells.add(bk);
+            const gMaxB = maxStencilGroundY(hf, roadHeight, bx2, bz2, ux, uz, Math.min(6.5, laneHalf), 4.5);
+            bikeArrows.push({
+              x: bx2,
+              y: gMaxB + DECK_TOP_OFFSET + 0.085,
+              z: bz2,
+              yaw: arrowYaw,
             });
           }
         }
@@ -855,13 +970,27 @@ export async function planJapaneseStreetKitAsync(
             if (Number.isFinite(corners[ci]) && corners[ci] < minCornerY) minCornerY = corners[ci];
           }
           const baseY = Math.min(g0, minCornerY + 0.6);
+          // Enrich height & aviation striping from OSM street-meta pylons when a surveyed tower matches within 45 m
+          let pylonH = corridor.heightM;
+          let aviation = corridor.aviationPaint && (k & 1) === 0;
+          if (activeStreetMeta && activeStreetMeta.pylons.length > 0) {
+            for (let pi = 0; pi < activeStreetMeta.pylons.length; pi++) {
+              const op = activeStreetMeta.pylons[pi];
+              const pd2 = (op.x - px) * (op.x - px) + (op.z - pz) * (op.z - pz);
+              if (pd2 <= 45 * 45) {
+                pylonH = op.h;
+                aviation = op.kv >= 154;
+                break;
+              }
+            }
+          }
           const placed: SkylinePylonPlacement = {
             x: px,
             y: baseY,
             z: pz,
             yaw,
-            height: corridor.heightM,
-            aviationPaint: corridor.aviationPaint && (k & 1) === 0,
+            height: pylonH,
+            aviationPaint: aviation,
             corridorIndex: cIdx,
           };
           pylons.push(placed);
@@ -877,7 +1006,7 @@ export async function planJapaneseStreetKitAsync(
                 bz: placed.z,
                 sag: Math.min(11, spanD * 0.017),
                 endIndex: pylons.length - 1,
-                towerHeight: corridor.heightM,
+                towerHeight: pylonH,
               });
             }
           }
@@ -894,6 +1023,7 @@ export async function planJapaneseStreetKitAsync(
     guardrails,
     signs,
     stencils,
+    bikeArrows,
     pylons,
     pylonWireSpans,
   };
@@ -1532,6 +1662,187 @@ export function createRoadStencilAtlasTexture(): THREE.Texture {
   return tex;
 }
 
+/**
+ * Procedural official Japanese MLIT blue bicycle navigation arrow (`自転車ナビマーク`):
+ * cobalt blue (#1472c8) directional chevron + bicycle pictogram with crisp white outer border.
+ */
+export function createBikeNavArrowTexture(): THREE.Texture {
+  if (typeof document === 'undefined') {
+    const fallback = new THREE.DataTexture(new Uint8Array([20, 114, 200, 255]), 1, 1, THREE.RGBAFormat);
+    fallback.colorSpace = THREE.SRGBColorSpace;
+    fallback.needsUpdate = true;
+    return fallback;
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const fallback = new THREE.DataTexture(new Uint8Array([20, 114, 200, 255]), 1, 1, THREE.RGBAFormat);
+    fallback.colorSpace = THREE.SRGBColorSpace;
+    fallback.needsUpdate = true;
+    return fallback;
+  }
+
+  ctx.clearRect(0, 0, 128, 256);
+  const cx = 64;
+
+  // Forward chevron arrow (`^`) at top half
+  const drawChevron = (color: string, pad: number) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(cx, 16 - pad);
+    ctx.lineTo(108 + pad, 82 + pad * 0.5);
+    ctx.lineTo(86 + pad * 0.3, 82 + pad * 0.5);
+    ctx.lineTo(86 + pad * 0.3, 108 + pad);
+    ctx.lineTo(42 - pad * 0.3, 108 + pad);
+    ctx.lineTo(42 - pad * 0.3, 82 + pad * 0.5);
+    ctx.lineTo(20 - pad, 82 + pad * 0.5);
+    ctx.closePath();
+    ctx.fill();
+  };
+  drawChevron('rgba(244, 247, 250, 0.94)', 5);
+  drawChevron('rgba(20, 114, 200, 0.96)', 0);
+
+  // Stylized white-bordered MLIT blue bicycle icon at bottom half
+  const drawBike = (strokeColor: string, lw: number) => {
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = lw;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    // Rear & front wheels
+    ctx.beginPath();
+    ctx.arc(36, 204, 19, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(92, 204, 19, 0, Math.PI * 2);
+    ctx.stroke();
+    // Diamond frame + handlebars + saddle
+    ctx.beginPath();
+    ctx.moveTo(36, 204);
+    ctx.lineTo(58, 174);
+    ctx.lineTo(82, 174);
+    ctx.lineTo(64, 204);
+    ctx.closePath();
+    ctx.moveTo(92, 204);
+    ctx.lineTo(78, 158);
+    ctx.lineTo(92, 154);
+    ctx.moveTo(52, 166);
+    ctx.lineTo(64, 166);
+    ctx.stroke();
+  };
+  drawBike('rgba(244, 247, 250, 0.92)', 13);
+  drawBike('rgba(20, 114, 200, 0.96)', 7);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Build inlaid twin grooved steel street-tram tracks + dark paving stone tramway bed + Japanese
+ * yellow safety borders along Kyoto's real Sanjo-dori Randen Arashiyama Line shared-road section
+ * (`嵐電 併用軌道`), with per-segment `aAnchor` for atomic GPU distance culling (zero stretched shards).
+ */
+export function buildRandenTramTrackGeometry(
+  hf: HeightfieldRoadLike,
+  roadHeight?: RoadHeightFn,
+  polyline: readonly (readonly [number, number])[] = RANDEN_SANJO_SHARED_TRACK,
+): { geometry: THREE.BufferGeometry; segmentCount: number } {
+  const positions: number[] = [];
+  const anchors: number[] = [];
+  const colors: number[] = [];
+  const metas: number[] = [];
+  const indices: number[] = [];
+  let vOff = 0;
+  let segmentCount = 0;
+
+  // Dual standard-gauge (1.435 m) tracks centered at +/-1.55 m inside Sanjo-dori (clears +0.135 m asphalt deck cleanly)
+  const strips: readonly { offset: number; halfW: number; yLift: number; rgb: readonly [number, number, number]; meta: number }[] = [
+    // Recessed dark granite paving stone shared-tramway bed
+    { offset: 0.0, halfW: 2.52, yLift: 0.082, rgb: [0.16, 0.165, 0.175], meta: 0.0 },
+    // 4 brushed grooved steel street-tram rails (meta = 0.9 -> metallic sky specular sheen!)
+    { offset: -2.27, halfW: 0.082, yLift: 0.114, rgb: [0.60, 0.64, 0.68], meta: 0.9 },
+    { offset: -0.83, halfW: 0.082, yLift: 0.114, rgb: [0.60, 0.64, 0.68], meta: 0.9 },
+    { offset: 0.83, halfW: 0.082, yLift: 0.114, rgb: [0.60, 0.64, 0.68], meta: 0.9 },
+    { offset: 2.27, halfW: 0.082, yLift: 0.114, rgb: [0.60, 0.64, 0.68], meta: 0.9 },
+    // Amber-yellow tramway lane border stripes flanking the shared corridor
+    { offset: -2.70, halfW: 0.10, yLift: 0.098, rgb: [0.80, 0.56, 0.09], meta: 0.25 },
+    { offset: 2.70, halfW: 0.10, yLift: 0.098, rgb: [0.80, 0.56, 0.09], meta: 0.25 },
+  ];
+
+  const sampleY = (x: number, z: number, ux: number, uz: number) =>
+    maxStencilGroundY(hf, roadHeight, x, z, ux, uz, 6.0, 6.5) + DECK_TOP_OFFSET;
+
+  for (let i = 0; i < polyline.length - 1; i++) {
+    const [ax0, az0] = polyline[i];
+    const [bx0, bz0] = polyline[i + 1];
+    const dx = bx0 - ax0;
+    const dz = bz0 - az0;
+    const segLen = Math.hypot(dx, dz);
+    if (segLen < 1.0) continue;
+    const ux = dx / segLen;
+    const uz = dz / segLen;
+    const rx = uz;
+    const rz = -ux;
+    const subSteps = Math.max(1, Math.ceil(segLen / 12));
+
+    for (let s = 0; s < subSteps; s++) {
+      const t0 = s / subSteps;
+      const t1 = (s + 1) / subSteps;
+      const ax = ax0 + dx * t0;
+      const az = az0 + dz * t0;
+      const bx = ax0 + dx * t1;
+      const bz = az0 + dz * t1;
+      const ya = sampleY(ax, az, ux, uz);
+      const yb = sampleY(bx, bz, ux, uz);
+      const anchorX = (ax + bx) * 0.5;
+      const anchorY = (ya + yb) * 0.5;
+      const anchorZ = (az + bz) * 0.5;
+      segmentCount++;
+
+      for (let k = 0; k < strips.length; k++) {
+        const st = strips[k];
+        const l0 = st.offset - st.halfW;
+        const l1 = st.offset + st.halfW;
+        const p0x = ax + rx * l0; const p0z = az + rz * l0;
+        const p1x = ax + rx * l1; const p1z = az + rz * l1;
+        const p2x = bx + rx * l1; const p2z = bz + rz * l1;
+        const p3x = bx + rx * l0; const p3z = bz + rz * l0;
+        const y0 = ya + st.yLift;
+        const y1 = yb + st.yLift;
+
+        positions.push(p0x, y0, p0z, p1x, y0, p1z, p2x, y1, p2z, p3x, y1, p3z);
+        for (let v = 0; v < 4; v++) {
+          anchors.push(anchorX, anchorY, anchorZ);
+          colors.push(st.rgb[0], st.rgb[1], st.rgb[2]);
+          metas.push(st.meta);
+        }
+        // Strictly CCW upward (+Y) winding: (p2 - p0) x (p1 - p0) = (+u) x (+rx) = (0, +1, 0)
+        indices.push(vOff, vOff + 2, vOff + 1, vOff, vOff + 3, vOff + 2);
+        vOff += 4;
+      }
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('aAnchor', new THREE.Float32BufferAttribute(anchors, 3));
+  geometry.setAttribute('aColor', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setAttribute('aMeta', new THREE.Float32BufferAttribute(metas, 1));
+  geometry.setIndex(indices);
+  geometry.computeBoundingSphere();
+  return { geometry, segmentCount };
+}
+
 /* ---------- GPU Vertex-Culled Shaders ---------- */
 
 function createInstancedPropMaterial(env: Env, cullUniform: { value: number }, mode: 'solid' | 'pylon' = 'solid'): THREE.ShaderMaterial {
@@ -1799,6 +2110,137 @@ function createRoadStencilMaterial(env: Env, atlas: THREE.Texture, cullUniform: 
   });
 }
 
+function createBikeNavMaterial(env: Env, atlas: THREE.Texture, cullUniform: { value: number }): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: { ...env, uAtlas: { value: atlas }, uCullDist: cullUniform },
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+    vertexShader: /* glsl */ `
+      uniform float uCullDist;
+      varying vec3 vWorldPos;
+      varying vec2 vUv;
+      varying float vFade;
+      void main() {
+        vec3 instPos = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+        vec2 dCamXZ = instPos.xz - cameraPosition.xz;
+        float camDist2 = dot(dCamXZ, dCamXZ);
+        float cullR = max(uCullDist, 1.0);
+        if (camDist2 > cullR * cullR) {
+          vWorldPos = instPos;
+          vUv = uv;
+          vFade = 0.0;
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          return;
+        }
+        float dist = sqrt(camDist2);
+        vFade = 1.0 - smoothstep(cullR * 0.65, cullR, dist);
+        vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vUv = uv;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      ${ENV_GLSL}
+      ${SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
+      uniform sampler2D uAtlas;
+      varying vec3 vWorldPos;
+      varying vec2 vUv;
+      varying float vFade;
+      void main() {
+        vec3 n = vec3(0.0, 1.0, 0.0);
+        float sh = sunShadow(vWorldPos, n);
+        vec4 smp = texture2D(uAtlas, clamp(vUv, vec2(0.015), vec2(0.985)));
+        float wear = 0.84 + 0.16 * vnoise(vWorldPos.xz * 2.4);
+        float alpha = smp.a * vFade * wear * (1.0 - smoothstep(0.26, 0.66, uSnow * uSnowLatScale));
+        if (alpha < 0.04) discard;
+        vec3 paintRgb = smp.rgb * 0.78;
+        vec3 lit = shade(paintRgb, n, vWorldPos, sh);
+        float litPeak = max(max(lit.r, lit.g), lit.b);
+        if (litPeak > 0.90) {
+          float compressed = 0.90 + 0.12 * (1.0 - exp(-(litPeak - 0.90) * 2.4));
+          lit *= compressed / litPeak;
+        }
+        vec3 emit = paintRgb * (0.05 * smoothstep(0.2, 0.7, uCity));
+        vec3 col = applyHaze(lit, emit, vWorldPos);
+        col = applyValleyMistEmit(col, emit, vWorldPos);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+}
+
+function createRandenTrackMaterial(env: Env, cullUniform: { value: number }): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: { ...env, uCullDist: cullUniform },
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+    vertexShader: /* glsl */ `
+      attribute vec3 aAnchor;
+      attribute vec3 aColor;
+      attribute float aMeta;
+      uniform float uCullDist;
+      varying vec3 vWorldPos;
+      varying vec3 vColor;
+      varying float vMeta;
+      void main() {
+        // Per-segment atomic anchor culling prevents stretched triangles across uCullDist
+        vec3 anchorW = (modelMatrix * vec4(aAnchor, 1.0)).xyz;
+        vec2 dCamXZ = anchorW.xz - cameraPosition.xz;
+        float cullR = max(uCullDist * 1.15, 1.0);
+        if (dot(dCamXZ, dCamXZ) > cullR * cullR) {
+          vWorldPos = anchorW;
+          vColor = aColor;
+          vMeta = aMeta;
+          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          return;
+        }
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vColor = aColor;
+        vMeta = aMeta;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      ${ENV_GLSL}
+      ${SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
+      varying vec3 vWorldPos;
+      varying vec3 vColor;
+      varying float vMeta;
+      void main() {
+        vec3 n = vec3(0.0, 1.0, 0.0);
+        float sh = sunShadow(vWorldPos, n);
+        vec3 lit = shade(vColor, n, vWorldPos, sh);
+        if (vMeta > 0.6) {
+          // Brushed steel grooved rail grazing highlight
+          vec3 toCam = cameraPosition - vWorldPos;
+          vec3 viewDir = toCam * inversesqrt(max(dot(toCam, toCam), 1e-6));
+          float omv = 1.0 - clamp(viewDir.y, 0.0, 1.0);
+          float fres = 0.08 + 0.62 * (omv * omv * omv);
+          vec3 skyRefl = min(skyColor(normalize(vec3(-viewDir.x, max(viewDir.y, 0.06), -viewDir.z))), vec3(1.1));
+          lit = mix(lit, skyRefl * 0.92, clamp(fres * 0.52, 0.0, 0.50));
+        }
+        float litPeak = max(max(lit.r, lit.g), lit.b);
+        if (litPeak > 0.92) {
+          float compressed = 0.92 + 0.10 * (1.0 - exp(-(litPeak - 0.92) * 2.4));
+          lit *= compressed / litPeak;
+        }
+        vec3 emit = vMeta > 0.2 && vMeta < 0.5 ? vColor * (0.05 * smoothstep(0.2, 0.7, uCity)) : vec3(0.0);
+        vec3 col = applyHaze(lit, emit, vWorldPos);
+        col = applyValleyMistEmit(col, emit, vWorldPos);
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+}
+
 function createWireMaterial(env: Env, cullUniform: { value: number }): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: { ...env, uCullDist: cullUniform },
@@ -1863,7 +2305,7 @@ export async function buildJapaneseStreetKitAsync(
     pylonGroup.visible = false;
     return {
       group,
-      counts: { poles: 0, wireSpans: 0, mirrors: 0, guardrails: 0, signs: 0, stencils: 0, pylons: 0 },
+      counts: { poles: 0, wireSpans: 0, mirrors: 0, guardrails: 0, signs: 0, stencils: 0, bikeArrows: 0, randenTrackSegments: 0, pylons: 0 },
       update() {},
       setQualityTier() {},
       setUserVisible() {},
@@ -1893,7 +2335,23 @@ export async function buildJapaneseStreetKitAsync(
   const signFaceMat = createSignFaceMaterial(env, signAtlas, streetCullU);
   const stencilAtlas = createRoadStencilAtlasTexture();
   const stencilMat = createRoadStencilMaterial(env, stencilAtlas, streetCullU);
-  disposables.push(solidMat, guardrailMat, pylonMat, wireMat, pylonWireMat, signAtlas, signFaceMat, stencilAtlas, stencilMat);
+  const bikeNavTex = createBikeNavArrowTexture();
+  const bikeNavMat = createBikeNavMaterial(env, bikeNavTex, streetCullU);
+  const randenTrackMat = createRandenTrackMaterial(env, streetCullU);
+  disposables.push(
+    solidMat,
+    guardrailMat,
+    pylonMat,
+    wireMat,
+    pylonWireMat,
+    signAtlas,
+    signFaceMat,
+    stencilAtlas,
+    stencilMat,
+    bikeNavTex,
+    bikeNavMat,
+    randenTrackMat,
+  );
   await yieldSlice();
 
   let poleMesh: THREE.InstancedMesh | null = null;
@@ -1907,6 +2365,8 @@ export async function buildJapaneseStreetKitAsync(
   const signPostPrefix = new Int32Array(plan.signs.length + 1);
   let signFaceMesh: THREE.InstancedMesh | null = null;
   let stencilMesh: THREE.InstancedMesh | null = null;
+  let bikeArrowMesh: THREE.InstancedMesh | null = null;
+  let randenTrackSegments = 0;
   let pylonMesh: THREE.InstancedMesh | null = null;
   let pylonWireGeo: THREE.BufferGeometry | null = null;
   let pylonWirePrefix: Uint32Array | null = null;
@@ -2155,6 +2615,50 @@ export async function buildJapaneseStreetKitAsync(
     releaseAttributeOnUpload(sRectAttr);
     streetGroup.add(stencilMesh);
   }
+
+  // 6b. Japanese Blue Bicycle Navigation Arrows (`自転車ナビマーク`)
+  if (plan.bikeArrows.length > 0) {
+    const bikeGeo = new THREE.PlaneGeometry(0.92, 2.05);
+    bikeGeo.rotateX(-Math.PI * 0.5);
+    releaseGeometryOnUpload(bikeGeo);
+    disposables.push(bikeGeo);
+
+    bikeArrowMesh = new THREE.InstancedMesh(bikeGeo, bikeNavMat, plan.bikeArrows.length);
+    bikeArrowMesh.name = 'jp-bike-nav-arrows';
+    bikeArrowMesh.frustumCulled = false;
+    bikeArrowMesh.renderOrder = 2;
+    disposables.push(bikeArrowMesh);
+
+    for (let i = 0; i < plan.bikeArrows.length; i++) {
+      const ba = plan.bikeArrows[i];
+      dummy.position.set(ba.x, ba.y, ba.z);
+      dummy.rotation.set(0, ba.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      bikeArrowMesh.setMatrixAt(i, dummy.matrix);
+    }
+    bikeArrowMesh.instanceMatrix.needsUpdate = true;
+    releaseAttributeOnUpload(bikeArrowMesh.instanceMatrix);
+    streetGroup.add(bikeArrowMesh);
+  }
+
+  // 6c. Kyoto Randen Sanjo-dori Shared-Road Street-Tram Track Inlay (`嵐電 併用軌道`)
+  const includeRanden = options?.includeRandenTracks ?? !options?.bounds;
+  if (includeRanden) {
+    const builtRanden = buildRandenTramTrackGeometry(hf, roadHeight);
+    if (builtRanden.segmentCount > 0) {
+      randenTrackSegments = builtRanden.segmentCount;
+      releaseGeometryOnUpload(builtRanden.geometry);
+      disposables.push(builtRanden.geometry);
+      const randenMesh = new THREE.Mesh(builtRanden.geometry, randenTrackMat);
+      randenMesh.name = 'jp-randen-tram-tracks';
+      randenMesh.frustumCulled = false;
+      randenMesh.renderOrder = 2;
+      streetGroup.add(randenMesh);
+    } else {
+      builtRanden.geometry.dispose();
+    }
+  }
   await yieldSlice();
 
   // 7. Skyline Steel Lattice Transmission Towers (`送電鉄塔`) + Insulator-Tip Aligned Conductors
@@ -2251,6 +2755,7 @@ export async function buildJapaneseStreetKitAsync(
       if (signPostMesh) signPostMesh.count = signPostPrefix[signCap];
     }
     if (stencilMesh) stencilMesh.count = Math.min(plan.stencils.length, b.maxStencils);
+    if (bikeArrowMesh) bikeArrowMesh.count = Math.min(plan.bikeArrows.length, b.maxBikeArrows);
     if (pylonMesh) {
       const pylonCap = Math.min(plan.pylons.length, b.maxPylons);
       pylonMesh.count = pylonCap;
@@ -2272,6 +2777,8 @@ export async function buildJapaneseStreetKitAsync(
       guardrails: plan.guardrails.length,
       signs: plan.signs.length,
       stencils: plan.stencils.length,
+      bikeArrows: plan.bikeArrows.length,
+      randenTrackSegments,
       pylons: plan.pylons.length,
     },
     update(camPos: THREE.Vector3) {
@@ -2334,6 +2841,11 @@ export async function buildJapaneseStreetKitAsync(
       if (stencilImg && typeof stencilImg.width === 'number') {
         stencilImg.width = 0;
         stencilImg.height = 0;
+      }
+      const bikeImg = bikeNavTex.image as HTMLCanvasElement | undefined;
+      if (bikeImg && typeof bikeImg.width === 'number') {
+        bikeImg.width = 0;
+        bikeImg.height = 0;
       }
       for (let i = 0; i < disposables.length; i++) {
         disposables[i].dispose();

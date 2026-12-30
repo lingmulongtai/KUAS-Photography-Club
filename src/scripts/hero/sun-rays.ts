@@ -337,15 +337,16 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
             max(outerCloudOcc(pBase + crossSun * .072), outerCloudOcc(pBase - crossSun * .072)),
             max(outerCloudOcc(pBase + rot * .15), outerCloudOcc(pBase - rot * .15))
           );
-          float framedGap = smoothstep(.07, .40, nearOcc) * lit;
+          float framedGap = smoothstep(.055, .34, nearOcc) * lit;
           float sCoord = dot(pBase, crossSun);
           float aCoord = dot(pBase, sunDir.xz);
           float microBeam = vnoise(vec2(sCoord * 26., aCoord * 7.) + 2.7) * .62
                           + vnoise(vec2(sCoord * 58., aCoord * 15.) - 6.1) * .38;
-          float stripes = pow(smoothstep(.26, .84, microBeam), 1.72);
+          float mb = smoothstep(.24, .82, microBeam);
+          float stripes = mb > 1e-4 ? pow(mb, 1.65) : 0.;
           float stripesDamped = mix(stripes, .50, motionSoft);
           float sunSpokes = sunSpokesScale * stripesDamped * lit;
-          float rayClear = framedGap * mix(.015, 1.85, stripesDamped) + sunSpokes;
+          float rayClear = framedGap * mix(.015, 2.22, stripesDamped) + sunSpokes;
 
           float groundVis = 1.;
           if (uShadowOn > .5) {
@@ -368,7 +369,7 @@ export function createSunRays(env: Env, camera: THREE.Camera, quality = 1) {
         float beam = scatter * rayWeight;
         float motionFade = mix(1., .45, motion);
         float maxEnergy = mix(mix(.62, .68, lowSun), mix(.13, .34, lowSun), headOn);
-        float energy = ((beam * 2.55) / (1. + beam * (2.55 / maxEnergy))) * motionFade * uBudgetFade;
+        float energy = ((beam * 2.85) / (1. + beam * (2.85 / maxEnergy))) * motionFade * uBudgetFade;
         vec3 rgb = sunCol * energy;
         bool ok = rgb.r < 1e20 && rgb.g < 1e20 && rgb.b < 1e20 && rgb.r > -1e20 && rgb.g > -1e20 && rgb.b > -1e20;
         if (!ok || any(isnan(rgb))) rgb = vec3(0.);
