@@ -99,9 +99,9 @@ test('Wave T buildings & sakura: aligned 2.5D ray-box interior (Early-Z pure, Na
     assert.match(fsSrc, /max\(length\(vDelta\), 1e-4\)/);
     assert.match(fsSrc, /abs\(rvy\) > 1e-4/);
     assert.match(fsSrc, /abs\(rvx\) > 1e-4/);
-    // Linear night room luminance (prevents quadratic baseAlbedo * signedEmit HDR blowout on troffers)
-    assert.match(fsSrc, /float roomLumHalf = sqrt\(max\(roomLum, \.16\)\);/);
-    assert.match(fsSrc, /glowCol \* roomLumHalf/);
+    // Linear night room luminance (apply roomLum only to signedEmit, never glassCol, preventing quadratic HDR blowout)
+    assert.match(fsSrc, /glassCol = mix\(dayGlass, glowCol, smoothstep\(\.05, \.40, uCity\)\);/);
+    assert.match(fsSrc, /1\.06 \* roomLum \* roomBright/);
     assert.match(fsSrc, /float tBack = roomDepth \/ rvz;/);
     assert.match(fsSrc, /float tHit = min\(tBack, min\(tY, tX\)\);/);
     assert.match(fsSrc, /float trofferGlow =/);
