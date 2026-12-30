@@ -663,12 +663,18 @@ function buildMosaicFragmentShader(
 
       // Streets & railways from distance field (uniform control flow for roadAt)
       Road rd = roadAt(p);
-      float aa = max(fwWorld * .6, .12);
-      float onRoad = 1. - smoothstep(-aa, aa, rd.edge);
-      float onAve = 1. - smoothstep(-aa, aa, rd.avenue);
-      float walk = (1. - smoothstep(-aa, aa, rd.avenue - 3.2)) * (1. - onAve);
+      float roadCoverage = max(
+        uRoadsOn * inside(uRoadBox, p, 30.),
+        uRegionRoadsOn * inside(uRegionRoadBox, p, 30.)
+      );
+      // Cap SDF anti-aliasing width strictly below the 32 m no-road sentinel so oblique far mountain
+      // faces (fwWorld > 53 m/px) never trigger false road/avenue asphalt or night-lamp glow.
+      float aa = clamp(fwWorld * .6, .12, 14.);
+      float onRoad = (1. - smoothstep(-aa, aa, rd.edge)) * roadCoverage;
+      float onAve = (1. - smoothstep(-aa, aa, rd.avenue)) * roadCoverage;
+      float walk = (1. - smoothstep(-aa, aa, rd.avenue - 3.2)) * (1. - onAve) * roadCoverage;
       float railAA = clamp(fwidth(rd.rail) * .6, .12, 6.);
-      float onRail = 1. - smoothstep(-railAA, railAA, rd.rail);
+      float onRail = (1. - smoothstep(-railAA, railAA, rd.rail)) * roadCoverage;
       float fine = 1. - smoothstep(.6, 2.5, fwWorld);
 
       // Wave Q: Weathered Japanese asphalt aggregate grain, repair patches, dual tire-wear tracks,
@@ -923,10 +929,11 @@ function buildMosaicFragmentShader(
 
         distantLight = (1. - basinSurface.a) * basin
           + (1. - outerSurface.a) * (1. - basin) * uOuterOn * inside(uOuterBox, p, 120.);
-        // Never fade core Kyoto roads to zero at grazing ranges where southern-night-lights.bin is zero.
+        // Never fade core Kyoto roads to zero at grazing ranges where southern-night-lights.bin is zero,
+        // and strictly zero road-SDF emission outside mapped road coverage (uRoadBox / uRegionRoadBox).
         float hasOverview = smoothstep(.015, .07, distantLight);
         float roadRetain = mix(max(resolved, .62), resolved, hasOverview);
-        emit *= mix(1., roadRetain, max(core, detailed)) * nightRoadGate;
+        emit *= max(core, detailed) * roadRetain * nightRoadGate;
 
         // Zero-dot crisp urban night tapestry across South Kyoto / Muko / Nagaokakyo / Fushimi:
         // NEVER gate on aerial photo blue-cast (which varies across GSI sheets and sliced sharp seams);
