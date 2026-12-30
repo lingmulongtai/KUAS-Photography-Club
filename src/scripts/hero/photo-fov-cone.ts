@@ -114,6 +114,8 @@ export function computeFovBasis(bearingDeg: number, pitchDeg: number): {
 export interface PhotoFovConeController {
   readonly group: THREE.Group;
   readonly active: boolean;
+  /** True only while opacity is fading or a lock pulse is animating (safe for idle pacing). */
+  readonly animating: boolean;
   readonly locked: boolean;
   readonly opacity: number;
   show(input: PhotoFovConeInput, opts?: { lock?: boolean; pulse?: boolean }): boolean;
@@ -124,6 +126,7 @@ export interface PhotoFovConeController {
     worldToRender?: (wx: number, wz: number) => { x: number; z: number },
     groundAt?: (wx: number, wz: number) => number,
     cameraRenderPos?: { readonly x: number; readonly y: number; readonly z: number },
+    brightnessScale?: number,
   ): boolean;
   dispose(): void;
 }
@@ -182,6 +185,7 @@ export function createPhotoFovCone(
   const wedgeUniforms = {
     uOpacity: { value: 0 },
     uPulse: { value: 0 },
+    uBrightness: { value: 0.90 },
     uColor: { value: new THREE.Color(0x52b8c2) },
     uEdgeColor: { value: new THREE.Color(0x88dde5) },
   };
@@ -203,6 +207,7 @@ export function createPhotoFovCone(
     fragmentShader: /* glsl */ `
       uniform float uOpacity;
       uniform float uPulse;
+      uniform float uBrightness;
       uniform vec3 uColor;
       uniform vec3 uEdgeColor;
       varying vec2 vPolar;
@@ -234,15 +239,14 @@ export function createPhotoFovCone(
           1.0
         );
         float alpha = clamp((bodyFade * innerFade + lineMask * 0.52 + originDot) * uOpacity, 0.0, 0.88);
-        // Keep linear emission strictly below bloom threshold (1.05).
-        vec3 col = mix(uColor, uEdgeColor, clamp(lineMask + originDot, 0.0, 1.0)) * 0.90;
+        // Scale linear luminance dynamically below active day/night bloom threshold.
+        vec3 col = mix(uColor, uEdgeColor, clamp(lineMask + originDot, 0.0, 1.0)) * uBrightness;
         gl_FragColor = vec4(col, alpha);
       }
     `,
   });
   const wedgeMesh = new THREE.Mesh(wedgeGeo, wedgeMat);
   wedgeMesh.name = 'photo-fov-wedge';
-  wedgeMesh.frustumCulled = false;
 
   // --- 2. 3D optical frustum wireframe (4 rays + 4 far-frame edges + 16 origin-ring segments = 24 segments) ---
   const RING_SEGS = 16;
@@ -252,15 +256,15 @@ export function createPhotoFovCone(
   const linePosAttr = new THREE.BufferAttribute(linePositions, 3);
   linePosAttr.setUsage(THREE.DynamicDrawUsage);
   lineGeo.setAttribute('position', linePosAttr);
+  const baseLineColor = new THREE.Color(0x7fdbe4);
   const lineMat = new THREE.LineBasicMaterial({
-    color: 0x7fdbe4,
+    color: baseLineColor.clone(),
     transparent: true,
     opacity: 0,
     depthWrite: false,
   });
   const lineSegments = new THREE.LineSegments(lineGeo, lineMat);
   lineSegments.name = 'photo-fov-frustum';
-  lineSegments.frustumCulled = false;
 
   group.add(wedgeMesh, lineSegments);
 
@@ -274,6 +278,13 @@ export function createPhotoFovCone(
   let lastOriginX = NaN;
   let lastOriginY = NaN;
   let lastOriginZ = NaN;
+  let lastGroundY = NaN;
+  const identityPt = { x: 0, z: 0 };
+  const identityWorldToRender = (wx: number, wz: number) => {
+    identityPt.x = wx;
+    identityPt.z = wz;
+    return identityPt;
+  };
 
   function rebuildGeometry(
     spec: NormalizedFovCone,
@@ -285,11 +296,13 @@ export function createPhotoFovCone(
     const eyeY = groundY + spec.aglM;
 
     const originRender = worldToRender(spec.wx, spec.wz);
-    // Estimate local metric-to-render scaling for floating-origin nationwide views.
+    const ox = originRender.x;
+    const oz = originRender.z;
+    // Estimate local metric-to-render scaling for floating-origin nationwide views (copy values before reusing scratch).
     const probeX = worldToRender(spec.wx + 100, spec.wz);
+    const sx = Math.abs(probeX.x - ox) > 1e-6 ? (probeX.x - ox) / 100 : 1;
     const probeZ = worldToRender(spec.wx, spec.wz + 100);
-    const sx = Math.abs(probeX.x - originRender.x) > 1e-6 ? (probeX.x - originRender.x) / 100 : 1;
-    const sz = Math.abs(probeZ.z - originRender.z) > 1e-6 ? (probeZ.z - originRender.z) / 100 : 1;
+    const sz = Math.abs(probeZ.z - oz) > 1e-6 ? (probeZ.z - oz) / 100 : 1;
 
     const halfH = (spec.hFovDeg * 0.5) * DEG_TO_RAD;
     const halfV = (spec.vFovDeg * 0.5) * DEG_TO_RAD;
@@ -304,9 +317,9 @@ export function createPhotoFovCone(
       for (let col = 0; col < ringCols; col++) {
         const idx = (row * ringCols + col) * 3;
         if (row === 0) {
-          wedgeVerts[idx] = originRender.x;
+          wedgeVerts[idx] = ox;
           wedgeVerts[idx + 1] = wedgeBaseY;
-          wedgeVerts[idx + 2] = originRender.z;
+          wedgeVerts[idx + 2] = oz;
           continue;
         }
         const u = (col / SECTOR_SEGMENTS) * 2 - 1;
@@ -323,8 +336,9 @@ export function createPhotoFovCone(
       }
     }
     wedgePosAttr.needsUpdate = true;
+    wedgeGeo.computeBoundingSphere();
 
-    // 3D Frustum pyramid (extended 42% of ground wedge reach so it reads crisply without cluttering horizon).
+    // 3D Frustum pyramid (extended 45% of ground wedge reach so it reads crisply without cluttering horizon).
     const frustumDist = Math.min(spec.rangeM * 0.45, 190);
     const halfW = Math.tan(halfH) * frustumDist;
     const halfHeight = Math.tan(halfV) * frustumDist;
@@ -340,9 +354,13 @@ export function createPhotoFovCone(
       const mx = basis.fwd.x * frustumDist + basis.right.x * (halfW * sxSign) + basis.up.x * (halfHeight * sySign);
       const my = basis.fwd.y * frustumDist + basis.right.y * (halfW * sxSign) + basis.up.y * (halfHeight * sySign);
       const mz = basis.fwd.z * frustumDist + basis.right.z * (halfW * sxSign) + basis.up.z * (halfHeight * sySign);
-      const rx = originRender.x + mx;
-      const rz = originRender.z + mz;
-      const ry = Math.max(groundY + 1.2, eyeY + my);
+      const rx = ox + mx;
+      const rz = oz + mz;
+      const cornerWx = spec.wx + mx / (sx || 1);
+      const cornerWz = spec.wz + mz / (sz || 1);
+      const cornerGnd = groundAt(cornerWx, cornerWz);
+      const floorY = (Number.isFinite(cornerGnd) ? cornerGnd : groundY) + 1.2;
+      const ry = Math.max(floorY, eyeY + my);
       return [rx, ry, rz];
     });
 
@@ -358,7 +376,7 @@ export function createPhotoFovCone(
     // 4 rays from camera eye to frustum corners.
     for (let c = 0; c < 4; c++) {
       const [cx, cy, cz] = corners[c];
-      pushSeg(originRender.x, eyeY, originRender.z, cx, cy, cz);
+      pushSeg(ox, eyeY, oz, cx, cy, cz);
     }
     // 4 far-plane frame rectangle edges.
     for (let c = 0; c < 4; c++) {
@@ -372,19 +390,21 @@ export function createPhotoFovCone(
       const a0 = (s / RING_SEGS) * Math.PI * 2;
       const a1 = ((s + 1) / RING_SEGS) * Math.PI * 2;
       pushSeg(
-        originRender.x + Math.cos(a0) * ringR,
+        ox + Math.cos(a0) * ringR,
         wedgeBaseY + 0.3,
-        originRender.z + Math.sin(a0) * ringR,
-        originRender.x + Math.cos(a1) * ringR,
+        oz + Math.sin(a0) * ringR,
+        ox + Math.cos(a1) * ringR,
         wedgeBaseY + 0.3,
-        originRender.z + Math.sin(a1) * ringR,
+        oz + Math.sin(a1) * ringR,
       );
     }
     linePosAttr.needsUpdate = true;
+    lineGeo.computeBoundingSphere();
 
-    lastOriginX = originRender.x;
+    lastOriginX = ox;
     lastOriginY = eyeY;
-    lastOriginZ = originRender.z;
+    lastOriginZ = oz;
+    lastGroundY = groundY;
     geometryDirty = false;
   }
 
@@ -392,6 +412,9 @@ export function createPhotoFovCone(
     group,
     get active() {
       return targetOpacity > 0 || opacity > 0.004;
+    },
+    get animating() {
+      return Math.abs(targetOpacity - opacity) > 0.003 || pulseRemaining > 0;
     },
     get locked() {
       return locked;
@@ -421,7 +444,7 @@ export function createPhotoFovCone(
       if (disposed || !currentSpec) return;
       pulseRemaining = 1;
     },
-    update(dt, worldToRender, groundAt, cameraRenderPos) {
+    update(dt, worldToRender, groundAt, cameraRenderPos, brightnessScale = 0.90) {
       if (disposed) return false;
       const clampedDt = Number.isFinite(dt) && dt > 0 ? Math.min(0.1, dt) : 0;
       const tau = targetOpacity > opacity ? 0.14 : 0.18;
@@ -441,11 +464,16 @@ export function createPhotoFovCone(
         return false;
       }
 
-      const w2r = worldToRender ?? ((wx: number, wz: number) => ({ x: wx, z: wz }));
+      const w2r = worldToRender ?? identityWorldToRender;
       const gAt = groundAt ?? initialGroundAt;
       const checkOrigin = w2r(currentSpec.wx, currentSpec.wz);
+      const liveGnd = gAt(currentSpec.wx, currentSpec.wz);
+      const groundShifted =
+        Number.isFinite(liveGnd) &&
+        (!Number.isFinite(lastGroundY) || Math.abs(liveGnd - lastGroundY) > 0.5);
       if (
         geometryDirty ||
+        groundShifted ||
         !Number.isFinite(lastOriginX) ||
         Math.abs(checkOrigin.x - lastOriginX) > 0.05 ||
         Math.abs(checkOrigin.z - lastOriginZ) > 0.05
@@ -466,10 +494,15 @@ export function createPhotoFovCone(
         nearFade = tNear * tNear * (3 - 2 * tNear);
       }
 
+      const clampedBright = Number.isFinite(brightnessScale)
+        ? Math.max(0.08, Math.min(0.95, brightnessScale))
+        : 0.90;
       const effectiveOpacity = opacity * nearFade;
       group.visible = effectiveOpacity > 0.004;
       wedgeUniforms.uOpacity.value = effectiveOpacity;
       wedgeUniforms.uPulse.value = pulseRemaining;
+      wedgeUniforms.uBrightness.value = clampedBright;
+      lineMat.color.copy(baseLineColor).multiplyScalar(clampedBright / 0.90);
       lineMat.opacity = effectiveOpacity * 0.72;
       if (group.visible) group.updateMatrixWorld(true);
       return Math.abs(targetOpacity - opacity) > 0.003 || pulseRemaining > 0;

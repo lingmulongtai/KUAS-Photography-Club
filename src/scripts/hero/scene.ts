@@ -453,7 +453,7 @@ export function createHero(
   setAirlinerReplaySpeed(mult: number): void;
   seekAirlinerReplay(offsetSec: number): void;
   retryAirlinerSecondsAgo(secondsBack?: number): boolean;
-  flyToWorldPoint(wx: number, wz: number, opts?: { altM?: number; label?: string; preserveFlight?: boolean; instant?: boolean }): Promise<boolean>;
+  flyToWorldPoint(wx: number, wz: number, opts?: { altM?: number; label?: string; preserveFlight?: boolean; instant?: boolean; forVantage?: boolean }): Promise<boolean>;
   cancelStratosphericTravel(): void;
   setFlightPlan(destAirportCode: string | null, destRunwayId?: string): void;
   startScenicFlightPlan(planId: string): Promise<void>;
@@ -481,6 +481,7 @@ export function createHero(
   setRideSpeed(mult: number): void;
   readonly riding: boolean;
   showPhotoFovCone(spec: PhotoFovConeInput | null, coneOpts?: { lock?: boolean; pulse?: boolean }): void;
+  cancelVantageFlight(): void;
   flyToVantage(spec: {
     lat: number;
     lon: number;
@@ -832,6 +833,12 @@ export function createHero(
   let resizeCoreRoads: (() => void) | null = null;
   let resizeRegionRoads: (() => void) | null = null;
   const photoFovCone = createPhotoFovCone(() => 40);
+  const coneRenderPt = { x: 0, z: 0 };
+  const coneWorldToRender = (wx: number, wz: number) => {
+    coneRenderPt.x = worldToRenderX(renderOrigin, wx);
+    coneRenderPt.z = worldToRenderZ(renderOrigin, wz);
+    return coneRenderPt;
+  };
   scene.add(photoFovCone.group);
   const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points, seasonalDrift.mesh, precipitationHost, photoFovCone.group], 2);
   waterReflection.setRenderScene((cam) => (
@@ -6816,8 +6823,9 @@ export function createHero(
       shareCancelled = true;
       pendingShareLook = null;
       pendingShareFlightId = 0;
-      if (!target.closest('button, a, input, select, textarea, .minimal-dock, .spacemouse-panel')) {
+      if (!target.closest('button, a, input, select, textarea, .sync-pip, .train-spot-card, .minimal-dock, .spacemouse-panel')) {
         freeEase = null;
+        clearTrainFollow();
         clearExploreMotion();
         autoOrbitActive = false;
       }
@@ -8016,6 +8024,7 @@ export function createHero(
     }
     if((e.target as Element).closest('button,a,input,select,textarea'))return;
     e.preventDefault();
+    clearTrainFollow();
     clearExploreMotion();
     freeEase=null;
     const r=el.getBoundingClientRect();
@@ -8066,6 +8075,7 @@ export function createHero(
       active: () => exploring && !birdFlying && !rideCtrl?.active && !flight,
       onPanStart: (clientX, clientY) => {
         freeEase = null;
+        clearTrainFollow();
         clearExploreMotion();
         absorbLookDrag();
         const { ndcX, ndcY } = ndcOf(clientX, clientY);
@@ -8133,6 +8143,7 @@ export function createHero(
       },
       onOrbitStart: () => {
         freeEase = null;
+        clearTrainFollow();
         clearExploreMotion();
         absorbLookDrag();
         orbitDragging = true;
@@ -8164,6 +8175,7 @@ export function createHero(
       },
       onTwoFingerStart: () => {
         freeEase = null;
+        clearTrainFollow();
         clearExploreMotion();
         absorbLookDrag();
         orbitDragging = true;
@@ -8325,6 +8337,7 @@ export function createHero(
     autoOrbitActive = false;
     vantageRequestId++;
     clearTrainFollow();
+    labels?.clearHover();
     clearExploreMotion();
     if (activeStratArc || waitingForGround) { ++flightRequest; abortActiveNav(); waitingForGround = false; opts.onAreaLoading?.(false); }
     flight = null;
@@ -9862,10 +9875,8 @@ export function createHero(
       const fs = axis(pressed('KeyD','ArrowRight')-pressed('KeyA','ArrowLeft')+touchMove.side+gp.axes.lx);
       const fu = axis(pressed('KeyE')-pressed('KeyQ')+touchMove.up+(gp.axes.rt-gp.axes.lt));
       const gpLookActive = Math.abs(gp.axes.rx) > 0.01 || Math.abs(gp.axes.ry) > 0.01;
-      if (fx || fs || fu || sm.rawActive || gpLookActive || heldPointers.size > 0) {
-        clearTrainFollow();
-      }
       if (fx || fs || fu || sm.rawActive || gpLookActive) {
+        clearTrainFollow();
         clearExploreMotion();
         freeEase = null;
         if (sm.rawActive || gpLookActive) autoOrbitActive = false;
@@ -10492,6 +10503,11 @@ export function createHero(
 
   const setBirdFlightInternal = (enabled: boolean, handoverToExplore = true) => {
     pendingBirdStartGen++;
+    vantageRequestId++;
+    if (enabled) {
+      clearTrainFollow();
+      labels?.clearHover();
+    }
     shareCancelled = true;
     pendingShareLook = null;
     pendingShareFlightId = 0;
@@ -11926,8 +11942,9 @@ export function createHero(
       updateZoom();
       mustPaint = true;
     },
-    async flyToWorldPoint(wx: number, wz: number, pointOpts?: { altM?: number; label?: string; preserveFlight?: boolean; instant?: boolean }): Promise<boolean> {
+    async flyToWorldPoint(wx: number, wz: number, pointOpts?: { altM?: number; label?: string; preserveFlight?: boolean; instant?: boolean; forVantage?: boolean }): Promise<boolean> {
       if (!Number.isFinite(wx) || !Number.isFinite(wz)) return false;
+      if (!pointOpts?.forVantage) vantageRequestId++;
       const keepFlight = birdFlying && pointOpts?.preserveFlight !== false;
       const startFlightGen = flightSwitchGen;
       const prevVehicle: FlightVehicle = flightVehicle;
@@ -12376,6 +12393,31 @@ export function createHero(
         const dy = groundY - camY;
         const actualBearing = ((Math.atan2(dxM, -dzM) / RAD) % 360 + 360) % 360;
         const actualPitch = THREE.MathUtils.clamp(Math.atan2(dy, Math.hypot(dxM, dzM)) / RAD, -80, 15);
+
+        if (pointOpts?.forVantage) {
+          freeRoll = 0;
+          camera.up.set(0, 1, 0);
+          spaceMouse.zero();
+          resetNavlibMotion();
+          resetLook();
+          zoom.reset();
+          updateZoom();
+          cancelTerrainRecenter?.();
+          cancelTreePlanting?.();
+          mode = 'city';
+          orbitLift = null;
+          env.uHighlight.value = 1;
+          updateRenderOrigin(renderOrigin, wx, wz);
+          syncRenderOriginGroups();
+          camera.position.set(camX, camY, camZ);
+          lastTarget.set(wx, groundY, wz);
+          camWorldPos.copy(camera.position);
+          camWorldTarget.copy(lastTarget);
+          adaptiveQuality.holdSettle(2.5);
+          waterReflection.invalidate();
+          mustPaint = true;
+          return true;
+        }
 
         const jumpView: ViewDef = {
           ja: pointOpts?.label || '選択地点',
@@ -12853,11 +12895,15 @@ export function createHero(
     showPhotoFovCone(spec, coneOpts) {
       if (!spec) {
         photoFovCone.hide(true);
+        labels?.clearHover();
         mustPaint = true;
         return;
       }
       photoFovCone.show(spec, coneOpts);
       mustPaint = true;
+    },
+    cancelVantageFlight() {
+      vantageRequestId++;
     },
     async flyToVantage(spec) {
       if (!Number.isFinite(spec.lat) || !Number.isFinite(spec.lon)) return false;
@@ -12866,18 +12912,20 @@ export function createHero(
       const pt = toLocal(spec.lat, spec.lon);
       const inKansaiPt = inKansaiTerrainBox(pt.x, pt.z);
       const distM = Math.hypot(pt.x - camWorldPos.x, pt.z - camWorldPos.z);
-      if (!inKansaiPt || distM > 35000) {
+      if ((!inKansaiPt && renderOrigin.inKansai) || distM > 35000) {
         const jumped = await this.flyToWorldPoint(pt.x, pt.z, {
           altM: Math.max(25, spec.aglM),
           label: labelLanguage === 'en' ? spec.labelEn : spec.labelJa,
           preserveFlight: false,
+          forVantage: true,
         });
         if (!jumped || reqId !== vantageRequestId) return false;
       }
+      if (reqId !== vantageRequestId) return false;
       setExploringInternal(true, false, false);
       const gnd = unifiedGroundAt(pt.x, pt.z);
       const safeGnd = Number.isFinite(gnd) ? gnd : 40;
-      const toPos = new THREE.Vector3(pt.x, safeGnd + Math.max(6, spec.aglM), pt.z);
+      const toPos = new THREE.Vector3(pt.x, safeGnd + Math.max(12, spec.aglM), pt.z);
       resetLook();
       const startBearing = ((freeBearing % 360) + 360) % 360;
       const targetBearing = ((spec.bearingDeg % 360) + 360) % 360;
@@ -12927,6 +12975,10 @@ export function createHero(
       const pose = computeTrainFollowCameraPose(railFleet, serviceIndex, unifiedGroundAt, 32, 36, 72);
       if (!pose) return false;
       if (!exploring) setExploringInternal(true, false, false);
+      if (cameraFocalMm !== null) {
+        cameraFocalMm = null;
+        updateZoom();
+      }
       resetLook();
       freeEase = null;
       trainFollowIndex = serviceIndex;
@@ -12941,6 +12993,9 @@ export function createHero(
     setCinemaActive(active: boolean) {
       cinemaActive = active;
       if (active) {
+        vantageRequestId++;
+        clearTrainFollow();
+        labels?.clearHover();
         autoOrbitActive = false;
         if (birdFlying) setBirdFlightInternal(false, false);
         if (rideCtrl?.active) stopRideInternal(false);
@@ -13030,7 +13085,7 @@ export function createHero(
         lastGamepadActive || gamepadInput.getStatus().connected ||
         clouds.transitioning || atmoElapsed < ATMO_TRANSITION_SEC ||
         precipActive || currentStormFlash > 0.002 || wetnessState.transitioning ||
-        photoFovCone.active || trainFollowIndex !== null ||
+        photoFovCone.animating || trainFollowIndex !== null ||
         Math.abs(travel) > 1e-4 || Math.abs(lookDrag.vx) > 0.05 || Math.abs(lookDrag.vy) > 0.05 ||
         Math.abs(panVel.vx) > 0.05 || Math.abs(panVel.vz) > 0.05 || pendingPixelRatio !== null
       );
@@ -13426,14 +13481,13 @@ export function createHero(
       // Project active water-skimming wake knots into final floating-origin GPU render space AFTER updateRenderOrigin()
       waterWake.syncRenderOrigin(renderOrigin);
       if (photoFovCone.active) {
+        const coneBright = THREE.MathUtils.lerp(0.90, 0.13, env.uCity.value);
         const animatingCone = photoFovCone.update(
           dt,
-          (wx, wz) => ({
-            x: worldToRenderX(renderOrigin, wx),
-            z: worldToRenderZ(renderOrigin, wz),
-          }),
+          coneWorldToRender,
           unifiedGroundAt,
           camera.position,
+          coneBright,
         );
         if (animatingCone) mustPaint = true;
       }
@@ -13610,6 +13664,7 @@ export function createHero(
             const inCloudMotion = Boolean(
               birdFlying || flight || activeStratArc || rideCtrl?.active || heldPointers.size || keys.size ||
               touchMove.forward || touchMove.side || touchMove.up || lastGamepadActive || autoOrbitActive || freeEase ||
+              trainFollowIndex !== null ||
               Math.abs(lookDrag.vx) > 0.05 || Math.abs(lookDrag.vy) > 0.05 ||
               Math.abs(panVel.vx) > 0.05 || Math.abs(panVel.vz) > 0.05
             );

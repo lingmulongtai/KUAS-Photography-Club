@@ -50,6 +50,9 @@ const kuasGalleryHref =
       })();
     </script>
     <canvas aria-label={en ? 'Explore Kyoto, Kansai, and destinations across Japan using real terrain and building data. Drag to look around or select a place to fly there.' : '京都・関西をはじめ日本全国の地形と街並みを巡る3D風景。ドラッグで見回し、地点を選ぶと移動できます。'}></canvas>
+    <div class="sync-photo-overlay" data-sync-overlay aria-hidden="true" hidden>
+      <img data-sync-overlay-img alt="" decoding="async" />
+    </div>
     <div class="flight-touch-stick" data-flight-touch-stick aria-hidden="true">
       <span class="flight-touch-stick__deadzone"></span>
       <span class="flight-touch-stick__knob" data-flight-touch-knob></span>
@@ -963,6 +966,12 @@ const kuasGalleryHref =
       {kuasRealTrips.length > 0 && (
         <a class="small" href={kuasGalleryHref}>{en ? 'View Uzumasa Campus photos →' : '太秦キャンパスの写真を見る →'}</a>
       )}
+      <div class="spot-chip-row">
+        <button type="button" class="spot-sync-btn" data-campus-sync-btn aria-expanded="false">
+          <span aria-hidden="true">◎</span>
+          <span data-campus-sync-label>{en ? 'Real-World Sync' : '実世界比較・画角'}</span>
+        </button>
+      </div>
     </div>
     <div class="card-pane card-sky-pane" data-card-pane="sky" hidden>
       <div class="card-sky-head">
@@ -1035,10 +1044,6 @@ const kuasGalleryHref =
     </div>
   </div>
 
-  <div class="sync-photo-overlay" data-sync-overlay aria-hidden="true" hidden>
-    <img data-sync-overlay-img alt="" decoding="async" />
-  </div>
-
   <section
     class="sync-pip"
     data-sync-pip
@@ -1068,7 +1073,7 @@ const kuasGalleryHref =
         <button type="button" class="sync-nav-btn" data-sync-photo-next aria-label={en ? 'Next photo' : '次の写真'}>›</button>
       </div>
       <label class="sync-overlay-ctrl" data-sync-overlay-wrap hidden>
-        <span>{en ? '3D Overlay' : '3D透過重ね合わせ'}</span>
+        <span data-sync-overlay-label>{en ? '3D Overlay' : '3D透過重ね合わせ'}</span>
         <input type="range" min="0" max="70" step="5" value="0" data-sync-overlay-slider />
         <strong class="num" data-sync-overlay-value>0%</strong>
       </label>
@@ -6763,6 +6768,9 @@ const kuasGalleryHref =
   .hero.is-camera .spot-nav,
   .hero.is-camera .spot-card,
   .hero.is-camera .campus-card,
+  .hero.is-camera .sync-pip,
+  .hero.is-camera .sync-photo-overlay,
+  .hero.is-camera .train-spot-card,
   .hero.is-camera .sky-toggle,
   .hero.is-camera .sky-chip,
   .hero.is-camera .hero-minimap,
@@ -7413,7 +7421,11 @@ const kuasGalleryHref =
     background: transparent;
     color: var(--sketch-muted);
     font: 700 17px/1 var(--body);
-    padding: 2px 6px;
+    min-width: 32px;
+    min-height: 32px;
+    display: inline-grid;
+    place-items: center;
+    padding: 0;
     border-radius: 999px;
     cursor: pointer;
   }
@@ -7421,6 +7433,8 @@ const kuasGalleryHref =
   .sync-pip-close:focus-visible {
     color: var(--sketch-ink);
     background: var(--sketch-fill-hover);
+    outline: 2px solid var(--sketch-accent);
+    outline-offset: 2px;
   }
   .sync-pip-tabs {
     display: grid;
@@ -7436,6 +7450,15 @@ const kuasGalleryHref =
     color: var(--sketch-ink);
     font: 600 11px/1.2 var(--body);
     cursor: pointer;
+  }
+  .sync-pip-tab:focus-visible,
+  .sync-nav-btn:focus-visible,
+  .sync-match-btn:focus-visible,
+  .sync-live-link:focus-visible,
+  .train-spot-btn:focus-visible,
+  .train-spot-close:focus-visible {
+    outline: 2px solid var(--sketch-accent);
+    outline-offset: 2px;
   }
   .sync-pip-tab[aria-pressed='true'] {
     border-color: var(--sketch-accent);
@@ -7483,13 +7506,13 @@ const kuasGalleryHref =
   .sync-photo-nav[hidden] { display: none; }
   .sync-nav-btn {
     appearance: none;
-    width: 26px;
-    height: 24px;
+    min-width: 32px;
+    min-height: 32px;
     border-radius: 999px;
     border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 45%, transparent);
     background: var(--sketch-fill-hover);
     color: var(--sketch-ink);
-    font: 700 14px/1 var(--body);
+    font: 700 15px/1 var(--body);
     cursor: pointer;
   }
   .sync-nav-btn:hover { border-color: var(--sketch-accent); color: var(--sketch-accent); }
@@ -7634,7 +7657,11 @@ const kuasGalleryHref =
     background: transparent;
     color: var(--sketch-muted);
     font: 700 17px/1 var(--body);
-    padding: 2px 6px;
+    min-width: 32px;
+    min-height: 32px;
+    display: inline-grid;
+    place-items: center;
+    padding: 0;
     border-radius: 999px;
     cursor: pointer;
   }
@@ -7691,12 +7718,20 @@ const kuasGalleryHref =
   .train-spot-btn[hidden] { display: none; }
 
   @media (max-width: 820px) {
+    .hero:has(.sync-pip:not([hidden])) .spot-card,
+    .hero:has(.sync-pip:not([hidden])) .campus-card {
+      display: none;
+    }
     .sync-pip,
     .hero.is-exploring .sync-pip {
       left: 12px;
       right: 12px;
       width: auto;
       bottom: max(12px, env(safe-area-inset-bottom, 0px) + 10px);
+    }
+    .hero.is-exploring .sync-pip,
+    .hero.is-exploring .train-spot-card {
+      bottom: calc(max(12px, env(safe-area-inset-bottom, 0px) + 10px) + 52px);
     }
     .train-spot-card {
       bottom: max(12px, env(safe-area-inset-bottom, 0px) + 10px);

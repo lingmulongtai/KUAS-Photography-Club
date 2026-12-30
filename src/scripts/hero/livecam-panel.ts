@@ -81,7 +81,9 @@ export function createSyncPipController(
   const photoNextBtn = root.querySelector<HTMLButtonElement>('[data-sync-photo-next]');
   const photoCounter = root.querySelector<HTMLElement>('[data-sync-photo-counter]');
   const photoNavRow = root.querySelector<HTMLElement>('[data-sync-photo-nav]');
+  const tabsWrap = root.querySelector<HTMLElement>('.sync-pip-tabs');
   const overlayControl = root.querySelector<HTMLElement>('[data-sync-overlay-wrap]');
+  const overlayLabel = root.querySelector<HTMLElement>('[data-sync-overlay-label]');
   const overlaySlider = root.querySelector<HTMLInputElement>('[data-sync-overlay-slider]');
   const overlayValue = root.querySelector<HTMLElement>('[data-sync-overlay-value]');
 
@@ -116,6 +118,18 @@ export function createSyncPipController(
   const render = () => {
     const en = lang === 'en';
     root.hidden = !isOpen;
+    root.setAttribute(
+      'aria-label',
+      en ? 'Real-world photo & livecam comparison' : '実世界写真・ライブ画角シンクロ',
+    );
+    closeBtn?.setAttribute(
+      'aria-label',
+      en ? 'Close comparison drawer' : '実世界シンクロを閉じる',
+    );
+    tabsWrap?.setAttribute('aria-label', en ? 'Comparison mode' : '比較モード');
+    photoPrevBtn?.setAttribute('aria-label', en ? 'Previous photo' : '前の写真');
+    photoNextBtn?.setAttribute('aria-label', en ? 'Next photo' : '次の写真');
+    if (overlayLabel) overlayLabel.textContent = en ? '3D Overlay' : '3D透過重ね合わせ';
     if (titleEl) {
       titleEl.textContent = (en ? spotEn : spotJa) || (en ? 'Real-World Sync' : '実世界シンクロ');
     }

@@ -213,6 +213,8 @@ export async function startHome(driver?: SceneDriver) {
   const spotBack = spotCard.querySelector<HTMLButtonElement>('[data-spot-back]')!;
   const spotSuggestedTime = spotCard.querySelector<HTMLButtonElement>('[data-spot-suggested-time]');
   const spotSyncBtn = spotCard.querySelector<HTMLButtonElement>('[data-spot-sync-btn]');
+  const campusSyncBtn = card.querySelector<HTMLButtonElement>('[data-campus-sync-btn]');
+  const campusSyncLabel = campusSyncBtn?.querySelector<HTMLElement>('[data-campus-sync-label]') ?? null;
   const syncPipEl = hero.querySelector<HTMLElement>('[data-sync-pip]');
   const syncOverlayEl = hero.querySelector<HTMLElement>('[data-sync-overlay]');
   const trainCardEl = hero.querySelector<HTMLElement>('[data-train-card]');
@@ -260,11 +262,12 @@ export async function startHome(driver?: SceneDriver) {
     syncTrainFollowButton(demo?.followingTrainIndex ?? null);
   };
 
-  const closeTrainCard = (stopFollow = true) => {
+  const closeTrainCard = (stopFollow = true, restoreFocus = false) => {
     if (trainPollTimer !== null) {
       window.clearInterval(trainPollTimer);
       trainPollTimer = null;
     }
+    const hadFocus = Boolean(trainCardEl?.contains(document.activeElement));
     const wasOpen = selectedTrainService !== null;
     selectedTrainService = null;
     selectedTrainInfo = null;
@@ -272,11 +275,15 @@ export async function startHome(driver?: SceneDriver) {
     if (stopFollow && demo && demo.followingTrainIndex !== null) {
       demo.followTrain(null);
     }
-    if (wasOpen) demo?.invalidateLabels?.();
+    if (wasOpen) {
+      demo?.invalidateLabels?.();
+      if (restoreFocus || hadFocus) (demo?.exploring ? exploreToggle : viewBar)?.focus({ preventScroll: true });
+    }
   };
 
   const openTrainCard = (info: PickedTrainInfo) => {
     if (!trainCardEl) return;
+    if (syncPip?.getState().open) syncPip.close();
     selectedTrainService = info.serviceIndex;
     selectedTrainInfo = info;
     renderTrainCard(info);
@@ -302,6 +309,7 @@ export async function startHome(driver?: SceneDriver) {
     ? createSyncPipController(syncPipEl, syncOverlayEl, en ? 'en' : 'ja', {
         onMatch3dView: (vantage) => {
           if (!demo || !sceneReady) return;
+          if (skyOpen) setSkyOpen(false);
           demo.showPhotoFovCone(vantage, { lock: true, pulse: true });
           void demo.flyToVantage({
             lat: vantage.lat,
@@ -321,7 +329,22 @@ export async function startHome(driver?: SceneDriver) {
         },
         onVisibilityChange: (open) => {
           spotSyncBtn?.setAttribute('aria-expanded', String(open));
-          if (!open && !cameraActive) demo?.setCameraFocalLength(null);
+          campusSyncBtn?.setAttribute('aria-expanded', String(open));
+          if (open) {
+            if (selectedTrainService !== null) closeTrainCard(false);
+            if (skyOpen && hero.classList.contains('is-exploring')) setSkyOpen(false);
+          } else {
+            demo?.cancelVantageFlight();
+            if (!cameraActive) demo?.setCameraFocalLength(null);
+            if (syncPipEl.contains(document.activeElement)) {
+              const targetBtn = !spotCard.hidden && spotSyncBtn && !spotSyncBtn.hidden
+                ? spotSyncBtn
+                : !card.hidden && campusSyncBtn
+                  ? campusSyncBtn
+                  : exploreToggle;
+              targetBtn?.focus({ preventScroll: true });
+            }
+          }
           demo?.invalidateLabels?.();
         },
       })
@@ -331,9 +354,13 @@ export async function startHome(driver?: SceneDriver) {
     if (!syncPip) return;
     syncPip.toggle();
   });
+  campusSyncBtn?.addEventListener('click', () => {
+    if (!syncPip) return;
+    syncPip.toggle();
+  });
   syncPipEl?.addEventListener('pointerdown', (e) => e.stopPropagation());
   trainCardEl?.addEventListener('pointerdown', (e) => e.stopPropagation());
-  trainCloseBtn?.addEventListener('click', () => closeTrainCard(true));
+  trainCloseBtn?.addEventListener('click', () => closeTrainCard(true, true));
   trainRideBtn?.addEventListener('click', () => {
     const routeId = selectedTrainInfo?.rideRouteId;
     if (!routeId) return;
@@ -683,6 +710,7 @@ export async function startHome(driver?: SceneDriver) {
       window.scrollTo({ top: 0, behavior: motion.matches ? 'instant' : 'smooth' });
     }
     if (skyOpen) {
+      if (hero.classList.contains('is-exploring') && syncPip?.getState().open) syncPip.close();
       refreshCustomScrollbars(skyChip);
       requestAnimationFrame(() => refreshCustomScrollbars(skyChip));
     }
@@ -3756,6 +3784,9 @@ export async function startHome(driver?: SceneDriver) {
     setDockSheet(null);
     if (enabled) {
       closeTour(false);
+      syncPip?.close();
+      closeTrainCard(true);
+      demo.showPhotoFovCone(null);
       if (isAtlasOpen()) setAtlasOpen(false);
       if (birdActive) demo.setBirdFlight(false, false);
       if (skyOpen) setSkyOpen(false);
@@ -3976,7 +4007,7 @@ export async function startHome(driver?: SceneDriver) {
     if (!minimalActive && !cinemaActive && !demo?.exploring) clearTelemetry();
     demo?.invalidateLabels();
     invalidateStage?.();
-    if (restoreFocus || hudFocused) rideToggle?.focus({ preventScroll: true });
+    if (restoreFocus || hudFocused) (rideToggle?.offsetParent ? rideToggle : exploreToggle)?.focus({ preventScroll: true });
   };
   const startRideUI = async (routeId?: string, allowDirect = false) => {
     if ((!RIDE_UI_ENABLED && !allowDirect) || !demo || !sceneReady || rideStarting) return;
@@ -4068,15 +4099,15 @@ export async function startHome(driver?: SceneDriver) {
       travelAutoSaver.flush();
     }
   });
-  window.addEventListener('pagehide', () => {
+  window.addEventListener('pagehide', (event) => {
     releaseWakeLock();
     travelAutoSaver.flush();
     if (smMeterRaf) {
       cancelAnimationFrame(smMeterRaf);
       smMeterRaf = 0;
     }
-    closeTrainCard(false);
-    syncPip?.dispose();
+    closeTrainCard(true);
+    if (!event.persisted) syncPip?.dispose();
   });
 
   document.addEventListener('home:language', () => {
@@ -4084,6 +4115,9 @@ export async function startHome(driver?: SceneDriver) {
     demo?.setLanguage(en ? 'en' : 'ja');
     syncPip?.setLanguage(en ? 'en' : 'ja');
     if (spotSyncLabel) spotSyncLabel.textContent = en ? 'Real-World Sync' : '実世界比較・画角';
+    if (campusSyncLabel) campusSyncLabel.textContent = en ? 'Real-World Sync' : '実世界比較・画角';
+    trainCardEl?.setAttribute('aria-label', en ? 'Live 3D Train Information' : '運行中の列車情報');
+    trainCloseBtn?.setAttribute('aria-label', en ? 'Close train card' : '列車情報を閉じる');
     if (selectedTrainInfo) renderTrainCard(selectedTrainInfo);
     labelExplore(demo?.exploring ?? false);
     updateExploreGuide();
@@ -4426,18 +4460,6 @@ export async function startHome(driver?: SceneDriver) {
       demo?.cancelStratosphericTravel();
       return;
     }
-    if (e.key === 'Escape' && selectedTrainService !== null) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      closeTrainCard();
-      return;
-    }
-    if (e.key === 'Escape' && syncPip?.getState().open) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      syncPip.close();
-      return;
-    }
     if (e.key === 'Escape' && cameraActive) {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -4504,6 +4526,20 @@ export async function startHome(driver?: SceneDriver) {
       exploreGuideOpen = false;
       updateExploreGuide();
       exploreHelp.focus({ preventScroll: true });
+      return;
+    }
+    if (!cinemaActive && !rideActive && e.key === 'Escape' && selectedTrainService !== null) {
+      if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input:not([type="range"]), textarea, select'))) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      closeTrainCard(true, true);
+      return;
+    }
+    if (!cinemaActive && !rideActive && e.key === 'Escape' && syncPip?.getState().open) {
+      if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input:not([type="range"]), textarea, select'))) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      syncPip.close();
       return;
     }
     if (!cinemaActive && rideActive && e.key === 'Escape') {
@@ -5191,6 +5227,9 @@ export async function startHome(driver?: SceneDriver) {
     if (cameraViewfinder) cameraViewfinder.hidden = !enabled;
     if (enabled) {
       closeTour(false);
+      syncPip?.close();
+      closeTrainCard(true);
+      demo.showPhotoFovCone(null);
       hideArrivalBanner(true);
       arrivalTracker.reset(true);
       setFlightCamMenuOpen(false);
@@ -5354,20 +5393,28 @@ export async function startHome(driver?: SceneDriver) {
     invalidateStage?.();
   });
   hero.addEventListener('keydown', (e) => {
-    if (cinemaActive) return;
-    if (cameraActive) return;
-    if (e.key === 'Escape' && dockSheet) {
+    if (cinemaActive || cameraActive || stratActive || isAtlasOpen()) return;
+    if (e.key !== 'Escape') return;
+    if (heroTour?.handleEscape()) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (dockSheet) {
+      e.stopPropagation();
       const prevSheet = dockSheet;
       setDockSheet(null);
       (prevSheet === 'spot' ? dockSpotBtn : dockSkyBtn)?.focus({ preventScroll: true });
     }
-    else if (e.key === 'Escape' && skyOpen) { setSkyOpen(false); skyToggle.focus({preventScroll:true}); }
-    else if (e.key === 'Escape' && smPanel && !smPanel.hidden) { setSpaceMousePanelOpen(false); smToggle?.focus({ preventScroll: true }); }
-    else if (e.key === 'Escape' && rideActive) stopRideUI(false, true);
-    else if(e.key==='Escape'&&demo?.exploring){demo.setExploring(false);(minimalActive ? dockExploreBtn : exploreToggle)?.focus({preventScroll:true});}
-    else if (e.key === 'Escape' && minimalActive) setMinimal(false, true);
-    else if (e.key === 'Escape' && demo?.mode === 'campus') returnToPanorama();
-    else if (e.key === 'Escape' && currentAtSpot) handleSpotReturn();
+    else if (skyOpen) { e.stopPropagation(); setSkyOpen(false); skyToggle.focus({preventScroll:true}); }
+    else if (smPanel && !smPanel.hidden) { e.stopPropagation(); setSpaceMousePanelOpen(false); smToggle?.focus({ preventScroll: true }); }
+    else if (selectedTrainService !== null) { e.stopPropagation(); closeTrainCard(true, true); }
+    else if (syncPip?.getState().open) { e.stopPropagation(); syncPip.close(); }
+    else if (rideActive) { e.stopPropagation(); stopRideUI(false, true); }
+    else if(demo?.exploring){ e.stopPropagation(); demo.setExploring(false);(minimalActive ? dockExploreBtn : exploreToggle)?.focus({preventScroll:true});}
+    else if (minimalActive) { e.stopPropagation(); setMinimal(false, true); }
+    else if (demo?.mode === 'campus') { e.stopPropagation(); returnToPanorama(); }
+    else if (currentAtSpot) { e.stopPropagation(); handleSpotReturn(); }
   });
 
   viewButtons.forEach((b) =>

@@ -265,8 +265,9 @@ function buildPickedInfo(
   const routeId = routeIdx >= 0 && routeIdx < fleet.routeIds.length ? fleet.routeIds[routeIdx] : '';
   const meta = getTrainRouteMeta(routeId);
   const dir = fleet.svcDir[serviceIndex] < 0 ? -1 : 1;
-  const dx = fleet.svcDx[serviceIndex] * dir;
-  const dz = fleet.svcDz[serviceIndex] * dir;
+  // LiveTrainFleet (voxel-vehicles.ts) already writes signed forward travel vectors in svcDx/svcDz.
+  const dx = fleet.svcDx[serviceIndex];
+  const dz = fleet.svcDz[serviceIndex];
   const headingDeg = ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
   const rawSpeedMps = fleet.svcSpeed[serviceIndex];
   const speedKmh = Number.isFinite(rawSpeedMps) && rawSpeedMps >= 0 ? Math.round(rawSpeedMps * 3.6) : 0;
@@ -443,9 +444,9 @@ export function computeTrainFollowCameraPose(
   const wx = fleet.svcX[serviceIndex];
   const wy = fleet.svcY[serviceIndex] + 2.0;
   const wz = fleet.svcZ[serviceIndex];
-  const dir = fleet.svcDir[serviceIndex] < 0 ? -1 : 1;
-  let fwdX = fleet.svcDx[serviceIndex] * dir;
-  let fwdZ = fleet.svcDz[serviceIndex] * dir;
+  // LiveTrainFleet already provides signed forward direction in svcDx/svcDz (do not multiply by svcDir again).
+  let fwdX = fleet.svcDx[serviceIndex];
+  let fwdZ = fleet.svcDz[serviceIndex];
   const len = Math.hypot(fwdX, fwdZ);
   if (len > 1e-4) {
     fwdX /= len;

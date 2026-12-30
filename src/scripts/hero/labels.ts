@@ -412,7 +412,11 @@ export function createLabels(
       node.classList.add('is-open');
       refreshCustomScrollbars(popupScroll);
     };
-    trigger.addEventListener('click', () => { close(); onAction(d.destination); });
+    trigger.addEventListener('click', () => {
+      close();
+      if (hoveredPinId === d.id) setHoveredPin(null);
+      onAction(d.destination);
+    });
     const records = related.map((trip) => {
       const link = document.createElement('a');
       if (trip.src) {
@@ -447,7 +451,9 @@ export function createLabels(
     node.addEventListener('pointerleave', () => {
       if (hoveredPinId === d.id) setHoveredPin(null);
     });
-    node.addEventListener('focusin', () => setHoveredPin(d));
+    node.addEventListener('focusin', (e) => {
+      if ((e.target as Element | null)?.matches?.(':focus-visible')) setHoveredPin(d);
+    });
     node.addEventListener('focusout', (e) => {
       if (!node.contains(e.relatedTarget as Node | null) && hoveredPinId === d.id) setHoveredPin(null);
     });
@@ -531,6 +537,7 @@ export function createLabels(
   // The HUD moves with the page and viewport. Turning the 3D camera only moves the pins.
   window.addEventListener('scroll', invalidateLayout, { passive: true });
   window.addEventListener('resize', invalidateLayout);
+  window.addEventListener('blur', () => setHoveredPin(null));
   const v = new THREE.Vector3();
   const lastCam = new THREE.Vector3(Infinity, 0, 0);
   const lastCamPos = new THREE.Vector3(Infinity, 0, 0);
@@ -599,6 +606,9 @@ export function createLabels(
       lastCamPos.set(Infinity, 0, 0);
     },
     invalidateLayout,
+    clearHover() {
+      setHoveredPin(null);
+    },
     /** Show only some pins (for the campus view). */
     filter(ids: string[] | null) {
       for (const it of items) it.node.classList.toggle('is-muted', !!ids && !ids.includes(it.def.id));
