@@ -596,7 +596,7 @@ float sampleSoftCloudOcc(vec2 pCenter, float penumbra, vec2 blurVec, bool upper)
         + .14 * cloudColOcc(pCenter + along * .64 - across * .45, upper)
         + .09 * cloudColOcc(pCenter + along + across * .35, upper);
   }
-  return smoothstep(.02, .88, occ);
+  return smoothstep(.05, .78, occ);
 }
 
 /* 1 = full direct sunlight, < 1 = softly feathered attenuation under drifting clouds along the sun ray. */
@@ -611,7 +611,7 @@ float cloudShadow(vec3 wp){
     float slab = max(uCloudShadowTop - uCloudShadowBase, 100.);
     float yBase = uCloudShadowBase + min(slab * .24, 420.);
     vec2 hitBase = wp.xz + uCloudShadowSun.xz * (max(yBase - wp.y, 0.) / sunSin);
-    float penumbra = clamp((yBase - wp.y) * .48, 560., 1180.) * ${WEATHER_SCALE};
+    float penumbra = clamp((yBase - wp.y) * .42, 470., 1000.) * ${WEATHER_SCALE};
     vec2 pBase = hitBase * ${WEATHER_SCALE} - uCloudShadowWind + uCloudShadowOffset;
     float belowTop = smoothstep(uCloudShadowTop, uCloudShadowBase, wp.y);
     occ = sampleSoftCloudOcc(pBase, penumbra, uCloudShadowBlur, false) * belowTop;
@@ -635,9 +635,10 @@ float cloudShadow(vec3 wp){
   }
   bool fair = abs(uCloudShadowStyle - 1.) < .5;
   bool heavy = abs(uCloudShadowStyle - 3.) < .5 || abs(uCloudShadowStyle - 4.) < .5 || abs(uCloudShadowStyle - 5.) < .5;
-  float maxDim = (fair ? .42 : heavy ? .60 : .52) * (1. - .18 * smoothstep(.015, .16, blurLen));
+  // Crisp sunlit-vs-cloud-shadow urban contrast (strictly gated by uCloudShadowCover; clear skies stay 1.0)
+  float maxDim = (fair ? .52 : heavy ? .68 : .58) * (1. - .18 * smoothstep(.015, .16, blurLen));
   float dim = (1. - (1. - occ * maxDim) * (1. - altoDim)) * horizonFade * distFade;
-  return clamp(1. - dim, .34, 1.);
+  return clamp(1. - dim, .26, 1.);
 }
 `;
 

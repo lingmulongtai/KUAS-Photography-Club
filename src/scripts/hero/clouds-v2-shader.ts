@@ -148,10 +148,10 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
                        : (isStyle(3.) || isStyle(4.)) ? mix(.12, .01, cov)
                        : mix(.17, .02, cov);
         baseLift = clamp(baseLift + (.5 - baseNoise) * (isStyle(5.) ? .24 : mix(.14, .08, deckFill)), 0., .38);
-        float baseRise = isStyle(5.) ? .34
-                       : isStyle(2.) ? .24
-                       : (isStyle(3.) || isStyle(4.)) ? .24
-                       : .32;
+        float baseRise = isStyle(5.) ? .32
+                       : isStyle(2.) ? .22
+                       : (isStyle(3.) || isStyle(4.)) ? .18
+                       : .24;
         float baseGrad = smoothstep(baseLift, min(baseLift + baseRise, .72), hn);
 
         float baseTopStart = isStyle(5.) ? .56
@@ -216,13 +216,16 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
           float detailEnd = tower ? 38000. : mix(24000., 72000., highAlt);
           float detailFade = 1. - smoothstep(detailStart, detailEnd, dist);
           if (detailFade > .001){
-            // Curl-like 3D distortion from shape bands + buoyant vertical advection.
+            // Curl-like 3D distortion from shape bands + buoyant vertical convective boiling
+            // (strictly wrapped phase so zero secular uTime precision drift; freezes under reducedMotion).
+            float boilPhase = mod(uTime * .0085, 64.0);
+            float boilWave = sin(boilPhase * .39269908 + h * 3.14159);
             vec3 curl = vec3(
-              shapeN.g - shapeN.b,
+              shapeN.g - shapeN.b + boilWave * .035,
               shapeN.b - shapeN.a,
-              shapeN.a - shapeN.g
+              shapeN.a - shapeN.g - boilWave * .035
             ) * (tower ? .38 : .30);
-            vec3 detailQ = q * (tower ? 3.2 : 3.8) + curl + vec3(0., -h * .22, 0.);
+            vec3 detailQ = q * (tower ? 3.2 : 3.8) + curl + vec3(0., -h * .24 - boilPhase * .065, 0.);
             vec3 detailN = sampleDetailV2(detailQ);
             float detailFbm = detailN.r * .625 + detailN.g * .25 + detailN.b * .125;
             // Invert toward the base for wispy frayed undersides and crisp cauliflower tops (HZD).

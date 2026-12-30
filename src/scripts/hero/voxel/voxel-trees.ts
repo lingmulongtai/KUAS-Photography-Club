@@ -2245,16 +2245,22 @@ export function createVoxelForest(
           treeSnowCov
         );
 
-        // Subtle sunlit leaf backlit translucency so backlit slopes look lush instead of opaque plastic.
+        // Subtle sunlit leaf backlit translucency; spring sakura blossoms gain luminous backlit pearl-pink glow
         if (vPart < .5) {
           vec3 viewDir = normalize(cameraPosition - vWorld);
-          float back = pow(max(dot(-viewDir, uSunDir), 0.), 3.);
+          float backDot = max(dot(-viewDir, uSunDir), 0.);
+          float back = backDot * backDot * backDot;
           float crownThin = smoothstep(.18, .92, vLocalY);
-          vec3 sssTint = ${mode === 'sakura'
-            ? 'mix(vec3(.92, 1.15, .44), vec3(1.10, .78, .86), smoothstep(.05, .75, uSpring))'
-            : 'vec3(.92, 1.16, .42)'};
+          ${mode === 'sakura'
+            ? `float springSss = smoothstep(.05, .75, uSpring);
+          vec3 sssTint = mix(vec3(.92, 1.15, .44), vec3(1.22, .94, 1.02), springSss);
+          float rimDot = 1. - abs(dot(viewDir, n));
+          float petalRim = rimDot * rimDot * smoothstep(.42, .96, vLocalY) * springSss * (.35 + .65 * backDot);
+          float sssVis = (.25 + .75 * sh) * (.42 + .28 * uSummer + .42 * springSss) * (1. - uSnow * .80 * vDeciduous);
+          vec3 backlit = uSunLight * alb * sssTint * (back * crownThin * .56 + petalRim * .28) * sssVis;`
+            : `vec3 sssTint = vec3(.92, 1.16, .42);
           float sssVis = (.25 + .75 * sh) * (.42 + .28 * uSummer) * (1. - uSnow * .80 * vDeciduous);
-          vec3 backlit = uSunLight * alb * sssTint * back * crownThin * sssVis * .52;
+          vec3 backlit = uSunLight * alb * sssTint * back * crownThin * sssVis * .52;`}
           col += backlit * hazeTransmittance(vWorld) * valleyMistTransmittance(vWorld);
         }
 
