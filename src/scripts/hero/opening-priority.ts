@@ -1,4 +1,4 @@
-import type { Box } from './geo';
+import { BUILDINGS_BOX, type Box } from './geo.ts';
 import type { ViewDef } from './views';
 
 export type LoadTier = 'opening' | 'afterOpen' | 'onInteract';
@@ -59,6 +59,9 @@ export const POST_OPEN_STAGES: readonly PostOpenStage[] = [
 
 const OPTIONAL_DEM_ORDER: readonly DemSlot[] = ['outer', 'arashiyama', 'kameokaCampus', 'sonobe', 'nara'];
 
+/** Bounds of `lines-basin-transport.bin` extending core Kyoto streets across southern suburbs. */
+export const BASIN_TRANSPORT_BOX: Box = [-9000, 2650, 4600, 13300];
+
 export const SURROUNDING_BOXES = {
   south: [-9000, 6200, 4600, 19000] as Box,
   yamashina: [4600, -2500, 12500, 8500] as Box,
@@ -69,6 +72,30 @@ export const SURROUNDING_BOXES = {
   eastBackdrop: [4400, -2500, 12500, 10000] as Box,
   biwa: [6500, -20000, 35000, 15000] as Box,
 } as const;
+
+export type StreamSurveyKey =
+  | keyof typeof SURROUNDING_BOXES
+  | 'basinTransport';
+
+export interface ViewStreamEntry {
+  key: StreamSurveyKey;
+  tier: LoadTier;
+  inCone: boolean;
+  minDist: number;
+  /** Unified `postOpenUpgrades` queue priority (lower runs earlier). */
+  priority: number;
+}
+
+/** True when the viewpoint sits inside or right beside the Kyoto core `BUILDINGS_BOX` (within 900 m). */
+export function isViewInCore(eye: { x: number; z: number }): boolean {
+  const m = 900;
+  return (
+    eye.x >= BUILDINGS_BOX[0] - m &&
+    eye.x <= BUILDINGS_BOX[2] + m &&
+    eye.z >= BUILDINGS_BOX[1] - m &&
+    eye.z <= BUILDINGS_BOX[3] + m
+  );
+}
 
 function boxVisibility(eye: { x: number; z: number }, bearingDeg: number, box: Box) {
   const [w, n, e, s] = box;
@@ -153,4 +180,61 @@ export function openingStartupPlan(view: Pick<ViewDef, 'eye' | 'bearing'>): Open
     loadOuterPhotoAtOpen: needOuter,
     postOpenStages: POST_OPEN_STAGES,
   };
+}
+
+/**
+ * Rank surrounding Kyoto basin surveys and the `lines-basin-transport.bin` mid-band road/lamp
+ * network strictly by camera forward frustum and distance. Used at boot and on every viewpoint
+ * switch so foreground & midground 3D cities always load ahead of distant/off-axis districts.
+ */
+export function planViewStreaming(
+  view: Pick<ViewDef, 'eye' | 'bearing'>,
+  activeRegionId: string | null = null,
+): ViewStreamEntry[] {
+  const { eye, bearing } = view;
+  const keys: { key: StreamSurveyKey; box: Box; requireAllInCone?: boolean }[] = [
+    { key: 'basinTransport', box: BASIN_TRANSPORT_BOX },
+    { key: 'south', box: SURROUNDING_BOXES.south },
+    { key: 'otokuni', box: SURROUNDING_BOXES.otokuni },
+    { key: 'otokuniTennozan', box: SURROUNDING_BOXES.otokuniTennozan },
+    { key: 'yamashina', box: SURROUNDING_BOXES.yamashina },
+    { key: 'yamashinaBasin', box: SURROUNDING_BOXES.yamashinaBasin },
+    { key: 'eastBackdrop', box: SURROUNDING_BOXES.eastBackdrop },
+    { key: 'biwa', box: SURROUNDING_BOXES.biwa, requireAllInCone: true },
+  ];
+  const entries: ViewStreamEntry[] = keys.map(({ key, box, requireAllInCone }) => {
+    const { inCone, minDist } = boxVisibility(eye, bearing, box);
+    const tier: LoadTier = !inCone
+      ? 'onInteract'
+      : requireAllInCone || minDist < NEAR_CUTOFF_M
+        ? 'opening'
+        : 'afterOpen';
+    let priority: number;
+    if (key === 'basinTransport') {
+      // Compact 238 KB real road + 3D streetlamp backbone for z=6200..13300: promote right behind
+      // the active foreground region (-3) whenever it lies in the forward cone within 8 km.
+      priority = inCone && minDist < 8000 ? -2 : inCone ? 0 : 2;
+    } else if (key === 'otokuniTennozan' && activeRegionId === 'tennozan') {
+      // `region-tennozan` already mounts these exact footprints and hides `otokuni-tennozan`;
+      // defer it so it never wastes 3 s ahead of visible Muko/Katsura (`otokuni`) and `south`.
+      priority = 4;
+    } else if (key === 'yamashina' && activeRegionId === 'yamashina') {
+      priority = 4;
+    } else if (key === 'south' && activeRegionId === 'south') {
+      priority = 4;
+    } else if (tier === 'opening') {
+      priority = -1;
+    } else if (tier === 'afterOpen') {
+      priority = 3;
+    } else {
+      priority = 5;
+    }
+    return { key, tier, inCone, minDist, priority };
+  });
+  entries.sort((a, b) => {
+    if (a.priority !== b.priority) return a.priority - b.priority;
+    if (a.inCone !== b.inCone) return a.inCone ? -1 : 1;
+    return a.minDist - b.minDist;
+  });
+  return entries;
 }
