@@ -29,6 +29,28 @@ export interface MobileOomDecision {
 const STALE_HEARTBEAT_MS = 45_000;
 const HEARTBEAT_INTERVAL_MS = 3_000;
 const HEALTHY_RESET_MS = 18_000;
+/** Expire persisted OOM counts after 6 hours so users returning later are never permanently stuck in manual-gate. */
+const OOM_COUNT_TTL_MS = 6 * 60 * 60 * 1000;
+
+function readStoredOomCount(raw: string | null, nowMs: number): { count: number; expired: boolean } {
+  if (!raw) return { count: 0, expired: false };
+  const trimmed = raw.trim();
+  if (!trimmed) return { count: 0, expired: false };
+  const parts = trimmed.split(':');
+  const count = Math.max(0, Math.floor(Number(parts[0]) || 0));
+  if (count <= 0) return { count: 0, expired: false };
+  if (parts.length >= 2) {
+    const ts = Number(parts[1]);
+    if (Number.isFinite(ts) && nowMs > ts && nowMs - ts > OOM_COUNT_TTL_MS) {
+      return { count: 0, expired: true };
+    }
+  }
+  return { count, expired: false };
+}
+
+function encodeStoredOomCount(count: number, nowMs: number): string {
+  return `${Math.max(1, Math.floor(count))}:${Math.floor(nowMs)}`;
+}
 
 const IN_APP_UA_RE = /\b(Instagram|FBAN|FBAV|FB_IAB|Line\/|Twitter|MicroMessenger|KAKAOTALK|BytedanceWebview|musical_ly|TikTok|Snapchat|LinkedInApp)/i;
 
@@ -64,7 +86,7 @@ export function detectMobileOomRecovery(opts: DetectMobileOomOptions): MobileOom
     try {
       const params = new URLSearchParams(opts.search.startsWith('?') ? opts.search.slice(1) : opts.search);
       const rawAgain = params.get('again');
-      if (rawAgain !== null) {
+      if (rawAgain !== null && rawAgain.trim() !== '') {
         const n = Number(rawAgain);
         if (n === 0) return { mode: 'normal', crashCount: 0, inAppBrowser: inApp, forcedByQuery: true };
         if (n === 1) return { mode: 'safe-lite', crashCount: 1, inAppBrowser: inApp, forcedByQuery: true };
@@ -91,13 +113,14 @@ export function detectMobileOomRecovery(opts: DetectMobileOomOptions): MobileOom
     const prevAliveRaw = storage.getItem(MOBILE_OOM_ALIVE_KEY);
     const prevCountRaw = storage.getItem(MOBILE_OOM_COUNT_KEY);
     const prevAlive = prevAliveRaw ? Number(prevAliveRaw) : NaN;
-    const prevCount = prevCountRaw ? Math.max(0, Math.floor(Number(prevCountRaw) || 0)) : 0;
+    const { count: prevCount, expired } = readStoredOomCount(prevCountRaw, nowMs);
+    if (expired) storage.removeItem(MOBILE_OOM_COUNT_KEY);
 
     // A recent timestamp still present on startup means the previous tab died before `pagehide`
     const wasAbruptKill = Number.isFinite(prevAlive) && nowMs >= prevAlive && nowMs - prevAlive <= STALE_HEARTBEAT_MS;
     if (wasAbruptKill) {
       const nextCount = prevCount + 1;
-      storage.setItem(MOBILE_OOM_COUNT_KEY, String(nextCount));
+      storage.setItem(MOBILE_OOM_COUNT_KEY, encodeStoredOomCount(nextCount, nowMs));
       storage.removeItem(MOBILE_OOM_ALIVE_KEY);
       return {
         mode: nextCount >= 2 ? 'manual-gate' : 'safe-lite',
@@ -107,7 +130,7 @@ export function detectMobileOomRecovery(opts: DetectMobileOomOptions): MobileOom
       };
     }
 
-    // Clean shutdown or stale leftover (> 45 s): clear stale marker and decay count
+    // Clean shutdown or stale leftover (> 45 s): clear stale marker and honor unexpired recovery state
     if (prevAliveRaw !== null) storage.removeItem(MOBILE_OOM_ALIVE_KEY);
     if (prevCount > 0) {
       return {
@@ -122,6 +145,21 @@ export function detectMobileOomRecovery(opts: DetectMobileOomOptions): MobileOom
   }
 
   return { mode: 'normal', crashCount: 0, inAppBrowser: inApp, forcedByQuery: false };
+}
+
+/**
+ * Arm a one-shot `'safe-lite'` retry from the manual gate without relying on a sticky `?again=1`
+ * URL parameter: clears any stale heartbeat and sets crash count to `1` so the next load boots in
+ * safe-lite, resets to normal after 18 s healthy uptime, and re-escalates `1 -> 2` if safe-lite crashes.
+ */
+export function armMobileOomSafeLiteRetry(storage?: StorageLike | null, nowMs = Date.now()): void {
+  if (!storage) return;
+  try {
+    storage.removeItem(MOBILE_OOM_ALIVE_KEY);
+    storage.setItem(MOBILE_OOM_COUNT_KEY, encodeStoredOomCount(1, nowMs));
+  } catch {
+    /* ignore */
+  }
 }
 
 /** Clear saved mobile OOM recovery state (e.g. when user explicitly taps "Retry in lightweight mode"). */
@@ -170,7 +208,7 @@ export function startMobileOomHeartbeat(opts: {
   writeAlive();
   const beatTimer = window.setInterval(writeAlive, HEARTBEAT_INTERVAL_MS);
   const healthyTimer = window.setTimeout(() => {
-    if (stopped) return;
+    if (stopped || document.visibilityState === 'hidden') return;
     try {
       storage.removeItem(MOBILE_OOM_COUNT_KEY);
     } catch {

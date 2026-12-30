@@ -153,8 +153,8 @@ export interface JapaneseStreetPlan {
 
 /**
  * Exact Kyoto Randen Arashiyama Line street-running shared-road alignment (`嵐電 併用軌道・三条通`)
- * from Nishioji-Sanjo past Yamanouchi & Uzumasa Tenjingawa (next to KUAS) to Kaiko-no-Yashiro,
- * extracted directly from `public/kyoto/lines.bin` (+x east, +z south metres).
+ * from Nishioji-Sanjo past Yamanouchi & Uzumasa Tenjingawa (next to KUAS, ending where tracks leave
+ * Sanjo-dori onto dedicated right-of-way), extracted directly from `public/kyoto/lines.bin` (+x east, +z south).
  */
 export const RANDEN_SANJO_SHARED_TRACK: readonly (readonly [number, number])[] = [
   [-2532.0, -525.5],
@@ -169,9 +169,6 @@ export const RANDEN_SANJO_SHARED_TRACK: readonly (readonly [number, number])[] =
   [-3280.5, -523.5],
   [-3356.5, -523.0],
   [-3706.5, -518.0],
-  [-3813.0, -516.0],
-  [-3834.0, -519.0],
-  [-3856.5, -525.5],
 ] as const;
 
 export interface StreetSignAtlasCell {
@@ -289,6 +286,8 @@ export interface JapaneseStreetKitOptions {
   readonly streetMeta?: OsmStreetMeta | null;
   /** Include Kyoto Randen Sanjo-dori shared-road street-tram track inlay near KUAS (default true in Kyoto basin). */
   readonly includeRandenTracks?: boolean;
+  /** Optional exact building-footprint predicate so poles, guardrails, signs & bike arrows never clip facades. */
+  readonly isBuilding?: (x: number, z: number) => boolean;
 }
 
 export interface JapaneseStreetKitResult {
@@ -437,6 +436,7 @@ export async function planJapaneseStreetKitAsync(
   const yieldSlice = options?.yieldSlice ?? (() => yieldFrameWork(3));
   const bounds = options?.bounds;
   const includeSkylinePylons = options?.includeSkylinePylons ?? !bounds;
+  const isBuilding = options?.isBuilding;
 
   if (budget.cullRadius <= 0) {
     return {
@@ -614,7 +614,16 @@ export async function planJapaneseStreetKitAsync(
             stencilCells.add(stk);
             // Outer-to-inner lane index (0 = curbside lane, increasing toward center) for OSM turn:lanes lookup
             const osmLaneIdx = laneSpecs.length - 1 - li;
-            const osmCellIdx = resolveOsmTurnStencilCell(activeStreetMeta, px, pz, -arm.ux, -arm.uz, osmLaneIdx);
+            const osmCellIdx = resolveOsmTurnStencilCell(
+              activeStreetMeta,
+              px,
+              pz,
+              -arm.ux,
+              -arm.uz,
+              osmLaneIdx,
+              28,
+              laneSpecs.length,
+            );
             const gMax = maxStencilGroundY(hf, roadHeight, px, pz, arm.ux, arm.uz, 0.85, 2.2);
             stencils.push({
               cellIndex: osmCellIdx ?? fallbackCellIdx,
@@ -735,7 +744,7 @@ export async function planJapaneseStreetKitAsync(
         const mx = ex + ux * 2.5 - uz * (halfW + 0.65);
         const mz = ez + uz * 2.5 + ux * (halfW + 0.65);
         const mk = cellHashKey(Math.floor(mx / 22), Math.floor(mz / 22));
-        if (!mirrorCells.has(mk) && hash1(fIdx * 71 + 9) < 0.38) {
+        if (!mirrorCells.has(mk) && hash1(fIdx * 71 + 9) < 0.38 && !isBuilding?.(mx, mz)) {
           const surf = safeGroundY(hf, roadHeight, mx, mz, ux, uz);
           if (!surf.elevated) {
             mirrorCells.add(mk);
@@ -771,18 +780,40 @@ export async function planJapaneseStreetKitAsync(
         continue;
       }
 
+      // Measure clear road half-width per side along this segment so street furniture stays strictly outside facades
+      const clearSideHalf = (sideSign: -1 | 1): number => {
+        if (!isBuilding) return halfW;
+        const probeMax = halfW + 1.8;
+        let hit = probeMax;
+        for (const frac of [0.18, 0.5, 0.82]) {
+          const sx = ax + dx * frac;
+          const sz = az + dz * frac;
+          for (let d = 2.0; d < hit; d += 0.5) {
+            if (isBuilding(sx + rx * (sideSign * d), sz + rz * (sideSign * d))) {
+              hit = d;
+              break;
+            }
+          }
+        }
+        return Math.max(2.6, Math.min(halfW, hit - 0.55));
+      };
+      const clearHalfPos = isBuilding ? clearSideHalf(1) : halfW;
+      const clearHalfNeg = isBuilding ? clearSideHalf(-1) : halfW;
+
       // (a) Concrete Utility Poles (`電柱`) + Catenary Power Lines (`架空電線`)
       const allowPoles =
         poles.length < budget.maxPoles &&
         (rank === 1 || rank === 2 || (rank === 3 && midX * midX + midZ * midZ > 3200 * 3200));
 
       if (allowPoles) {
+        const poleHalf = poleSide > 0 ? clearHalfPos : clearHalfNeg;
         let s = poleAccum;
         while (s <= segLen && poles.length < budget.maxPoles) {
-          const px = ax + ux * s + rx * (poleSide * (halfW + (rank >= 2 ? 1.55 : 0.72)));
-          const pz = az + uz * s + rz * (poleSide * (halfW + (rank >= 2 ? 1.55 : 0.72)));
+          const latPole = poleHalf + (rank >= 2 ? 1.15 : 0.65);
+          const px = ax + ux * s + rx * (poleSide * latPole);
+          const pz = az + uz * s + rz * (poleSide * latPole);
 
-          if (!isUndergroundedKyotoZone(px, pz) && !nearIntersection(px, pz, 4.5)) {
+          if (!isUndergroundedKyotoZone(px, pz) && !nearIntersection(px, pz, 4.5) && !isBuilding?.(px, pz)) {
             const pk = cellHashKey(Math.floor(px / 18), Math.floor(pz / 18));
             if (!poleCells.has(pk)) {
               const surf = safeGroundY(hf, roadHeight, px, pz, ux, uz);
@@ -837,11 +868,12 @@ export async function planJapaneseStreetKitAsync(
           // Leave clean pedestrian openings (~55% coverage on avenues, ~40% on rank-2 roads)
           const runSeed = hash1(((fIdx * 97 + i * 13 + (side > 0 ? 7 : 3)) | 0));
           if (runSeed > (rank >= 3 ? 0.58 : 0.42)) continue;
-          const latOff = side * (halfW + 0.48);
+          const sideHalf = side > 0 ? clearHalfPos : clearHalfNeg;
+          const latOff = side * (sideHalf + 0.42);
           for (let gAlong = startOff; gAlong + GUARDRAIL_PANEL_M <= endOff && guardrails.length < budget.maxGuardrails; gAlong += GUARDRAIL_PANEL_M) {
             const gx = ax + ux * (gAlong + GUARDRAIL_PANEL_M * 0.5) + rx * latOff;
             const gz = az + uz * (gAlong + GUARDRAIL_PANEL_M * 0.5) + rz * latOff;
-            if (nearIntersection(gx, gz, 5.0)) continue;
+            if (nearIntersection(gx, gz, 5.0) || isBuilding?.(gx, gz)) continue;
             const rk = cellHashKey(Math.floor(gx / 3.5), Math.floor(gz / 3.5));
             if (railCells.has(rk)) continue;
             const surf = safeGroundY(hf, roadHeight, gx, gz, ux, uz);
@@ -861,25 +893,28 @@ export async function planJapaneseStreetKitAsync(
 
       // (c) Japanese Blue Bicycle Navigation Arrows (`自転車ナビマーク`) on wide Kyoto avenue left curb lanes
       if (rank >= 3 && segLen >= 22 && bikeArrows.length < budget.maxBikeArrows) {
-        const curbInset = Math.max(2.2, halfW - 1.15);
         for (const dirSign of [1, -1] as const) {
-          // Left-hand traffic: vehicles moving in dirSign*(ux, uz) keep left at side = -dirSign*(rx, rz)
-          const bxOff = -dirSign * rx * curbInset;
-          const bzOff = -dirSign * rz * curbInset;
+          // In right-handed Y-up Kyoto coords (+X east, +Z south), (rx, rz) = (uz, -ux) is ALREADY 90 deg CCW
+          // (LEFT) of +(ux, uz). Thus left-hand traffic traveling along +dirSign*(ux, uz) hugs +dirSign*(rx, rz).
+          const laneHalf = dirSign > 0 ? clearHalfPos : clearHalfNeg;
+          if (laneHalf < 3.4) continue;
+          const curbInset = Math.max(2.2, laneHalf - 1.15);
+          const bxOff = dirSign * rx * curbInset;
+          const bzOff = dirSign * rz * curbInset;
           const arrowYaw = Math.atan2(-dirSign * ux, -dirSign * uz);
           for (let bAlong = 14; bAlong <= segLen - 14 && bikeArrows.length < budget.maxBikeArrows; bAlong += 46) {
             const bx2 = ax + ux * bAlong + bxOff;
             const bz2 = az + uz * bAlong + bzOff;
-            if (nearIntersection(bx2, bz2, 6.0) || isHistoricCobbleZone(bx2, bz2)) continue;
+            if (nearIntersection(bx2, bz2, 6.0) || isHistoricCobbleZone(bx2, bz2) || isBuilding?.(bx2, bz2)) continue;
             const bk = cellHashKey(Math.floor(bx2 / 14), Math.floor(bz2 / 14));
             if (bikeArrowCells.has(bk)) continue;
             const surf = safeGroundY(hf, roadHeight, bx2, bz2, ux, uz);
             if (surf.elevated) continue;
             bikeArrowCells.add(bk);
-            const gMaxB = maxStencilGroundY(hf, roadHeight, bx2, bz2, ux, uz, 0.55, 1.25);
+            const gMaxB = maxStencilGroundY(hf, roadHeight, bx2, bz2, ux, uz, Math.min(6.5, laneHalf), 4.5);
             bikeArrows.push({
               x: bx2,
-              y: gMaxB + DECK_TOP_OFFSET + 0.065,
+              y: gMaxB + DECK_TOP_OFFSET + 0.085,
               z: bz2,
               yaw: arrowYaw,
             });
@@ -965,7 +1000,7 @@ export async function planJapaneseStreetKitAsync(
                 bz: placed.z,
                 sag: Math.min(11, spanD * 0.017),
                 endIndex: pylons.length - 1,
-                towerHeight: corridor.heightM,
+                towerHeight: pylonH,
               });
             }
           }
@@ -1724,27 +1759,22 @@ export function buildRandenTramTrackGeometry(
   let vOff = 0;
   let segmentCount = 0;
 
-  // Dual standard-gauge (1.435 m) tracks centered at +/-1.55 m inside Sanjo-dori
+  // Dual standard-gauge (1.435 m) tracks centered at +/-1.55 m inside Sanjo-dori (clears +0.05 m center median cleanly)
   const strips: readonly { offset: number; halfW: number; yLift: number; rgb: readonly [number, number, number]; meta: number }[] = [
     // Recessed dark granite paving stone shared-tramway bed
-    { offset: 0.0, halfW: 2.48, yLift: 0.070, rgb: [0.16, 0.165, 0.175], meta: 0.0 },
+    { offset: 0.0, halfW: 2.52, yLift: 0.075, rgb: [0.16, 0.165, 0.175], meta: 0.0 },
     // 4 brushed grooved steel street-tram rails (meta = 0.9 -> metallic sky specular sheen!)
-    { offset: -2.27, halfW: 0.055, yLift: 0.095, rgb: [0.52, 0.55, 0.58], meta: 0.9 },
-    { offset: -0.83, halfW: 0.055, yLift: 0.095, rgb: [0.52, 0.55, 0.58], meta: 0.9 },
-    { offset: 0.83, halfW: 0.055, yLift: 0.095, rgb: [0.52, 0.55, 0.58], meta: 0.9 },
-    { offset: 2.27, halfW: 0.055, yLift: 0.095, rgb: [0.52, 0.55, 0.58], meta: 0.9 },
+    { offset: -2.27, halfW: 0.075, yLift: 0.105, rgb: [0.58, 0.62, 0.66], meta: 0.9 },
+    { offset: -0.83, halfW: 0.075, yLift: 0.105, rgb: [0.58, 0.62, 0.66], meta: 0.9 },
+    { offset: 0.83, halfW: 0.075, yLift: 0.105, rgb: [0.58, 0.62, 0.66], meta: 0.9 },
+    { offset: 2.27, halfW: 0.075, yLift: 0.105, rgb: [0.58, 0.62, 0.66], meta: 0.9 },
     // Amber-yellow tramway lane border stripes flanking the shared corridor
-    { offset: -2.66, halfW: 0.075, yLift: 0.085, rgb: [0.76, 0.52, 0.08], meta: 0.25 },
-    { offset: 2.66, halfW: 0.075, yLift: 0.085, rgb: [0.76, 0.52, 0.08], meta: 0.25 },
+    { offset: -2.70, halfW: 0.095, yLift: 0.092, rgb: [0.80, 0.56, 0.09], meta: 0.25 },
+    { offset: 2.70, halfW: 0.095, yLift: 0.092, rgb: [0.80, 0.56, 0.09], meta: 0.25 },
   ];
 
-  const sampleY = (x: number, z: number, ux: number, uz: number) => {
-    const g = hf.height(x, z);
-    const base = Number.isFinite(g) ? g : 0;
-    if (!roadHeight) return base + DECK_TOP_OFFSET;
-    const rh = roadHeight(x, z, ux, uz);
-    return (Number.isFinite(rh) && rh > base + 0.05 ? rh : base) + DECK_TOP_OFFSET;
-  };
+  const sampleY = (x: number, z: number, ux: number, uz: number) =>
+    maxStencilGroundY(hf, roadHeight, x, z, ux, uz, 6.0, 6.5) + DECK_TOP_OFFSET;
 
   for (let i = 0; i < polyline.length - 1; i++) {
     const [ax0, az0] = polyline[i];
@@ -2141,8 +2171,8 @@ function createRandenTrackMaterial(env: Env, cullUniform: { value: number }): TH
   return new THREE.ShaderMaterial({
     uniforms: { ...env, uCullDist: cullUniform },
     polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
     vertexShader: /* glsl */ `
       attribute vec3 aAnchor;
       attribute vec3 aColor;

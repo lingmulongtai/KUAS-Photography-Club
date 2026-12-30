@@ -65,15 +65,15 @@ export interface OsmStreetMeta {
 export const KYOTO_OSM_STREET_META_SEED: OsmStreetMeta = {
   v: OSM_STREET_META_VERSION,
   roads: [
-    // Karasuma-dori (north-south 4-lane boulevard: Gojo -> Shijo -> Oike -> Marutamachi)
+    // Karasuma-dori (north-south 4-6 lane boulevard: Gojo -> Shijo -> Oike -> Marutamachi)
     {
       id: 900001,
       hw: 'primary',
-      lanes: 4,
-      lf: 2,
-      lb: 2,
-      tf: [OSM_TURN_BIT.left | OSM_TURN_BIT.through, OSM_TURN_BIT.right],
-      tb: [OSM_TURN_BIT.left | OSM_TURN_BIT.through, OSM_TURN_BIT.right],
+      lanes: 6,
+      lf: 3,
+      lb: 3,
+      tf: [OSM_TURN_BIT.left | OSM_TURN_BIT.through, OSM_TURN_BIT.through, OSM_TURN_BIT.right],
+      tb: [OSM_TURN_BIT.left | OSM_TURN_BIT.through, OSM_TURN_BIT.through, OSM_TURN_BIT.right],
       pts: [0, -1700, 0, -820, 0, 0, 0, 880, 0, 1520],
     },
     // Shijo-dori (east-west 4-lane arterial: Nishioji -> Omiya -> Karasuma -> Kawaramachi -> Gion)
@@ -109,15 +109,15 @@ export const KYOTO_OSM_STREET_META_SEED: OsmStreetMeta = {
       tb: [OSM_TURN_BIT.left | OSM_TURN_BIT.through, OSM_TURN_BIT.through, OSM_TURN_BIT.right],
       pts: [-2800, 876, -900, 876, 0, 876, 1080, 876],
     },
-    // Kawaramachi-dori (north-south 4-lane downtown avenue)
+    // Kawaramachi-dori (north-south 4-6 lane downtown avenue)
     {
       id: 900005,
       hw: 'primary',
-      lanes: 4,
-      lf: 2,
-      lb: 2,
-      tf: [OSM_TURN_BIT.left | OSM_TURN_BIT.through, OSM_TURN_BIT.right],
-      tb: [OSM_TURN_BIT.left | OSM_TURN_BIT.through, OSM_TURN_BIT.right],
+      lanes: 6,
+      lf: 3,
+      lb: 3,
+      tf: [OSM_TURN_BIT.left | OSM_TURN_BIT.through, OSM_TURN_BIT.through, OSM_TURN_BIT.right],
+      tb: [OSM_TURN_BIT.left | OSM_TURN_BIT.through, OSM_TURN_BIT.through, OSM_TURN_BIT.right],
       pts: [920, -1700, 920, -820, 920, 0, 920, 880],
     },
     // Sanjo-dori (Uzumasa / Randen shared-road boulevard near KUAS)
@@ -129,7 +129,7 @@ export const KYOTO_OSM_STREET_META_SEED: OsmStreetMeta = {
       lb: 2,
       tf: [OSM_TURN_BIT.left | OSM_TURN_BIT.through, OSM_TURN_BIT.through],
       tb: [OSM_TURN_BIT.left | OSM_TURN_BIT.through, OSM_TURN_BIT.through],
-      pts: [-3856, -525.5, -3646.5, -518.5, -3140.5, -525, -2520, -527.5],
+      pts: [-3706.5, -518.0, -3356.5, -523.0, -3140.5, -525, -2520, -527.5],
     },
   ],
   pylons: [],
@@ -233,7 +233,9 @@ export function turnMaskToStencilCell(mask: number): number | null {
 
 /**
  * Look up the best matching OSM `turn:lanes` stencil cell near `(x, z)` for a travel direction `(ux, uz)`
- * and lane index (`laneIndex`: 0 = outer/curbside lane, 1+ = inner lanes).
+ * and lane index (`laneIndex`: 0 = outer/curbside lane, `laneCount - 1` = innermost lane).
+ * Maps outer (`0 -> 0`), inner (`laneCount - 1 -> masks.length - 1`), and middle lanes proportionally
+ * so 2-lane vs 3-lane OSM turn arrays never duplicate right-turn arrows or drop inner turn pockets.
  */
 export function resolveOsmTurnStencilCell(
   meta: OsmStreetMeta | null | undefined,
@@ -243,6 +245,7 @@ export function resolveOsmTurnStencilCell(
   uz: number,
   laneIndex = 0,
   maxDistM = 28,
+  laneCount?: number,
 ): number | null {
   if (!meta || meta.roads.length === 0) return null;
   let bestDist2 = maxDistM * maxDistM;
@@ -270,7 +273,23 @@ export function resolveOsmTurnStencilCell(
       if (Math.abs(dot) < 0.72) continue;
       const masks = dot >= 0 ? (road.tf ?? road.tl) : (road.tb ?? road.tl);
       if (!masks || masks.length === 0) continue;
-      const idx = Math.max(0, Math.min(masks.length - 1, laneIndex));
+      let idx: number;
+      if (laneCount !== undefined && laneCount > 1 && masks.length !== laneCount) {
+        if (laneIndex <= 0) {
+          idx = 0;
+        } else if (laneIndex >= laneCount - 1) {
+          idx = masks.length - 1;
+        } else if (masks.length === 2) {
+          // 3 rendered lanes vs 2 OSM masks (outer + inner right): keep middle lane through-only
+          bestDist2 = d2;
+          bestMask = OSM_TURN_BIT.through;
+          continue;
+        } else {
+          idx = Math.max(1, Math.min(masks.length - 2, Math.round((laneIndex / (laneCount - 1)) * (masks.length - 1))));
+        }
+      } else {
+        idx = Math.max(0, Math.min(masks.length - 1, laneIndex));
+      }
       bestDist2 = d2;
       bestMask = masks[idx];
     }
@@ -295,11 +314,17 @@ export async function loadOptionalOsmStreetMeta(
     const buf = new Uint8Array(await res.arrayBuffer());
     let text: string;
     if (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b && typeof DecompressionStream !== 'undefined') {
-      const ds = new DecompressionStream('gzip');
-      const writer = ds.writable.getWriter();
-      await writer.write(buf);
-      await writer.close();
-      text = await new Response(ds.readable).text();
+      // Pipe concurrently through DecompressionStream so large >64 KB payloads never deadlock on backpressure
+      const body = new Response(buf).body;
+      if (body) {
+        text = await new Response(body.pipeThrough(new DecompressionStream('gzip'))).text();
+      } else {
+        const ds = new DecompressionStream('gzip');
+        const textPromise = new Response(ds.readable).text();
+        const writer = ds.writable.getWriter();
+        await Promise.all([textPromise, writer.write(buf).then(() => writer.close())]);
+        text = await textPromise;
+      }
     } else {
       text = new TextDecoder().decode(buf);
     }

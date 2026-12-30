@@ -327,13 +327,30 @@ vec3 shadeVoxelSurfaceCore(
     * step(.70, n.y)
     * nonEmit;
 
-  // Crisp voxel snow on upward-facing tops (n.y > 0.7) and upper rim of side faces.
+  // Crisp voxel snow on upward-facing tops (n.y > 0.7); on 3D road decks (uVoxelStripeFade > 0.5),
+  // replace random voxel confetti with smooth plowed winter slush + dark carved dual wet tire ruts (雪道タイヤ轍).
   vec3 dryAlbedo = albedo;
   float snowCov = 0.;
+  float roadSnowWetRut = 0.;
   if (uVoxelSnowEnable > .5 && uSnow > .001 && isWaterSurface < .5) {
-    float rawSnow = snowCoverFrom(n, worldPos, 0., hash13(faceCell * 1.37 + 3.1));
-    snowCov = smoothstep(.42, .58, rawSnow) * step(.70, n.y) * nonEmit;
-    if (snowCov > .01) albedo = snowMixAlbedo(albedo, worldPos, snowCov);
+    if (uVoxelStripeFade > .5 && n.y > .70) {
+      float snowRoadAmt = smoothstep(.22, .75, uSnow * uSnowLatScale) * nonEmit;
+      if (snowRoadAmt > .01) {
+        float lanePos = fract(voxelUv.x / 3.4) * 3.4 - 1.7;
+        float rutDist = (abs(lanePos) - .76) / .28;
+        float rutTrack = exp(-(rutDist * rutDist)) * (1. - smoothstep(1.2, 5.5, worldFp));
+        float slushNoise = vnoise(worldPos.xz * .055 + 41.3) * .62 + vnoise(worldPos.xz * .18 + 13.7) * .38;
+        float roadSlush = snowRoadAmt * (.52 + .34 * slushNoise) * (1. - smoothstep(2.0, 12., worldFp) * .45);
+        snowCov = clamp(roadSlush * (1. - rutTrack * .88), 0., .86);
+        roadSnowWetRut = rutTrack * snowRoadAmt;
+        albedo = snowMixAlbedo(albedo, worldPos, snowCov);
+        albedo *= 1. - roadSnowWetRut * .34;
+      }
+    } else {
+      float rawSnow = snowCoverFrom(n, worldPos, 0., hash13(faceCell * 1.37 + 3.1));
+      snowCov = smoothstep(.42, .58, rawSnow) * step(.70, n.y) * nonEmit;
+      if (snowCov > .01) albedo = snowMixAlbedo(albedo, worldPos, snowCov);
+    }
   }
 
   // Slight outward tilt on upper bevels catches crisp sunlit edge glints without altering shadows.
@@ -400,8 +417,17 @@ vec3 shadeVoxelSurfaceCore(
   }
 
   // Rain-wet reflective 3D Kyoto voxel street decks, cobbles & crosswalk puddles,
-  // plus unified rain darkening & wet sky Fresnel sheen on roofs, walls, landmarks & bridges.
+  // plus icy-slush grazing sheen inside winter carved tire ruts and unified rain darkening on roofs/walls.
   // Evaluated AFTER diffuse compression with exact metric worldFp so sun glints & puddle ripples match terrain.
+  if (roadSnowWetRut > .01 && nonEmit > .5) {
+    vec3 toCamRut = cameraPosition - worldPos;
+    vec3 vDirRut = toCamRut * inversesqrt(max(dot(toCamRut, toCamRut), 1e-6));
+    vec3 reflRut = reflect(-vDirRut, n);
+    float omvRut = 1. - clamp(dot(n, vDirRut), 0., 1.);
+    float fresRut = .05 + .55 * (omvRut * omvRut * omvRut);
+    vec3 skyRut = min(skyColor(normalize(vec3(reflRut.x, max(reflRut.y, .05), reflRut.z))), vec3(1.1));
+    lit = mix(lit, skyRut * .84, clamp(fresRut * roadSnowWetRut * .48, 0., .45));
+  }
   if (uWetness > .004 && nonEmit > .5 && isWaterSurface < .5) {
     if (uVoxelStripeFade > .5 && n.y > .70) {
       lit = applyWetRoadShading(lit, n, worldPos, worldPos.xz, sh, worldFp, 1.0, .25, localBounce * .85 * uCity);

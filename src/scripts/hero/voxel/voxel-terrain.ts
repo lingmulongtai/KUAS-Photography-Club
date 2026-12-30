@@ -1090,9 +1090,10 @@ function buildMosaicFragmentShader(
         // Subtle icy-slush grazing sky sheen inside carved winter tire ruts
         vec3 dCamR = cameraPosition - vWorld;
         vec3 vDirR = dCamR * inversesqrt(max(dot(dCamR, dCamR), 1e-6));
+        vec3 reflR = reflect(-vDirR, n);
         float omvR = 1. - clamp(dot(n, vDirR), 0., 1.);
         float fresR = .04 + .52 * (omvR * omvR * omvR);
-        vec3 rutRefl = skyColor(vec3(-vDirR.x, max(vDirR.y, .05), -vDirR.z));
+        vec3 rutRefl = min(skyColor(normalize(vec3(reflR.x, max(reflR.y, .05), reflR.z))), vec3(1.1));
         col = mix(col, rutRefl * .82, clamp(fresR * snowWetRut * .44, 0., .42));
       }
 

@@ -40,10 +40,10 @@ import type { CinemaCut } from './cinema-mode';
 import type { HeroTrip } from './labels';
 import type {Season} from './seasons';
 import type { LiveKyotoWeather } from '../../lib/jma-weather';
-import { fetchLiveLocalWeather } from './live-weather';
+import { fetchLiveLocalWeather, liveWeatherBucketKey } from './live-weather';
 import { resolveQuickModeKey } from './quick-mode-switch';
 import {
-  clearMobileOomRecovery,
+  armMobileOomSafeLiteRetry,
   detectMobileOomRecovery,
   startMobileOomHeartbeat,
 } from './mobile-oom-guard';
@@ -3515,9 +3515,9 @@ export async function startHome(driver?: SceneDriver) {
     gateBtn.style.cssText =
       'position:absolute;left:50%;bottom:max(24px,env(safe-area-inset-bottom,16px));transform:translateX(-50%);z-index:26;padding:10px 18px;border-radius:999px;border:1px solid rgba(255,255,255,.32);background:rgba(15,23,42,.82);color:#f8fafc;font:600 13px/1.2 system-ui,sans-serif;cursor:pointer;backdrop-filter:blur(10px);box-shadow:0 8px 24px rgba(0,0,0,.35);';
     gateBtn.addEventListener('click', () => {
-      clearMobileOomRecovery(oomStorage);
+      armMobileOomSafeLiteRetry(oomStorage);
       const nextUrl = new URL(location.href);
-      nextUrl.searchParams.set('again', '1');
+      nextUrl.searchParams.delete('again');
       location.replace(nextUrl.toString());
     });
     hero.appendChild(gateBtn);
@@ -3868,6 +3868,16 @@ export async function startHome(driver?: SceneDriver) {
     if (telemetryRight) {
       const sunAlt = `${t.sunAltDeg >= 0 ? '+' : ''}${Math.round(t.sunAltDeg)}°`;
       telemetryRight.textContent = t.kelvin ? `SUN ${sunAlt} · ${t.kelvin}K` : `NIGHT · SUN ${sunAlt}`;
+    }
+    if (weatherChoice === 'live' && !stratActive && !cinemaActive && !document.hidden) {
+      const nextBucket = liveWeatherBucketKey(t.lat, t.lon);
+      if (lastLiveWeatherBucket && nextBucket !== lastLiveWeatherBucket) {
+        if (liveWeatherTravelTimer !== null) window.clearTimeout(liveWeatherTravelTimer);
+        liveWeatherTravelTimer = window.setTimeout(() => {
+          liveWeatherTravelTimer = null;
+          if (weatherChoice === 'live' && !document.hidden) void fetchAndApplyLiveWeather();
+        }, 1200);
+      }
     }
     if (arrivalBannerEnabled && !cinemaActive) {
       const suppressed =
@@ -4437,7 +4447,13 @@ export async function startHome(driver?: SceneDriver) {
     }
   };
   syncLiveWeatherUi();
+  let lastLiveWeatherBucket: string | null = null;
+  let liveWeatherTravelTimer: number | null = null;
   const fetchAndApplyLiveWeather = async () => {
+    if (liveWeatherTravelTimer !== null) {
+      window.clearTimeout(liveWeatherTravelTimer);
+      liveWeatherTravelTimer = null;
+    }
     liveWeatherAbort?.abort();
     const ctrl = new AbortController();
     liveWeatherAbort = ctrl;
@@ -4447,6 +4463,7 @@ export async function startHome(driver?: SceneDriver) {
     try {
       const wp = demo?.getWorldPosition();
       const geo = wp ? fromLocal(wp.x, wp.z) : { lat: 35.0116, lon: 135.7681 };
+      lastLiveWeatherBucket = liveWeatherBucketKey(geo.lat, geo.lon);
       const data = await fetchLiveLocalWeather(geo.lat, geo.lon, { signal: ctrl.signal });
       if (liveWeatherAbort !== ctrl || weatherChoice !== 'live') return;
       liveWeather = data;
@@ -4472,6 +4489,11 @@ export async function startHome(driver?: SceneDriver) {
       void fetchAndApplyLiveWeather();
       return;
     }
+    if (liveWeatherTravelTimer !== null) {
+      window.clearTimeout(liveWeatherTravelTimer);
+      liveWeatherTravelTimer = null;
+    }
+    lastLiveWeatherBucket = null;
     liveWeatherAbort?.abort();
     liveWeatherAbort = null;
     liveWeatherState = 'off';
@@ -4695,10 +4717,11 @@ export async function startHome(driver?: SceneDriver) {
       applyWorldFrozen(!worldFrozen, true);
       return;
     }
-    if (!e.repeat && sceneReady && demo && !cinemaActive && !cameraActive && !stratActive && !isAtlasOpen() && !rideActive) {
+    if (!e.defaultPrevented && !e.repeat && sceneReady && demo && !cinemaActive && !cameraActive && !stratActive && !isAtlasOpen() && !rideActive) {
       const inAirliner = birdActive && lastFlightSnap?.vehicle === 'airliner';
       const quickMode = resolveQuickModeKey(e.code, { shiftKey: e.shiftKey, inAirliner });
       if (quickMode) {
+        if (hero.querySelector('.cs-wrap.is-open')) return;
         if (t instanceof HTMLElement && (t.isContentEditable || t.closest('input, textarea, select, [role="listbox"]'))) return;
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -4707,10 +4730,11 @@ export async function startHome(driver?: SceneDriver) {
         if (minimalActive) setMinimal(false);
         suppressAutoSaveFromShare = false;
         if (quickMode === 'walk') {
-          if (birdActive) demo.setBirdFlight(false, false);
-          if (!demo.exploring) demo.setExploring(true);
+          if (birdActive) demo.setBirdFlight(false, true);
+          else if (!demo.exploring) demo.setExploring(true);
         } else {
-          if (!birdActive) demo.setBirdFlight(true);
+          // setFlightVehicle() internally awaits ensureBirdFlightStartedAsync() — calling setBirdFlight(true)
+          // first would bump pendingBirdStartGen and cancel the vehicle switch.
           void demo.setFlightVehicle(quickMode);
         }
         invalidateStage?.();
@@ -5805,7 +5829,7 @@ export async function startHome(driver?: SceneDriver) {
     viewButtons[next].focus({ preventScroll: true });
   });
 
-  if (!mounted) {
+  if (!mounted && !oomManualGate) {
     stage.classList.add('no-gl');
     fallback();
   }

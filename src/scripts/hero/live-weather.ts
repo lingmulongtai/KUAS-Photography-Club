@@ -133,7 +133,6 @@ export function parseOpenMeteoResponse(raw: unknown, now = new Date()): LiveKyot
 
   const wmoCode = finiteOrNull(cur.weather_code);
   const cloudCover = finiteOrNull(cur.cloud_cover);
-  const cls = classifyWmoWeatherCode(wmoCode, cloudCover);
   const precip = finiteOrNull(cur.precipitation);
   const snowfallCm = finiteOrNull(cur.snowfall);
   const tempC = finiteOrNull(cur.temperature_2m);
@@ -141,11 +140,27 @@ export function parseOpenMeteoResponse(raw: unknown, now = new Date()): LiveKyot
   const windMs = finiteOrNull(cur.wind_speed_10m);
   const windFromDeg = finiteOrNull(cur.wind_direction_10m);
 
-  // Override snow intensity smoothly if active snowfall is reported alongside mixed precipitation
+  // Reject empty `{ current: {} }` responses that carry zero meteorological measurements
+  if (
+    wmoCode === null &&
+    cloudCover === null &&
+    precip === null &&
+    snowfallCm === null &&
+    tempC === null &&
+    humidityPct === null &&
+    windMs === null
+  ) {
+    return null;
+  }
+
+  const cls = classifyWmoWeatherCode(wmoCode, cloudCover);
+
+  // Override snow intensity smoothly if active snowfall is reported alongside mixed precipitation or cloud cover
   const snowIntensity =
     snowfallCm !== null && snowfallCm > 0
       ? Math.max(cls.snowIntensity, Math.min(1, 0.35 + snowfallCm * 0.45))
       : cls.snowIntensity;
+  const promotedToSnow = snowfallCm !== null && snowfallCm > 0 && cls.category !== 'snow' && cls.category !== 'storm';
 
   return {
     source: 'open-meteo',
@@ -153,7 +168,7 @@ export function parseOpenMeteoResponse(raw: unknown, now = new Date()): LiveKyot
     observedAt: typeof cur.time === 'string' ? cur.time : null,
     forecastIssuedAt: null,
     weatherCode: wmoCode !== null ? String(Math.round(wmoCode)) : null,
-    category: snowIntensity > 0.35 && cls.category === 'rain' ? 'snow' : cls.category,
+    category: promotedToSnow ? 'snow' : cls.category,
     cloudFraction: cls.cloudFraction,
     snowIntensity,
     tempC,
@@ -162,8 +177,8 @@ export function parseOpenMeteoResponse(raw: unknown, now = new Date()): LiveKyot
     windFromDeg,
     precip1hMm: precip,
     snowCm: snowfallCm,
-    summaryJa: cls.summaryJa,
-    summaryEn: cls.summaryEn,
+    summaryJa: promotedToSnow ? 'みぞれ・雪' : cls.summaryJa,
+    summaryEn: promotedToSnow ? 'Snow / Sleet' : cls.summaryEn,
   };
 }
 
@@ -174,10 +189,16 @@ interface CacheEntry {
 
 const liveWeatherCache = new Map<string, CacheEntry>();
 
-function cacheBucketKey(lat: number, lon: number): string {
-  const bLat = Math.round(lat * 20) / 20;
-  const bLon = Math.round(lon * 20) / 20;
+export function liveWeatherBucketKey(lat: number, lon: number): string {
+  const safeLat = Number.isFinite(lat) ? lat : KYOTO_LAT;
+  const safeLon = Number.isFinite(lon) ? lon : KYOTO_LON;
+  const bLat = Math.round(safeLat * 20) / 20;
+  const bLon = Math.round(safeLon * 20) / 20;
   return `${bLat.toFixed(2)},${bLon.toFixed(2)}`;
+}
+
+function cacheBucketKey(lat: number, lon: number): string {
+  return liveWeatherBucketKey(lat, lon);
 }
 
 export function clearLiveWeatherCache(): void {

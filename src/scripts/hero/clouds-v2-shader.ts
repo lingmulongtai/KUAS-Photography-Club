@@ -172,7 +172,9 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
 
       /**
        * Smooth bilinear cumulus cell lifecycle (birth -> buoyant growth -> dissipation) driven strictly
-       * by the cloud-clock uWind vector so reducedMotion & World Freeze pause evolution cleanly.
+       * by metric cloud-clock displacement (uWind / K) so reducedMotion & World Freeze pause cleanly
+       * while realistic clouds cycle over ~35-50 min real-time (~25 s at 100x timelapse).
+       * Cell frequencies are quantized to 0.25 steps so mod(..., 8*pi*1000) wraps with C1 continuity.
        * Zero extra raymarch steps and strictly <= col.r so emptyColumnRun acceleration stays exact.
        */
       float cumulusCellLife(vec2 windPosXZ){
@@ -180,15 +182,19 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
         vec2 ci = floor(cp);
         vec2 cf = fract(cp);
         vec2 u = cf * cf * (3. - 2. * cf);
-        float lifeClock = mod(length(uWind) * .00032, 6283.1853);
+        float lifeClock = mod(length(uWind / K) * .00034, 25132.7412);
         float p00 = hash12(ci + vec2(3.1, 7.7));
         float p10 = hash12(ci + vec2(4.1, 7.7));
         float p01 = hash12(ci + vec2(3.1, 8.7));
         float p11 = hash12(ci + vec2(4.1, 8.7));
-        float v00 = .5 + .5 * sin(lifeClock * (.78 + .46 * fract(p00 * 13.7)) + p00 * 6.2831853);
-        float v10 = .5 + .5 * sin(lifeClock * (.78 + .46 * fract(p10 * 13.7)) + p10 * 6.2831853);
-        float v01 = .5 + .5 * sin(lifeClock * (.78 + .46 * fract(p01 * 13.7)) + p01 * 6.2831853);
-        float v11 = .5 + .5 * sin(lifeClock * (.78 + .46 * fract(p11 * 13.7)) + p11 * 6.2831853);
+        float f00 = .75 + .25 * floor(fract(p00 * 13.7) * 3.);
+        float f10 = .75 + .25 * floor(fract(p10 * 13.7) * 3.);
+        float f01 = .75 + .25 * floor(fract(p01 * 13.7) * 3.);
+        float f11 = .75 + .25 * floor(fract(p11 * 13.7) * 3.);
+        float v00 = .5 + .5 * sin(lifeClock * f00 + p00 * 6.2831853);
+        float v10 = .5 + .5 * sin(lifeClock * f10 + p10 * 6.2831853);
+        float v01 = .5 + .5 * sin(lifeClock * f01 + p01 * 6.2831853);
+        float v11 = .5 + .5 * sin(lifeClock * f11 + p11 * 6.2831853);
         return mix(mix(v00, v10, u.x), mix(v01, v11, u.x), u.y);
       }
 
