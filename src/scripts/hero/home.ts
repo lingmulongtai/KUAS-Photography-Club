@@ -5393,28 +5393,30 @@ export async function startHome(driver?: SceneDriver) {
     invalidateStage?.();
   });
   hero.addEventListener('keydown', (e) => {
-    if (cinemaActive || cameraActive || stratActive || isAtlasOpen()) return;
+    if (cinemaActive) return;
+    if (cameraActive) return;
+    if (stratActive || isAtlasOpen()) return;
     if (e.key !== 'Escape') return;
     if (heroTour?.handleEscape()) {
       e.preventDefault();
       e.stopPropagation();
       return;
     }
+    e.stopPropagation();
     if (dockSheet) {
-      e.stopPropagation();
       const prevSheet = dockSheet;
       setDockSheet(null);
       (prevSheet === 'spot' ? dockSpotBtn : dockSkyBtn)?.focus({ preventScroll: true });
     }
-    else if (skyOpen) { e.stopPropagation(); setSkyOpen(false); skyToggle.focus({preventScroll:true}); }
-    else if (smPanel && !smPanel.hidden) { e.stopPropagation(); setSpaceMousePanelOpen(false); smToggle?.focus({ preventScroll: true }); }
-    else if (selectedTrainService !== null) { e.stopPropagation(); closeTrainCard(true, true); }
-    else if (syncPip?.getState().open) { e.stopPropagation(); syncPip.close(); }
-    else if (rideActive) { e.stopPropagation(); stopRideUI(false, true); }
-    else if(demo?.exploring){ e.stopPropagation(); demo.setExploring(false);(minimalActive ? dockExploreBtn : exploreToggle)?.focus({preventScroll:true});}
-    else if (minimalActive) { e.stopPropagation(); setMinimal(false, true); }
-    else if (demo?.mode === 'campus') { e.stopPropagation(); returnToPanorama(); }
-    else if (currentAtSpot) { e.stopPropagation(); handleSpotReturn(); }
+    else if (e.key === 'Escape' && skyOpen) { setSkyOpen(false); skyToggle.focus({preventScroll:true}); }
+    else if (e.key === 'Escape' && smPanel && !smPanel.hidden) { setSpaceMousePanelOpen(false); smToggle?.focus({ preventScroll: true }); }
+    else if (e.key === 'Escape' && selectedTrainService !== null) closeTrainCard(true, true);
+    else if (e.key === 'Escape' && syncPip?.getState().open) syncPip.close();
+    else if (e.key === 'Escape' && rideActive) stopRideUI(false, true);
+    else if (e.key === 'Escape' && demo?.exploring) { demo.setExploring(false); (minimalActive ? dockExploreBtn : exploreToggle)?.focus({ preventScroll: true }); }
+    else if (e.key === 'Escape' && minimalActive) setMinimal(false, true);
+    else if (e.key === 'Escape' && demo?.mode === 'campus') returnToPanorama();
+    else if (e.key === 'Escape' && currentAtSpot) handleSpotReturn();
   });
 
   viewButtons.forEach((b) =>

@@ -121,6 +121,7 @@ export interface PhotoFovConeController {
   show(input: PhotoFovConeInput, opts?: { lock?: boolean; pulse?: boolean }): boolean;
   hide(forceUnlock?: boolean): void;
   pulse(): void;
+  setReflectionPass(active: boolean): void;
   update(
     dt: number,
     worldToRender?: (wx: number, wz: number) => { x: number; z: number },
@@ -443,6 +444,11 @@ export function createPhotoFovCone(
     pulse() {
       if (disposed || !currentSpec) return;
       pulseRemaining = 1;
+    },
+    setReflectionPass(active) {
+      if (disposed) return;
+      wedgeMesh.visible = !active;
+      lineSegments.visible = !active;
     },
     update(dt, worldToRender, groundAt, cameraRenderPos, brightnessScale = 0.90) {
       if (disposed) return false;

@@ -840,7 +840,7 @@ export function createHero(
     return coneRenderPt;
   };
   scene.add(photoFovCone.group);
-  const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points, seasonalDrift.mesh, precipitationHost, photoFovCone.group], 2);
+  const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points, seasonalDrift.mesh, precipitationHost], 2);
   waterReflection.setRenderScene((cam) => (
     renderOrigin.inKansai
       ? staticCuller.withFrustumCulling(cam, () => renderer.render(scene, cam))
@@ -854,6 +854,7 @@ export function createHero(
     setVoxelTerrainReflect?.(active);
     setVoxelForestReflect?.(active);
     setVoxelExtrasReflect?.(active);
+    photoFovCone.setReflectionPass(active);
   });
   let setTerrainCacheLimit: ((limit: number) => void) | null = null;
   let setForestCacheLimit: ((bytes: number) => void) | null = null;
