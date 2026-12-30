@@ -365,74 +365,73 @@ export function waterMaterial(
         float broad = 1. - smoothstep(3.5, 32., footprint);
         float med = 1. - smoothstep(.7, 13., footprint);
         float fine = 1. - smoothstep(.12, 3.2, footprint);
-        vec2 drift = vec2(uTime * .42, uTime * .30);
-        vec2 wp0 = vec2(vnoise(q * .016 + drift * .10), vnoise(q * .016 - drift * .08 + 13.7)) - .5;
-        vec2 q0 = q + wp0 * 10.5;
+        vec2 drift = vec2(uTime * .36, uTime * .25);
+        vec2 wp0 = vec2(vnoise(q * .011 + drift * .08), vnoise(q * .011 - drift * .07 + 13.7)) - .5;
+        vec2 q0 = q + wp0 * 14.5;
         vec2 g = vec2(0.);
         if (macro > .001) {
-          g += stokesWave(q0, vec2(.84, -.54), .116, .95, .064 * macro);
-          g += stokesWave(q0, vec2(.56, -.83), .202, 1.18, .058 * macro);
-          vec2 m0 = vnoiseD(R0 * (q0 * .022) * vec2(1., 2.4) + drift * .20).yz;
-          g += ((m0 * vec2(1., 2.4)) * R0) * (.058 * macro);
+          g += stokesWave(q0, vec2(.84, -.54), .082, .82, .056 * macro);
+          g += stokesWave(q0, vec2(.54, -.84), .142, 1.02, .052 * macro);
+          vec2 m0 = vnoiseD(R0 * (q0 * .015) * vec2(1., 2.1) + drift * .16).yz;
+          g += ((m0 * vec2(1., 2.1)) * R0) * (.056 * macro);
         }
         if (broad > .001) {
-          g += stokesWave(q0, vec2(.74, -.67), .392, 1.52, .076 * broad);
-          g += stokesWave(q0, vec2(.95, -.31), .680, 1.88, .064 * broad);
-          vec2 b1 = vnoiseD(R1 * (q0 * .058) * vec2(1., 2.3) + drift * .38).yz;
-          g += ((b1 * vec2(1., 2.3)) * R1) * (.072 * broad);
-          vec2 b2 = vnoiseD(R2 * (q0 * .125) * vec2(1., 1.8) - drift * .48 + 9.4).yz;
-          g += ((b2 * vec2(1., 1.8)) * R2) * (.060 * broad);
+          g += stokesWave(q0, vec2(.74, -.67), .272, 1.32, .056 * broad);
+          g += stokesWave(q0, vec2(.95, -.31), .472, 1.62, .042 * broad);
+          vec2 b1 = vnoiseD(R1 * (q0 * .038) * vec2(1., 2.1) + drift * .30).yz;
+          g += ((b1 * vec2(1., 2.1)) * R1) * (.054 * broad);
+          vec2 b2 = vnoiseD(R2 * (q0 * .082) * vec2(1., 1.7) - drift * .38 + 9.4).yz;
+          g += ((b2 * vec2(1., 1.7)) * R2) * (.042 * broad);
         }
         if (med > .001) {
-          g += stokesWave(q0, vec2(.42, -.91), 1.28, 2.35, .054 * med);
-          g += (vnoiseD(R3 * (q0 * .29) + drift * .84 + 24.1).yz * R3) * (.074 * med);
+          g += stokesWave(q0, vec2(.42, -.91), .82, 2.05, .030 * med);
+          g += (vnoiseD(R3 * (q0 * .20) + drift * .68 + 24.1).yz * R3) * (.040 * med);
         }
         if (fine > .001) {
-          g += (vnoiseD(R1 * (q * .72) - drift * 1.35 + 47.1).yz * R1) * (.058 * fine);
+          g += (vnoiseD(R1 * (q * .50) - drift * 1.16 + 47.1).yz * R1) * (.032 * fine);
         }
-        const mat2 RW = mat2(.86, -.51, .51, .86);
+        const mat2 RW = mat2(.82, -.57, .57, .82);
         vec2 wq = RW * q;
-        float wWarp = (vnoise(wq * .00034 + vec2(uTime * .005, -uTime * .004)) - .5) * 460.;
-        float windLane = vnoise((wq + vec2(0., wWarp)) * vec2(.00044, .00160) + vec2(uTime * .010, -uTime * .006));
-        float windDetail = vnoise(wq * vec2(.0014, .0042) - vec2(uTime * .014, uTime * .009) + 5.3);
-        float windSlick = smoothstep(.26, .76, windLane * .66 + windDetail * .34);
-        float gust = mix(1.38, .36, windSlick);
+        float wWarp = (vnoise(wq * .00024 + vec2(uTime * .004, -uTime * .003)) - .5) * 620.;
+        float windLane = vnoise((wq + vec2(0., wWarp)) * vec2(.00032, .00115) + vec2(uTime * .008, -uTime * .005));
+        float windDetail = vnoise(wq * vec2(.0011, .0034) - vec2(uTime * .011, uTime * .008) + 5.3);
+        float windSlick = smoothstep(.30, .70, windLane * .68 + windDetail * .32);
+        float gust = mix(1.22, .18, windSlick);
         vec2 slope = g * gust + wake.yz;
         vec3 n = normalize(vec3(slope.x, 1., slope.y));
         vec3 view = normalize(vWorld - cameraPosition);
         vec3 r = reflect(view, n);
-        r.y = clamp(abs(r.y) + .016, .008, 1.);
+        r.y = clamp(abs(r.y) + .012, .006, 1.);
         vec3 rn = normalize(r);
         float facing = clamp(dot(-view, n), 0., 1.);
-        float fres = .028 + mix(.86, .97, windSlick) * pow(1. - facing, 4.2);
-        vec3 sky = reflectSkyAndClouds(rn, vWorld, clamp((1. - windSlick) * .32 + (1. - med) * .22, 0., 1.));
-        float csh = mix(.48, 1., cloudShadow(vWorld));
+        float fres = .038 + mix(.82, .98, windSlick) * pow(1. - facing, 3.5);
+        vec3 sky = reflectSkyAndClouds(rn, vWorld, clamp((1. - windSlick) * .28 + (1. - med) * .18, 0., 1.));
+        float csh = mix(.34, 1., cloudShadow(vWorld));
         float localOcc = 1. - smoothstep(4500., 14000., length(q - uWaterSunOrigin));
         float sunVis = mix(1., clamp(uWaterSunVis, 0., 1.), localOcc);
         float directVis = csh * sunVis;
-        float sunSpark = directVis * (1. + .36 * smoothstep(.64, .96, directVis) * uSunbreak);
+        float sunSpark = directVis * (1. + .38 * smoothstep(.64, .96, directVis) * uSunbreak);
         float az = atan(rn.x, rn.z);
-        float ridge = .038 + .032 * vnoise(vec2(az * 3.2 + q.x * .00003, q.y * .00003 + 3.7));
+        float ridge = .034 + .028 * vnoise(vec2(az * 3.2 + q.x * .00003, q.y * .00003 + 3.7));
         float sill = 1. - smoothstep(ridge * .6, ridge * 1.15 + .015, rn.y);
-        vec3 shoreCol = vec3(.062, .075, .088) * (skyLight(vec3(0., .7, .7)) + uSunLight * max(uSunDir.y, 0.) * .5 * directVis);
+        vec3 shoreCol = vec3(.048, .064, .080) * (skyLight(vec3(0., .7, .7)) + uSunLight * max(uSunDir.y, 0.) * .5 * directVis);
         if (uCity > .01) {
           float glow = exp(-rn.y * 16.) * (.45 + .55 * vnoise(vec2(az * 12. + q.x * .0003, q.y * .0003)));
           shoreCol += vec3(1., .64, .32) * glow * uCity * .24;
         }
         float distToCam = length(vWorld - cameraPosition);
-        vec3 envRefl = mix(sky, shoreCol, sill * .38);
+        vec3 envRefl = mix(sky, shoreCol, sill * .34);
         envRefl = blendPlanarReflection(envRefl, slope, distToCam, false, planeY);
-        vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * (directVis + .16 * sunSpark);
+        vec3 ambient = skyLight(vec3(0., 1., 0.)) + uSunLight * max(uSunDir.y, 0.) * (directVis + .18 * sunSpark);
         float seaUnresolved = clamp((1. - fine) * .18 + (1. - med) * .32 + (1. - broad) * .32 + (1. - macro) * .18, 0., 1.);
-        float seaFres = fres * mix(1., .86, seaUnresolved * (1. - windSlick * .58));
+        float seaFres = fres * mix(1., .86, seaUnresolved * (1. - windSlick * .65));
         float facetLit = clamp(dot(n, uSunDir), 0., 1.);
-        float waveRelief = .62 + .64 * facetLit + .24 * clamp(slope.x * 1.8 + slope.y * 1.8, -.45, .55);
-        float reflLuma = dot(envRefl, vec3(.2126, .7152, .0722));
-        vec3 seaRefl = mix(envRefl, vec3(reflLuma) * vec3(.93, .98, 1.04), .22 * (1. - uCity));
-        vec3 col = mix(vec3(.008, .024, .030) * ambient * waveRelief, seaRefl, seaFres);
+        float waveRelief = .56 + .68 * facetLit + .28 * clamp(slope.x * 2.2 + slope.y * 2.2, -.50, .60);
+        vec3 seaRefl = envRefl * mix(.74, 1.06, directVis);
+        vec3 col = mix(vec3(.004, .024, .036) * ambient * waveRelief, seaRefl, seaFres);
         // Subtle wave-crest emerald/turquoise forward sun translucency when looking toward the sun
-        float seaSss = pow(max(dot(view, uSunDir), 0.), 4.) * (1. - facing) * smoothstep(.02, .35, uSunDir.y) * directVis * (1. - seaUnresolved * .55);
-        col += vec3(.018, .105, .102) * uSunLight * seaSss * .42;
+        float seaSss = pow(max(dot(view, uSunDir), 0.), 4.) * (1. - facing) * smoothstep(.02, .35, uSunDir.y) * directVis * (1. - seaUnresolved * .45);
+        col += vec3(.012, .092, .096) * uSunLight * seaSss * .48;
         float sunDot = max(dot(rn, uSunDir), 0.);
         float moonDot = max(dot(rn, uMoonDir), 0.);
         float seaTight = mix(170., 56., seaUnresolved);

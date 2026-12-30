@@ -502,26 +502,26 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     vec2 q0 = q + warp * 10.0;
     vec2 g = vec2(0.0);
     if (macro > 0.001) {
-      g += stokesWaveP(q0, vec2(32.0, -20.0), 0.95, 0.062 * macro);
-      g += stokesWaveP(q0, vec2(37.0, -54.0), 1.18, 0.056 * macro);
-      vec2 m0 = vnoiseDRotP(R1 * (q0 * (38.0 / 2048.0)) * vec2(1.0, 2.0) + drift * 0.22, R1T5_A, 380.0).yz;
-      g += ((m0 * vec2(1.0, 2.0)) * R1) * (0.058 * macro);
+      g += stokesWaveP(q0, vec2(25.0, -16.0), 0.82, 0.056 * macro);
+      g += stokesWaveP(q0, vec2(30.0, -44.0), 1.02, 0.052 * macro);
+      vec2 m0 = vnoiseDRotP(R1 * (q0 * (30.0 / 2048.0)) * vec2(1.0, 2.0) + drift * 0.16, R1T5_A, 300.0).yz;
+      g += ((m0 * vec2(1.0, 2.0)) * R1) * (0.056 * macro);
     }
     if (broad > 0.001) {
-      g += stokesWaveP(q0, vec2(94.0, -85.0), 1.52, 0.072 * broad);
-      g += stokesWaveP(q0, vec2(211.0, -68.0), 1.88, 0.060 * broad);
-      vec2 b1 = vnoiseDRotP(R1 * (q0 * (65.0 / 2048.0)) * vec2(1.0, 2.0) + drift * 0.34, R1T5_A, 650.0).yz;
-      g += ((b1 * vec2(1.0, 2.0)) * R1) * (0.070 * broad);
-      vec2 b2 = vnoiseDRotP(R2 * (q0 * (143.0 / 2048.0)) * vec2(1.0, 2.0) - drift * 0.44 + 9.4, R2T13_A, 3718.0).yz;
-      g += ((b2 * vec2(1.0, 2.0)) * R2) * (0.058 * broad);
+      g += stokesWaveP(q0, vec2(66.0, -58.0), 1.32, 0.056 * broad);
+      g += stokesWaveP(q0, vec2(142.0, -46.0), 1.62, 0.042 * broad);
+      vec2 b1 = vnoiseDRotP(R1 * (q0 * (44.0 / 2048.0)) * vec2(1.0, 2.0) + drift * 0.30, R1T5_A, 440.0).yz;
+      g += ((b1 * vec2(1.0, 2.0)) * R1) * (0.054 * broad);
+      vec2 b2 = vnoiseDRotP(R2 * (q0 * (96.0 / 2048.0)) * vec2(1.0, 2.0) - drift * 0.38 + 9.4, R2T13_A, 2496.0).yz;
+      g += ((b2 * vec2(1.0, 2.0)) * R2) * (0.042 * broad);
     }
     if (med > 0.001) {
-      vec2 m1 = vnoiseDRotP(R3 * (q0 * (391.0 / 2048.0)) + drift * 0.78 + 24.1, R3T17, 6647.0).yz;
-      g += (m1 * R3) * (0.068 * med);
+      vec2 m1 = vnoiseDRotP(R3 * (q0 * (255.0 / 2048.0)) + drift * 0.68 + 24.1, R3T17, 4335.0).yz;
+      g += (m1 * R3) * (0.040 * med);
     }
     if (fine > 0.001) {
-      vec2 f1 = vnoiseDRotP(R1 * (q * (1180.0 / 2048.0)) - drift * 1.35 + 47.1, R1T5, 5900.0).yz;
-      g += (f1 * R1) * (0.050 * fine);
+      vec2 f1 = vnoiseDRotP(R1 * (q * (800.0 / 2048.0)) - drift * 1.16 + 47.1, R1T5, 4000.0).yz;
+      g += (f1 * R1) * (0.032 * fine);
     }
     return g;
   }
@@ -531,14 +531,14 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     float broad = 1.0 - smoothstep(5.0, 34.0, fp);
     float med = 1.0 - smoothstep(1.2, 11.5, fp);
     float fine = 1.0 - smoothstep(0.18, 2.2, fp);
-    vec2 drift = vec2(uTime * 0.38, uTime * 0.26) * mix(1.0, 0.55, isInland);
-    // Elongated periodic wind-slick vs wind-gust lanes (calm glassy sky-mirror bands next to choppy troughs)
+    vec2 drift = vec2(uTime * 0.34, uTime * 0.24) * mix(1.0, 0.55, isInland);
+    // Broad periodic glassy wind-slick mirror lanes next to deeper wind-chop bands
     const mat2 R1W = mat2(0.8, 0.6, -0.6, 0.8);
     vec2 wq = R1W * q;
-    float gustA = vnoiseP(wq * vec2(2.0 / 2048.0, 6.0 / 2048.0) + vec2(uTime * 0.010, -uTime * 0.007), 10.0);
-    float gustB = vnoiseP(wq * vec2(6.0 / 2048.0, 14.0 / 2048.0) - vec2(uTime * 0.016, uTime * 0.012) + 3.7, 28.0);
-    float windSlick = smoothstep(0.30, 0.76, gustA * 0.66 + gustB * 0.34) * (1.0 - isInland);
-    float gust = mix(mix(1.36, 0.50, windSlick), 0.68 + 0.24 * gustA, isInland);
+    float gustA = vnoiseP(wq * vec2(2.0 / 2048.0, 6.0 / 2048.0) + vec2(uTime * 0.008, -uTime * 0.006), 10.0);
+    float gustB = vnoiseP(wq * vec2(6.0 / 2048.0, 14.0 / 2048.0) - vec2(uTime * 0.012, uTime * 0.009) + 3.7, 28.0);
+    float windSlick = smoothstep(0.28, 0.72, gustA * 0.68 + gustB * 0.32) * (1.0 - isInland);
+    float gust = mix(mix(1.08, 0.24, windSlick), 0.68 + 0.24 * gustA, isInland);
     float openScale = mix(1.0, 0.30, isInland) * gust;
     vec2 slope = seaWaveGrad(q, drift, fine, med, broad, macro) * openScale;
     vec3 wake = evalWaterWake(wp.xz, uTime);
@@ -548,10 +548,10 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     // at 1..15 km distance instead of collapsing into a flat mirror, tilting grazing facets skyward and
     // lowering grazing Fresnel so open bays keep deep rich marine color all the way to the horizon.
     float slopeVar = (
-      (1.0 - fine) * 0.0018 +
-      (1.0 - med) * 0.0032 +
-      (1.0 - broad) * 0.0044 +
-      (1.0 - macro) * 0.0024
+      (1.0 - fine) * 0.0012 +
+      (1.0 - med) * 0.0024 +
+      (1.0 - broad) * 0.0034 +
+      (1.0 - macro) * 0.0022
     ) * (openScale * openScale);
     float sig = sqrt(max(slopeVar, 1e-6));
     vec3 view = normalize(wp - cameraPosition);
@@ -563,24 +563,24 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     vec2 effSlope = slope + hv * (slopeVar / (viewElev + 1.2 * sig));
     vec3 n = normalize(vec3(effSlope.x, 1.0, effSlope.y));
     vec3 r = reflect(view, n);
-    r.y = clamp(abs(r.y) + mix(0.024, 0.012, isInland), 0.012, 1.0);
+    r.y = clamp(abs(r.y) + mix(0.014, 0.010, isInland), 0.008, 1.0);
     vec3 rn = normalize(r);
     float facing = clamp(dot(V, n), 0.0, 1.0);
-    // Roughness-aware Fresnel: calm wind-slicks catch bright live sky/cloud reflections while chop shows deep sea
-    float openFresGain = mix(mix(0.78, 0.94, windSlick), 0.94, isInland);
-    float fres = 0.024 + openFresGain * pow(max(1.0 - min(facing + 0.44 * sig, 1.0), 1e-5), 4.6);
-    float surfRough = clamp(sig * 3.2 + (1.0 - windSlick) * (1.0 - isInland) * 0.34, 0.0, 1.0);
+    // Roughness-aware Fresnel: calm wind-slicks catch bright live sky/cloud reflections while chop shows deep marine teal
+    float openFresGain = mix(mix(0.84, 0.96, windSlick), 0.94, isInland);
+    float fres = 0.032 + openFresGain * pow(max(1.0 - min(facing + 0.30 * sig, 1.0), 1e-5), 3.9);
+    float surfRough = clamp(sig * 2.5 + (1.0 - windSlick) * (1.0 - isInland) * 0.28, 0.0, 1.0);
     vec3 sky = reflectSkyAndClouds(rn, wp, surfRough);
-    // Natural cloud shadow contrast pools across open sea (stronger than flat 0.88 without dark oil puddles)
-    float csh = mix(0.60, 1.0, cloudShadow(wp));
+    // Natural cloud shadow contrast pools across open sea
+    float csh = mix(0.38, 1.0, cloudShadow(wp));
     float localOcc = 1.0 - smoothstep(4500.0, 14000.0, length(wp.xz - uWaterSunOrigin));
     float sunVis = mix(1.0, clamp(uWaterSunVis, 0.0, 1.0), localOcc);
     float directVis = csh * sunVis;
-    float sunSpark = directVis * (1.0 + 0.32 * smoothstep(0.68, 0.96, directVis) * uSunbreak);
+    float sunSpark = directVis * (1.0 + 0.38 * smoothstep(0.68, 0.96, directVis) * uSunbreak);
     float az = atan(rn.x, rn.z);
-    float ridge = 0.035 + 0.025 * vnoise(vec2(az * 3.2 + geoXZ.x * 0.00003, geoXZ.y * 0.00003 + 3.7));
+    float ridge = 0.034 + 0.025 * vnoise(vec2(az * 3.2 + geoXZ.x * 0.00003, geoXZ.y * 0.00003 + 3.7));
     float sill = 1.0 - smoothstep(ridge * 0.6, ridge * 1.15 + 0.015, rn.y);
-    vec3 shoreCol = vec3(0.075, 0.092, 0.110) * (skyLight(vec3(0.0, 0.7, 0.7)) + uSunLight * max(uSunDir.y, 0.0) * 0.48 * directVis);
+    vec3 shoreCol = vec3(0.052, 0.068, 0.086) * (skyLight(vec3(0.0, 0.7, 0.7)) + uSunLight * max(uSunDir.y, 0.0) * 0.48 * directVis);
     if (uCity > 0.01) {
       float glow = exp(-rn.y * 16.0) * (0.45 + 0.55 * vnoise(vec2(az * 12.0 + geoXZ.x * 0.0003, geoXZ.y * 0.0003)));
       shoreCol += vec3(1.0, 0.64, 0.32) * glow * uCity * 0.24;
@@ -591,7 +591,7 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
       vec4 reflClip = uPlanarVP * vec4(wp.x, uPlanarPlaneY, wp.z, 1.0);
       if (reflClip.w > 0.01) {
         vec2 baseUv = (reflClip.xy / max(reflClip.w, 0.0001)) * 0.5 + 0.5;
-        vec2 pUv = clamp(baseUv + slope * mix(0.42, 0.10, isInland), vec2(0.004), vec2(0.996));
+        vec2 pUv = clamp(baseUv + slope * mix(0.36, 0.10, isInland), vec2(0.004), vec2(0.996));
         vec3 refl = textureLod(uPlanarTex, pUv, 0.0).rgb;
         if (isInland < 0.5) {
           // 3-tap vertical wave-streak blur on open sea: keeps bridges/towers softly shimmering vertically
@@ -609,7 +609,7 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
           float edgeFade = smoothstep(0.0, 0.06, min(edge.x, edge.y));
           float planeFade = 1.0 - smoothstep(uPlanarTol * 0.3, uPlanarTol, abs(wp.y - uPlanarPlaneY));
           float distFade = 1.0 - smoothstep(4500.0, 14000.0, length(wp - cameraPosition));
-          float chopSoften = mix(1.0, 0.60, (1.0 - isInland) * clamp(length(slope) * 4.5 + sig * 3.8, 0.0, 1.0));
+          float chopSoften = mix(1.0, 0.66, (1.0 - isInland) * clamp(length(slope) * 3.8 + sig * 3.2, 0.0, 1.0));
           planarBlend = clamp(uPlanarMix * edgeFade * planeFade * distFade * chopSoften, 0.0, 0.96);
           envRefl = mix(envRefl, refl, planarBlend);
         }
@@ -617,24 +617,24 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
     }
     vec3 ambient = skyLight(vec3(0.0, 1.0, 0.0)) + uSunLight * max(uSunDir.y, 0.0) * (directVis + 0.18 * sunSpark);
     float seaUnresolved = clamp((1.0 - fine) * 0.20 + (1.0 - med) * 0.32 + (1.0 - broad) * 0.32 + (1.0 - macro) * 0.16, 0.0, 1.0);
-    // Latitude-driven ocean absorption palette: authentic deep Japanese coastal slate-teal
+    // Latitude-driven ocean absorption palette: authentic deep Japanese coastal marine teal-navy
     // transitioning to turquoise coral reefs in Okinawa (>=32N -> 26N), distinct from alpine inland lakes.
     float tropical = (1.0 - smoothstep(26.0, 32.0, lat)) * (1.0 - isInland);
     float shallowProx = (1.0 - smoothstep(0.38, 0.985, waterAlpha)) * (1.0 - isInland);
     float reefPatch = vnoiseP(q * (5.0 / 2048.0) + 4.1, 5.0) * 0.58 + vnoiseP(q * (14.0 / 2048.0) + 9.2, 14.0) * 0.42;
     float shallowMix = clamp(shallowProx + tropical * smoothstep(0.56, 0.90, reefPatch) * 0.28, 0.0, 1.0);
-    vec3 northOcean = mix(vec3(0.008, 0.025, 0.032), vec3(0.015, 0.044, 0.052), shallowProx * 0.55);
+    vec3 northOcean = mix(vec3(0.004, 0.024, 0.036), vec3(0.011, 0.048, 0.058), shallowProx * 0.65);
     vec3 tropOcean = mix(vec3(0.012, 0.078, 0.128), vec3(0.032, 0.175, 0.182), shallowMix);
     vec3 oceanBase = mix(northOcean, tropOcean, tropical);
     vec3 lakeBase = vec3(0.010, 0.044, 0.072);
     vec3 waterBase = mix(oceanBase, lakeBase, isInland);
     float calmLakeFres = mix(fres, 0.24 + 0.72 * pow(1.0 - facing, 3.0), isInland * planarBlend);
-    float seaFres = calmLakeFres * mix(1.0, 0.84, seaUnresolved * (1.0 - isInland * planarBlend * 0.65) * (1.0 - windSlick * 0.50)) * mix(1.0, 0.74, tropical * shallowMix);
+    float seaFres = calmLakeFres * mix(1.0, 0.84, seaUnresolved * (1.0 - isInland * planarBlend * 0.65) * (1.0 - windSlick * 0.60)) * mix(1.0, 0.74, tropical * shallowMix);
     // Crisp directional wave-facet shading (sun-facing swells catch marine teal light, leeward troughs stay deep navy)
     float facetLit = clamp(dot(n, uSunDir), 0.0, 1.0);
-    float waveRelief = mix(1.0, 0.72 + 0.56 * facetLit + 0.22 * clamp(slope.x * 2.8 + slope.y * 2.8, -0.55, 0.65), (1.0 - isInland));
+    float waveRelief = mix(1.0, 0.60 + 0.66 * facetLit + 0.26 * clamp(slope.x * 2.4 + slope.y * 2.4, -0.50, 0.60), (1.0 - isInland));
     vec3 waterBody = waterBase * ambient * waveRelief;
-    vec3 col = mix(waterBody, envRefl, seaFres);
+    vec3 col = mix(waterBody, envRefl * mix(0.76, 1.06, directVis), seaFres);
     // Match Kansai regional-ground / water.ts ocean unresolved ratio on open sea so coastal boundaries stay seamless
     float seaGlitUnresolved = mix(clamp((1.0 - med) * 0.48 + (1.0 - broad) * 0.52, 0.0, 1.0), seaUnresolved, isInland);
     float seaSss = pow(max(dot(view, uSunDir), 0.0), 4.0) * (1.0 - facing) * smoothstep(0.02, 0.35, uSunDir.y) * directVis * (1.0 - seaGlitUnresolved * 0.55);
