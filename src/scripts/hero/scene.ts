@@ -826,6 +826,9 @@ export function createHero(
   let setRegionStreetKitReflect: ((active: boolean) => void) | null = null;
   let ensureActiveRegionStreetKit: (() => void) | null = null;
   let updateActiveRegionStreetKit: ((camPos: THREE.Vector3) => void) | null = null;
+  let setActiveRegionStreetKitTier: ((tier: number) => void) | null = null;
+  let disposeActiveRegionStreetKit: (() => void) | null = null;
+  let coreRoadHeightFn: ((x: number, z: number, dx: number, dz: number) => number) | null = null;
   let setVoxelTerrainTier: ((tier: number) => void) | null = null;
   let setVoxelTerrainMobileSafe: ((enabled: boolean) => void) | null = null;
   let setVoxelForestTier: ((tier: number, cacheBytes?: number) => void) | null = null;
@@ -943,6 +946,7 @@ export function createHero(
     setVoxelForestTier?.(adaptiveQuality.tier, eff.forestCacheBytes);
     setForestCacheLimit?.(eff.forestCacheBytes);
     setVoxelExtrasTier?.(adaptiveQuality.tier);
+    setActiveRegionStreetKitTier?.(adaptiveQuality.tier);
     setRegionalTier?.(adaptiveQuality.tier);
     setRegionalMobileSafe?.(mobileSafeNow);
     resizeCoreRoads?.();
@@ -2465,6 +2469,7 @@ export function createHero(
       const mapped=spans?.heightAt(x,z,dx,dz)??-Infinity;
       return Math.max(mapped,bridgesHandle?bridgesHandle.deckAt(x,z,dx,dz):-Infinity);
     };
+    coreRoadHeightFn = roadHeight;
     let activeWoodlandRaster: { texture: THREE.DataTexture; box: Box; sample: (x: number, z: number) => number; grid?: ReturnType<typeof decodeWoodlandDensity> } | null = await initialWoodlandPromise;
     let activeForestBiome: ForestBiome | null = await initialBiomePromise;
     let hadCover = Boolean(activeWoodlandRaster);
@@ -3726,9 +3731,12 @@ export function createHero(
       releasePrevious();
       let oldRegional: ReturnType<typeof terrain.getRegionalNormal> | null = null;
       let forestMaskChanged=false,released=false;
+      let regionStreetKitFailed = false;
       let triggerRegionStreetKit: (() => void) | null = null;
       let updateThisRegionStreetKit: ((camPos: THREE.Vector3) => void) | null = null;
       let reflectThisRegionStreetKit: ((active: boolean) => void) | null = null;
+      let setThisRegionStreetKitTier: ((tier: number) => void) | null = null;
+      let disposeThisRegionStreetKit: (() => void) | null = null;
       const release=(releaseData=true)=>{
         released=true;
         setOverviewDetail(null);
@@ -3742,6 +3750,8 @@ export function createHero(
         if (ensureActiveRegionStreetKit === triggerRegionStreetKit) ensureActiveRegionStreetKit = null;
         if (updateActiveRegionStreetKit === updateThisRegionStreetKit) updateActiveRegionStreetKit = null;
         if (setRegionStreetKitReflect === reflectThisRegionStreetKit) setRegionStreetKitReflect = null;
+        if (setActiveRegionStreetKitTier === setThisRegionStreetKitTier) setActiveRegionStreetKitTier = null;
+        if (disposeActiveRegionStreetKit === disposeThisRegionStreetKit) disposeActiveRegionStreetKit = null;
         if(regionWater){waterReflection.unregisterWater(regionWater);regionWater=null;}
         if (activeRegionGroup === group) activeRegionGroup = undefined;
         kansaiRoot.remove(group);disposeGroup(group);
@@ -3800,6 +3810,7 @@ export function createHero(
       terrain.uniforms.uRegionClose.value=(detailedCampus||r.id==='uji-detail')?1:0;
       setBuiltUniforms(built, r.box);
       reflectThisRegionStreetKit = (active: boolean) => {
+        if (active === regionStreetKitInReflect) return;
         regionStreetKitInReflect = active;
         if (!regionStreetKit) return;
         if (active) {
@@ -3812,11 +3823,23 @@ export function createHero(
       updateThisRegionStreetKit = (camPos: THREE.Vector3) => {
         regionStreetKit?.update(camPos);
       };
+      setThisRegionStreetKitTier = (tier: number) => {
+        if (regionStreetKit) {
+          regionStreetKit.setQualityTier(tier <= 0 ? 0 : Math.min(tier, 2));
+        }
+      };
+      disposeThisRegionStreetKit = () => {
+        if (regionStreetKit) {
+          regionStreetKit.dispose();
+          regionStreetKit = null;
+        }
+      };
       triggerRegionStreetKit = () => {
         if (
           released ||
           regionStreetKitLoaded ||
           regionStreetKitLoading ||
+          regionStreetKitFailed ||
           adaptiveQuality.tier === 0 ||
           (coarse && adaptiveQuality.preset !== 'ultra') ||
           pageHidden
@@ -3829,15 +3852,17 @@ export function createHero(
             const { buildJapaneseStreetKitAsync } = await import('./japanese-street-kit');
             await nextAnimationFrame();
             if (released || pageHidden || adaptiveQuality.tier === 0) return;
-            const kit = await buildJapaneseStreetKitAsync(env, hf, data.lines, undefined, {
+            const kit = await buildJapaneseStreetKitAsync(env, hf, data.lines, coreRoadHeightFn ?? undefined, {
               tier: Math.min(adaptiveQuality.tier, 2),
+              bounds: r.box,
+              includeSkylinePylons: false,
             });
-            if (released || pageHidden) {
+            if (released || pageHidden || Number(adaptiveQuality.tier) === 0) {
               kit.dispose();
               return;
             }
             await prepare(kit.group);
-            if (released || pageHidden) {
+            if (released || pageHidden || Number(adaptiveQuality.tier) === 0) {
               kit.dispose();
               return;
             }
@@ -3853,6 +3878,7 @@ export function createHero(
             kit.update(camera.position);
             mustPaint = true;
           } catch (error) {
+            regionStreetKitFailed = true;
             console.warn('Regional street kit unavailable', error);
           } finally {
             regionStreetKitLoading = false;
@@ -3862,6 +3888,8 @@ export function createHero(
       ensureActiveRegionStreetKit = triggerRegionStreetKit;
       updateActiveRegionStreetKit = updateThisRegionStreetKit;
       setRegionStreetKitReflect = reflectThisRegionStreetKit;
+      setActiveRegionStreetKitTier = setThisRegionStreetKitTier;
+      disposeActiveRegionStreetKit = disposeThisRegionStreetKit;
       pointLayers.push(lamps.uniforms);updatePointScale();
       activeRegionGroup = group;
       group.visible = renderOrigin.inKansai;
@@ -4871,7 +4899,9 @@ export function createHero(
       roadAutopilotPromise ??= (async () => {
         const mod = await import('./road-navigation');
         const srcLines = lines.length > 0 ? lines.slice() : await withoutTunnels(loadLines(waterFiles));
-        const net = mod.buildRoadAutopilotNetwork(srcLines, (x, z) => hf.height(x, z), roadHeight);
+        // Match voxel-vehicles.ts signal approach limit 1:1 so stop bars & phases stay perfectly synced (C4)
+        const signalLimit = opts.quality >= 0.95 ? 520 : opts.quality > 0.75 ? 420 : 260;
+        const net = mod.buildRoadAutopilotNetwork(srcLines, (x, z) => hf.height(x, z), roadHeight, signalLimit);
         roadNavMod = mod;
         roadAutopilotNet = net;
         return { mod, net };
@@ -6290,6 +6320,34 @@ export function createHero(
   let driveRigPromise: Promise<{ mod: typeof import('./drive-mode'); rig: DriveCarRig }> | null = null;
   let driveRigReady = false;
   let autopilotRequestId = 0;
+  let autopilotLoading = false;
+  const autoStepScratch: import('./road-navigation').AutopilotStepResult = {
+    x: 0,
+    z: 0,
+    yawDeg: 0,
+    speedMps: 0,
+    steerAngleRad: 0,
+    braking: false,
+    turnSignal: 0,
+    atRedLight: false,
+    turning: false,
+  };
+  const cancelDriveAutopilot = () => {
+    autopilotRequestId++;
+    autopilotLoading = false;
+    roadAutopilotCursor = null;
+    if (driveState) {
+      driveState.autopilotOn = false;
+      driveState.atRedLight = false;
+    }
+  };
+  const driveAutopilotGroundAt = (x: number, z: number): number => {
+    const base = unifiedGroundAt(x, z);
+    if (!renderOrigin.inKansai || !coreRoadHeightFn || !driveState) return base;
+    const yawRad = driveState.yawDeg * RAD;
+    const rh = coreRoadHeightFn(x, z, Math.sin(yawRad), -Math.cos(yawRad));
+    return Number.isFinite(rh) && rh > base ? rh : base;
+  };
   const setDriveVehicleStyleInternal = (style: DriveVehicleStyle) => {
     if (!birdFlying || flightVehicle !== 'car' || !driveState) return;
     if (driveState.vehicleStyle === style) return;
@@ -6315,24 +6373,26 @@ export function createHero(
   const ringDriveBellInternal = () => {
     if (!birdFlying || flightVehicle !== 'car' || !driveState || !driveMod) return;
     driveState.bellRingAnim = 1;
-    driveMod.playDriveBellSound(driveState.vehicleStyle);
+    driveMod.playDriveBellSound(driveState.vehicleStyle, heroAudio.mode !== 'off');
     mustPaint = true;
   };
   const toggleDriveAutopilotInternal = async (): Promise<boolean> => {
     if (!birdFlying || flightVehicle !== 'car' || !driveState) return false;
-    if (driveState.autopilotOn) {
-      autopilotRequestId++;
-      driveState.autopilotOn = false;
-      driveState.atRedLight = false;
-      roadAutopilotCursor = null;
+    if (driveState.autopilotOn || autopilotLoading) {
+      cancelDriveAutopilot();
       heroAudio.playCameraClick();
       emitFlightHud(true);
       mustPaint = true;
       return false;
     }
     const reqId = ++autopilotRequestId;
+    autopilotLoading = true;
     const loaded = ensureRoadAutopilotNet ? await ensureRoadAutopilotNet() : null;
-    if (reqId !== autopilotRequestId || !birdFlying || flightVehicle !== 'car' || !driveState) return false;
+    if (reqId !== autopilotRequestId || !birdFlying || flightVehicle !== 'car' || !driveState) {
+      if (reqId === autopilotRequestId) autopilotLoading = false;
+      return false;
+    }
+    autopilotLoading = false;
     if (loaded && renderOrigin.inKansai) {
       const snapped = loaded.mod.snapToNearestLane(
         loaded.net,
@@ -7497,6 +7557,7 @@ export function createHero(
     }
     window.removeEventListener('online', onNetworkOnline);
     disposeVoxelExtras?.();
+    disposeActiveRegionStreetKit?.();
     disposeVoxelTerrain?.();
     disposeVoxelForest?.();
     if (nationwide) {
@@ -7542,6 +7603,10 @@ export function createHero(
     driveRig?.dispose();
     driveRig = null;
     driveRigReady = false;
+    driveMod?.disposeDriveBellAudio();
+    cancelDriveAutopilot();
+    roadAutopilotNet = null;
+    roadAutopilotPromise = null;
     if (stratEarth) {
       scene.remove(stratEarth.mesh);
       stratEarth.dispose();
@@ -7583,7 +7648,7 @@ export function createHero(
     'KeyC','KeyL','KeyR','KeyH','KeyU','KeyM',
   ]);
   window.addEventListener('keydown', (e) => {
-    if (!birdFlying || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    if (!birdFlying || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
     const t = e.target;
     if (t instanceof HTMLElement && (t.isContentEditable || t.closest('textarea, select, input:not([type="range"])'))) return;
     if (t instanceof HTMLInputElement && t.type === 'range' && (e.code.startsWith('Arrow') || e.code === 'Home' || e.code === 'End')) return;
@@ -7704,10 +7769,8 @@ export function createHero(
           resetActiveFlightCameraOrbit();
           return;
         } else if (e.code === 'Space') {
-          if (driveState.autopilotOn) {
-            driveState.autopilotOn = false;
-            driveState.atRedLight = false;
-            roadAutopilotCursor = null;
+          if (driveState.autopilotOn || autopilotLoading) {
+            cancelDriveAutopilot();
           } else {
             driveState.cruiseOn = !driveState.cruiseOn;
           }
@@ -7732,9 +7795,7 @@ export function createHero(
           mustPaint = true;
           return;
         } else if (e.code === 'KeyR') {
-          driveState.autopilotOn = false;
-          driveState.atRedLight = false;
-          roadAutopilotCursor = null;
+          cancelDriveAutopilot();
           const spot = driveMod.findClearDriveSpot(
             driveState.x,
             driveState.z,
@@ -9817,7 +9878,11 @@ export function createHero(
         emitFlightHud(true);
       }
       if (gp.pressed.x) {
-        driveState.cruiseOn = !driveState.cruiseOn;
+        if (driveState.autopilotOn || autopilotLoading) {
+          cancelDriveAutopilot();
+        } else {
+          driveState.cruiseOn = !driveState.cruiseOn;
+        }
         heroAudio.playCameraClick();
         emitFlightHud(true);
       }
@@ -9833,10 +9898,18 @@ export function createHero(
       const reduced = Boolean(opts.reducedMotion);
 
       if (driveState.autopilotOn) {
-        if (brake || throttle < -0.15 || Math.abs(steer) > 0.35 || !roadAutopilotNet || !roadAutopilotCursor || !roadNavMod) {
-          driveState.autopilotOn = false;
-          driveState.atRedLight = false;
-          roadAutopilotCursor = null;
+        if (
+          brake ||
+          boost ||
+          throttle < -0.15 ||
+          throttle > 0.25 ||
+          Math.abs(steer) > 0.35 ||
+          !renderOrigin.inKansai ||
+          !roadAutopilotNet ||
+          !roadAutopilotCursor ||
+          !roadNavMod
+        ) {
+          cancelDriveAutopilot();
           emitFlightHud(true);
         }
       }
@@ -9849,12 +9922,13 @@ export function createHero(
           env.uTime.value,
           birdSpeedMult,
           driveState.vehicleStyle === 'bike',
+          autoStepScratch,
         );
         driveMod.applyAutopilotStepToDriveState(
           driveState,
           autoStep,
           inputDt,
-          unifiedGroundAt,
+          driveAutopilotGroundAt,
           travelBounds,
           renderOrigin.sx,
           renderOrigin.sy,
@@ -9876,7 +9950,7 @@ export function createHero(
         driveChase,
         driveState,
         inputDt,
-        unifiedGroundAt,
+        driveState.autopilotOn ? driveAutopilotGroundAt : unifiedGroundAt,
         reduced,
         buildingCollider ?? undefined,
         renderOrigin.sx,
@@ -9887,13 +9961,18 @@ export function createHero(
       camera.position.set(driveChase.x, driveChase.y, driveChase.z);
       lastTarget.set(driveChase.lookX, driveChase.lookY, driveChase.lookZ);
       if (Math.abs(driveChase.rollDeg) > 0.02) {
+        // Inline zero-GC banked camera up vector matching cameraUpVector() (I7)
         const camDx = driveChase.lookX - driveChase.x;
         const camDy = driveChase.lookY - driveChase.y;
         const camDz = driveChase.lookZ - driveChase.z;
-        const camYaw = Math.atan2(camDx, -camDz) / RAD;
-        const camPitch = Math.atan2(camDy, Math.max(1e-3, Math.hypot(camDx, camDz))) / RAD;
-        const bankedUp = cameraUpVector(camYaw, camPitch, driveChase.rollDeg);
-        camera.up.set(bankedUp.x, bankedUp.y, bankedUp.z);
+        const horiz = Math.max(1e-3, Math.hypot(camDx, camDz));
+        const yawR = Math.atan2(camDx, -camDz);
+        const pitchR = Math.atan2(camDy, horiz);
+        const rollR = driveChase.rollDeg * RAD;
+        const sy = Math.sin(yawR), cy = Math.cos(yawR);
+        const sp = Math.sin(pitchR), cp = Math.cos(pitchR);
+        const cr = Math.cos(rollR), sr = Math.sin(rollR);
+        camera.up.set(-sy * sp * cr + cy * sr, cp * cr, cy * sp * cr + sy * sr);
       } else {
         camera.up.set(0, 1, 0);
       }
@@ -11478,9 +11557,11 @@ export function createHero(
         catState = null;
         catChase = null;
         catRig?.setVisible(false);
+        cancelDriveAutopilot();
         driveState = null;
         driveChase = null;
         driveRig?.setVisible(false);
+        camera.up.set(0, 1, 0);
         env.uPapiActive.value = 0;
         birdState = bf.createInitialBirdState(prevPos, prevYaw, prevPitch, birdSurfaceAt, travelBounds, birdSpeedMult, groundAt ?? undefined, buildingCollider ?? undefined);
         birdChase = bf.createBirdChaseCamera(prevPos, prevDir, prevVel, birdState, birdSurfaceAt);
@@ -11521,6 +11602,7 @@ export function createHero(
         airlinerChase = null;
         airlinerLastGuidance = null;
         resetAirlinerReplayState(true);
+        cancelDriveAutopilot();
         driveState = null;
         driveChase = null;
         driveRig?.setVisible(false);
@@ -11653,9 +11735,11 @@ export function createHero(
       catRig?.setVisible(false);
       catState = null;
       catChase = null;
+      cancelDriveAutopilot();
       driveRig?.setVisible(false);
       driveState = null;
       driveChase = null;
+      camera.up.set(0, 1, 0);
       airlinerState = mod.createAirlinerCruiseState(prevPos, prevYaw, prevPitch, birdSurfaceAt, travelBounds, airlinerAssist);
       resetAirlinerReplayState(true);
       airlinerReplayRecorder?.record(airlinerState, 0);
@@ -11849,9 +11933,11 @@ export function createHero(
         catRig?.setVisible(false);
         catState = null;
         catChase = null;
+        cancelDriveAutopilot();
         driveRig?.setVisible(false);
         driveState = null;
         driveChase = null;
+        camera.up.set(0, 1, 0);
         clearKeys();
         resetAirlinerReplayState(true);
         airlinerState = spawnState;
@@ -12026,10 +12112,8 @@ export function createHero(
     },
     toggleDriveCruise() {
       if (!birdFlying || flightVehicle !== 'car' || !driveState) return;
-      if (driveState.autopilotOn) {
-        driveState.autopilotOn = false;
-        driveState.atRedLight = false;
-        roadAutopilotCursor = null;
+      if (driveState.autopilotOn || autopilotLoading) {
+        cancelDriveAutopilot();
       } else {
         driveState.cruiseOn = !driveState.cruiseOn;
       }
@@ -12237,6 +12321,7 @@ export function createHero(
           ? {
               yawDeg: driveState.yawDeg,
               cameraMode: driveState.cameraMode,
+              vehicleStyle: driveState.vehicleStyle,
               headlightsManual: driveState.headlightsManual,
             }
           : null;
@@ -12539,6 +12624,7 @@ export function createHero(
               renderOrigin.sx,
               renderOrigin.sy,
             );
+            driveState.vehicleStyle = prevCarSnap.vehicleStyle;
             driveState.headlightsManual = prevCarSnap.headlightsManual;
             driveState.headlightsLit =
               driveState.headlightsManual !== null ? driveState.headlightsManual : env.uCity.value > 0.18;
@@ -12932,9 +13018,11 @@ export function createHero(
         catRig?.setVisible(false);
         catState = null;
         catChase = null;
+        cancelDriveAutopilot();
         driveRig?.setVisible(false);
         driveState = null;
         driveChase = null;
+        camera.up.set(0, 1, 0);
         clearKeys();
         resetAirlinerReplayState(true);
         airlinerState = spawnState;

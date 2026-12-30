@@ -466,8 +466,14 @@ export function applyAutopilotStepToDriveState(
   const prevYaw = state.yawDeg;
 
   const posBlend = 1 - Math.exp(-11 * dt);
-  const nextX = clamp(state.x + (step.x - state.x) * posBlend, bounds[0] + 60, bounds[2] - 60);
-  const nextZ = clamp(state.z + (step.z - state.z) * posBlend, bounds[1] + 60, bounds[3] - 60);
+  const rawDx = (step.x - state.x) * posBlend;
+  const rawDz = (step.z - state.z) * posBlend;
+  const rawDist = Math.hypot(rawDx, rawDz);
+  // Cap off-road snap speed so activating Auto-Drive away from a street glides smoothly instead of jumping (M3)
+  const maxStepM = Math.max(step.speedMps * 1.45, 14) * dt;
+  const scaleStep = rawDist > maxStepM && rawDist > 1e-4 ? maxStepM / rawDist : 1;
+  const nextX = clamp(state.x + rawDx * scaleStep, bounds[0] + 60, bounds[2] - 60);
+  const nextZ = clamp(state.z + rawDz * scaleStep, bounds[1] + 60, bounds[3] - 60);
   const nextY = safeGround(groundAt, nextX, nextZ);
 
   const yawDelta = ((step.yawDeg - prevYaw + 540) % 360) - 180;
@@ -514,57 +520,82 @@ export function applyAutopilotStepToDriveState(
 
 /** Synthesize a crisp WebAudio resonant brass bicycle bell (or polite city horn for car) with 0 asset bytes. */
 let bellAudioCtx: AudioContext | null = null;
-export function playDriveBellSound(style: DriveVehicleStyle): void {
-  if (typeof window === 'undefined') return;
+
+export function disposeDriveBellAudio(): void {
+  if (!bellAudioCtx) return;
+  const ctx = bellAudioCtx;
+  bellAudioCtx = null;
+  try {
+    void ctx.close().catch(() => {});
+  } catch {
+    // Ignore close errors during page teardown.
+  }
+}
+
+export function playDriveBellSound(style: DriveVehicleStyle, enabled = true): void {
+  if (!enabled || typeof window === 'undefined') return;
   const Ctor = (window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext }).AudioContext
     ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!Ctor) return;
-  try {
-    bellAudioCtx ??= new Ctor();
-    if (bellAudioCtx.state === 'suspended') void bellAudioCtx.resume();
-    const t0 = bellAudioCtx.currentTime;
-    if (style === 'bike') {
-      // Twin-harmonic brass bicycle bell ("chirin-chirin!")
-      for (const offset of [0, 0.11]) {
-        const start = t0 + offset;
-        for (const [freq, gainPeak, dur] of [
-          [2280, 0.11, 0.48],
-          [4590, 0.055, 0.34],
-          [6840, 0.025, 0.22],
-        ] as const) {
-          const osc = bellAudioCtx.createOscillator();
-          const g = bellAudioCtx.createGain();
-          osc.type = 'sine';
-          osc.frequency.setValueAtTime(freq, start);
-          g.gain.setValueAtTime(0.0001, start);
-          g.gain.exponentialRampToValueAtTime(gainPeak, start + 0.006);
-          g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
-          osc.connect(g);
-          g.connect(bellAudioCtx.destination);
-          osc.start(start);
-          osc.stop(start + dur + 0.02);
+  const schedule = (ctx: AudioContext) => {
+    try {
+      const t0 = ctx.currentTime;
+      if (style === 'bike') {
+        // Twin-harmonic brass bicycle bell ("chirin-chirin!")
+        for (const offset of [0, 0.11]) {
+          const start = t0 + offset;
+          for (const [freq, gainPeak, dur] of [
+            [2280, 0.11, 0.48],
+            [4590, 0.055, 0.34],
+            [6840, 0.025, 0.22],
+          ] as const) {
+            const osc = ctx.createOscillator();
+            const g = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(freq, start);
+            g.gain.setValueAtTime(0.0001, start);
+            g.gain.exponentialRampToValueAtTime(gainPeak, start + 0.006);
+            g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+            osc.connect(g);
+            g.connect(ctx.destination);
+            osc.start(start);
+            osc.stop(start + dur + 0.02);
+          }
+        }
+      } else {
+        // Soft dual-tone Japanese compact car horn (400 Hz + 500 Hz)
+        for (const freq of [400, 500]) {
+          const osc = ctx.createOscillator();
+          const filter = ctx.createBiquadFilter();
+          const g = ctx.createGain();
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(freq, t0);
+          filter.type = 'lowpass';
+          filter.frequency.setValueAtTime(1150, t0);
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.exponentialRampToValueAtTime(0.045, t0 + 0.015);
+          g.gain.setValueAtTime(0.045, t0 + 0.18);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.26);
+          osc.connect(filter);
+          filter.connect(g);
+          g.connect(ctx.destination);
+          osc.start(t0);
+          osc.stop(t0 + 0.28);
         }
       }
-    } else {
-      // Soft dual-tone Japanese compact car horn (400 Hz + 500 Hz)
-      for (const freq of [400, 500]) {
-        const osc = bellAudioCtx.createOscillator();
-        const filter = bellAudioCtx.createBiquadFilter();
-        const g = bellAudioCtx.createGain();
-        osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(freq, t0);
-        filter.type = 'lowpass';
-        filter.frequency.setValueAtTime(1150, t0);
-        g.gain.setValueAtTime(0.0001, t0);
-        g.gain.exponentialRampToValueAtTime(0.045, t0 + 0.015);
-        g.gain.setValueAtTime(0.045, t0 + 0.18);
-        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.26);
-        osc.connect(filter);
-        filter.connect(g);
-        g.connect(bellAudioCtx.destination);
-        osc.start(t0);
-        osc.stop(t0 + 0.28);
-      }
+    } catch {
+      // Ignore WebAudio node scheduling errors.
+    }
+  };
+  try {
+    bellAudioCtx ??= new Ctor();
+    const ctx = bellAudioCtx;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().then(() => {
+        if (bellAudioCtx === ctx && ctx.state === 'running') schedule(ctx);
+      }).catch(() => {});
+    } else if (ctx.state === 'running') {
+      schedule(ctx);
     }
   } catch {
     // Audio playback is optional when blocked by autoplay policy.
@@ -675,10 +706,16 @@ export function stepDriveChaseCamera(
     const cadenceBob = !reducedMotion && isBike
       ? Math.sin(state.cadencePhase * 2) * 0.008 * clamp(Math.abs(state.speed) / 8, 0, 1)
       : 0;
-    const eyeX = state.x + carFwdX * fwdOff * invSx;
-    const eyeZ = state.z + carFwdZ * fwdOff * invSz;
-    const eyeY = state.y + (isBike ? 1.48 : 1.48) + cadenceBob + Math.sin(state.pitchDeg * RAD) * (isBike ? 0.15 : 0.45);
-    const lookPitchRad = clamp(state.pitchDeg * 0.65 - (isBike ? 4.2 : 2.0) + chase.orbitPitchDeg, -22, 36) * RAD;
+    // Lean rider's eye laterally & vertically with the bike's lean arc so handlebars stay dead-center in corners (I2)
+    const rightX = Math.cos(carYawRad);
+    const rightZ = Math.sin(carYawRad);
+    const bikeLeanRad = isBike ? (state.rollDeg + state.leanDeg) * RAD : 0;
+    const leanLat = isBike ? 1.48 * Math.sin(bikeLeanRad) : 0;
+    const eyeHeight = isBike ? 1.48 * Math.cos(bikeLeanRad) : 1.48;
+    const eyeX = state.x + (carFwdX * fwdOff + rightX * leanLat) * invSx;
+    const eyeZ = state.z + (carFwdZ * fwdOff + rightZ * leanLat) * invSz;
+    const eyeY = state.y + eyeHeight + cadenceBob + Math.sin(state.pitchDeg * RAD) * (isBike ? 0.15 : 0.45);
+    const lookPitchRad = clamp(state.pitchDeg * 0.65 - (isBike ? 4.0 : 2.0) + chase.orbitPitchDeg, -22, 36) * RAD;
     const cosP = Math.cos(lookPitchRad);
     chase.x = eyeX;
     chase.y = eyeY;
@@ -937,9 +974,9 @@ export function createDriveCarRig(env: Env): DriveCarRig {
   const RACK_METAL: readonly [number, number, number] = [0.18, 0.20, 0.22];
   const TIRE_BLACK: readonly [number, number, number] = [0.032, 0.034, 0.038];
   const RIM_ALLOY: readonly [number, number, number] = [0.48, 0.52, 0.55];
-  const BRASS_BELL: readonly [number, number, number] = [0.76, 0.56, 0.14];
+  const BRASS_BELL: readonly [number, number, number] = [0.64, 0.46, 0.11];
   const JACKET_NAVY: readonly [number, number, number] = [0.055, 0.085, 0.13];
-  const HELMET_CREAM: readonly [number, number, number] = [0.78, 0.76, 0.70];
+  const HELMET_MATTE: readonly [number, number, number] = [0.34, 0.38, 0.38]; // matte stone (never blooms in sun)
 
   const bodyParts: THREE.BufferGeometry[] = [];
   const addBox = (
@@ -1169,7 +1206,8 @@ export function createDriveCarRig(env: Env): DriveCarRig {
   addBikeBox(riderParts, 0.11, 0.42, 0.13, BUMPER_DARK, 0.14, 0.66, 0.12, -0.45, 0, 0); // right leg
   addBikeBox(riderParts, 0.09, 0.46, 0.09, JACKET_NAVY, -0.22, 1.18, -0.18, 1.05, 0.18, 0); // left arm reaching handlebar
   addBikeBox(riderParts, 0.09, 0.46, 0.09, JACKET_NAVY, 0.22, 1.18, -0.18, 1.05, -0.18, 0); // right arm reaching handlebar
-  addBikeCyl(riderParts, 0.125, 0.13, 0.22, 12, HELMET_CREAM, 0, 1.54, 0.04, 0.12, 0, 0); // retro open-face helmet
+  addBikeCyl(riderParts, 0.125, 0.13, 0.22, 12, HELMET_MATTE, 0, 1.54, 0.04, 0.12, 0, 0); // matte retro helmet
+  addBikeBox(riderParts, 0.06, 0.05, 0.20, TEAL_STRIPE, 0, 1.63, 0.04, 0.12, 0, 0); // Triton Teal helmet stripe
   addBikeBox(riderParts, 0.22, 0.07, 0.10, GLASS_DARK, 0, 1.53, -0.06); // helmet visor
   const mergedRider = mergeGeometries(riderParts, false);
   for (const p of riderParts) p.dispose();
@@ -1215,13 +1253,16 @@ export function createDriveCarRig(env: Env): DriveCarRig {
   addBikeCyl(forkParts, 0.021, 0.021, 0.13, 10, TEAL_DEEP, 0.27, 0.04, 0.01, 0, -0.12, Math.PI * 0.5);
   addBikeBox(forkParts, 0.09, 0.012, 0.022, RIM_ALLOY, -0.21, 0.028, -0.045, 0, 0.22, 0);
   addBikeBox(forkParts, 0.09, 0.012, 0.022, RIM_ALLOY, 0.21, 0.028, -0.045, 0, -0.22, 0);
-  // Compact left & right round chrome mirrors
-  addBikeCyl(forkParts, 0.008, 0.008, 0.09, 6, RIM_ALLOY, -0.22, 0.085, -0.02, 0, 0, 0.25);
-  addBikeCyl(forkParts, 0.008, 0.008, 0.09, 6, RIM_ALLOY, 0.22, 0.085, -0.02, 0, 0, -0.25);
-  addBikeCyl(forkParts, 0.042, 0.042, 0.012, 12, RIM_ALLOY, -0.24, 0.13, -0.025, Math.PI * 0.5, 0.25, 0);
-  addBikeCyl(forkParts, 0.042, 0.042, 0.012, 12, RIM_ALLOY, 0.24, 0.13, -0.025, Math.PI * 0.5, -0.25, 0);
-  // Bar-computer matte housing bezel
-  addBikeBox(forkParts, 0.152, 0.082, 0.022, BUMPER_DARK, 0, 0.068, -0.022, -0.52, 0, 0);
+  // Sleek left & right mirrors with dark reflective glass face inside thin chrome rim (wider framing, V3)
+  addBikeCyl(forkParts, 0.006, 0.006, 0.095, 6, RIM_ALLOY, -0.24, 0.085, -0.02, 0, 0, 0.32);
+  addBikeCyl(forkParts, 0.006, 0.006, 0.095, 6, RIM_ALLOY, 0.24, 0.085, -0.02, 0, 0, -0.32);
+  addBikeCyl(forkParts, 0.029, 0.029, 0.009, 14, RIM_ALLOY, -0.275, 0.132, -0.026, Math.PI * 0.5, 0.24, 0);
+  addBikeCyl(forkParts, 0.029, 0.029, 0.009, 14, RIM_ALLOY, 0.275, 0.132, -0.026, Math.PI * 0.5, -0.24, 0);
+  addBikeCyl(forkParts, 0.024, 0.024, 0.004, 14, GLASS_DARK, -0.273, 0.132, -0.021, Math.PI * 0.5, 0.24, 0);
+  addBikeCyl(forkParts, 0.024, 0.024, 0.004, 14, GLASS_DARK, 0.273, 0.132, -0.021, Math.PI * 0.5, -0.24, 0);
+  // Elevated stem mount + matte bezel so live digital speedometer sits cleanly ABOVE the HUD badge pill (V1)
+  addBikeCyl(forkParts, 0.010, 0.012, 0.068, 8, BUMPER_DARK, 0, 0.078, -0.018, 0.12, 0, 0);
+  addBikeBox(forkParts, 0.152, 0.082, 0.022, BUMPER_DARK, 0, 0.124, -0.024, -0.48, 0, 0);
   // Round retro headlight housing on front fork
   addBikeCyl(forkParts, 0.075, 0.065, 0.10, 12, BUMPER_DARK, 0, -0.22, -0.14, Math.PI * 0.5, 0, 0);
 
@@ -1232,13 +1273,13 @@ export function createDriveCarRig(env: Env): DriveCarRig {
   bikeForkMesh.layers.enable(SHADOW_LAYER);
   bikeSteerPivot.add(bikeForkMesh);
 
-  // Brass handlebar bell (independent tiny mesh so it physically jiggles when rung!)
-  const bellDomeGeo = new THREE.CylinderGeometry(0.024, 0.028, 0.022, 12);
+  // Brass handlebar bell (sleeker proportions + striker tab; jiggles when rung!)
+  const bellDomeGeo = new THREE.CylinderGeometry(0.018, 0.022, 0.018, 12);
   const bikeBellGeo = paintPart(bellDomeGeo, BRASS_BELL, 0, 0, 0);
   bellDomeGeo.dispose();
   const bikeBellMesh = new THREE.Mesh(bikeBellGeo, bodyMat);
   bikeBellMesh.name = 'kpc-bike-bell';
-  bikeBellMesh.position.set(-0.135, 0.068, 0.0);
+  bikeBellMesh.position.set(-0.145, 0.064, 0.0);
   bikeSteerPivot.add(bikeBellMesh);
 
   // Live digital bar-computer display (128x64 canvas updated ONLY when km/h or status changes; bloom-safe!)
@@ -1262,8 +1303,8 @@ export function createDriveCarRig(env: Env): DriveCarRig {
   });
   const speedoScreenMesh = new THREE.Mesh(speedoScreenGeo, speedoScreenMat);
   speedoScreenMesh.name = 'kpc-bike-speedo';
-  speedoScreenMesh.position.set(0, 0.0745, -0.0107);
-  speedoScreenMesh.rotation.x = -0.52;
+  speedoScreenMesh.position.set(0, 0.130, -0.0124);
+  speedoScreenMesh.rotation.x = -0.48;
   bikeSteerPivot.add(speedoScreenMesh);
 
   let lastSpeedoKey = '';
@@ -1316,12 +1357,14 @@ export function createDriveCarRig(env: Env): DriveCarRig {
   bikeBeamMesh.renderOrder = 2;
   bikeRoot.add(bikeBeamMesh);
 
+  // Attach contact shadow to `group` (outside `tiltNode`) so it stays flat on asphalt at 16° lean (M5)
   const bikeShadowGeo = new THREE.PlaneGeometry(0.95, 2.35);
   bikeShadowGeo.rotateX(-Math.PI * 0.5);
   const bikeShadowMesh = new THREE.Mesh(bikeShadowGeo, shadowDiscMat);
   bikeShadowMesh.position.set(0, 0.035, 0.02);
   bikeShadowMesh.renderOrder = 1;
-  bikeRoot.add(bikeShadowMesh);
+  bikeShadowMesh.visible = false;
+  group.add(bikeShadowMesh);
 
   let blinkClock = 0;
 
@@ -1337,6 +1380,7 @@ export function createDriveCarRig(env: Env): DriveCarRig {
       const isBike = state.vehicleStyle === 'bike';
       carRoot.visible = !isBike;
       bikeRoot.visible = isBike;
+      bikeShadowMesh.visible = isBike;
 
       // Rotate vehicle to yawDeg (local -Z forward -> rotation.y = -yawDeg * RAD)
       // Combine terrain roll (-rollDeg) with Street-Bike dynamic cornering lean (-leanDeg -> +lean leans right!)

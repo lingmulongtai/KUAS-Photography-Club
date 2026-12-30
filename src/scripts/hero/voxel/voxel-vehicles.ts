@@ -731,6 +731,7 @@ export function* buildVoxelCarsSteps(
   const turnDist = new Float32Array(count);
   const turnLen = new Float32Array(count);
   const turnEvalScratch = { x: 0, z: 0, ux: 0, uz: -1 };
+  const turnBezScratch = { p0x: 0, p0z: 0, p1x: 0, p1z: 0, p2x: 0, p2z: 0, lengthM: 1, turnSign: 0 as -1 | 0 | 1 };
   // Pre-packed normalized RGBA8 colors (4 B/car) copied as a single Uint32 per active car
   const colorU8 = new Uint8Array(count * 4);
   const colorU32 = new Uint32Array(colorU8.buffer);
@@ -1064,9 +1065,15 @@ export function* buildVoxelCarsSteps(
       let n = path.cum.length;
       if (!sameCulling) {
         if (turnLen[i] > 0) {
-          const turnStep = advance[i] * 0.72;
+          // Smooth cornering speed without compounding velocity attenuation (fixes C1 exponential stall)
+          const cornerSpeed = Math.max(3.5, speed[i] * 0.68);
+          const nextVel =
+            velocity[i] > cornerSpeed
+              ? Math.max(cornerSpeed, velocity[i] - 5.5 * safeDt)
+              : Math.min(cornerSpeed, velocity[i] + 2.6 * safeDt);
+          const turnStep = nextVel * safeDt;
           turnDist[i] += turnStep;
-          if (safeDt > 0) velocity[i] = turnStep / safeDt;
+          velocity[i] = nextVel;
           if (turnDist[i] >= turnLen[i]) {
             const overflow = turnDist[i] - turnLen[i];
             turnLen[i] = 0;
@@ -1074,10 +1081,91 @@ export function* buildVoxelCarsSteps(
             dist[i] = Math.max(0, Math.min(path.cum[n - 1], dist[i] + dir[i] * overflow));
           }
         } else {
+          const pathTotal = path.cum[n - 1];
+          const end = dir[i] > 0 ? 1 : 0;
+          const prevRem = end ? pathTotal - dist[i] : dist[i];
           dist[i] += dir[i] * advance[i];
           if (safeDt > 0) velocity[i] = advance[i] / safeDt;
-          if (dist[i] < 0 || dist[i] > path.cum[n - 1]) {
-            const end = dir[i] > 0 ? 1 : 0;
+          const curRem = end ? pathTotal - dist[i] : dist[i];
+          const inLead = Math.min(pathTotal * 0.34, Math.max(lane[i] + 3.5, 11.5));
+
+          // Enter turning Bezier BEFORE the junction center when crossing `inLead` so Japanese left-hand
+          // left turns have strictly positive tangent rays (s > 0, u > 0) and stay inside the curb (C2).
+          let startedTurn = false;
+          if (prevRem > inLead && curRem <= inLead && curRem >= 0 && junctions[pathOf[i]][end].length > 0) {
+            let sCur = segOf[i];
+            const clampedD = Math.max(0, Math.min(pathTotal, dist[i]));
+            while (sCur < n - 2 && path.cum[sCur + 1] < clampedD) sCur++;
+            while (sCur > 0 && path.cum[sCur] > clampedD) sCur--;
+            const p = path.pts;
+            const ax = p[sCur * 2], az = p[sCur * 2 + 1];
+            const bx = p[sCur * 2 + 2], bz = p[sCur * 2 + 3];
+            const segLen = path.cum[sCur + 1] - path.cum[sCur] || 1;
+            const t = (clampedD - path.cum[sCur]) / segLen;
+            const inDx = ((bx - ax) / segLen) * dir[i];
+            const inDz = ((bz - az) / segLen) * dir[i];
+            const inCx = ax + (bx - ax) * t;
+            const inCz = az + (bz - az) * t;
+            const inFrac = trafficLaneFraction(inCx, inCz, inDz * lane[i], -inDx * lane[i]);
+            const inX = inCx + inDz * lane[i] * inFrac;
+            const inZ = inCz - inDx * lane[i] * inFrac;
+
+            const next = chooseConnection(junctions[pathOf[i]][end], inDx, inDz, r());
+            if (next) {
+              const nextPath = paths[next.path];
+              const nextN = nextPath.cum.length;
+              const nextDir = next.end ? -1 : 1;
+              const lanes = CAR_LANES[nextPath.rank];
+              const width = ROAD_WIDTH[nextPath.rank];
+              let best = 0;
+              for (let l = 1; l < lanes.length; l++) {
+                if (Math.abs(lanes[l] * width - lane[i]) < Math.abs(lanes[best] * width - lane[i])) best = l;
+              }
+              const nextLane = lanes[best] * width;
+              const nextLen = nextPath.cum[nextN - 1];
+              const outLead = Math.min(nextLen * 0.34, Math.max(nextLane + 3.5, 11.5));
+              const outDist = next.end ? Math.max(0, nextLen - outLead) : Math.min(nextLen, outLead);
+              let outSeg = next.end ? nextN - 2 : 0;
+              while (outSeg < nextN - 2 && nextPath.cum[outSeg + 1] < outDist) outSeg++;
+              while (outSeg > 0 && nextPath.cum[outSeg] > outDist) outSeg--;
+              const op = nextPath.pts;
+              const oAx = op[outSeg * 2], oAz = op[outSeg * 2 + 1];
+              const oBx = op[outSeg * 2 + 2], oBz = op[outSeg * 2 + 3];
+              const oSegLen = nextPath.cum[outSeg + 1] - nextPath.cum[outSeg] || 1;
+              const oT = (outDist - nextPath.cum[outSeg]) / oSegLen;
+              const outDx = ((oBx - oAx) / oSegLen) * nextDir;
+              const outDz = ((oBz - oAz) / oSegLen) * nextDir;
+              const outCx = oAx + (oBx - oAx) * oT;
+              const outCz = oAz + (oBz - oAz) * oT;
+              const outFrac = trafficLaneFraction(outCx, outCz, outDz * nextLane, -outDx * nextLane);
+              const outX = outCx + outDz * nextLane * outFrac;
+              const outZ = outCz - outDx * nextLane * outFrac;
+
+              const turnDot = inDx * outDx + inDz * outDz;
+              if (turnDot < 0.94 && outLead >= 2.5) {
+                const bez = computeJunctionTurnBezier(inX, inZ, inDx, inDz, outX, outZ, outDx, outDz, turnBezScratch);
+                pathOf[i] = next.path;
+                path = nextPath;
+                n = nextN;
+                dir[i] = nextDir;
+                laneNumber[i] = best;
+                lane[i] = nextLane;
+                turnP0x[i] = bez.p0x;
+                turnP0z[i] = bez.p0z;
+                turnP1x[i] = bez.p1x;
+                turnP1z[i] = bez.p1z;
+                turnP2x[i] = bez.p2x;
+                turnP2z[i] = bez.p2z;
+                turnLen[i] = bez.lengthM;
+                turnDist[i] = Math.min(bez.lengthM * 0.25, Math.max(0.05, inLead - curRem));
+                dist[i] = outDist;
+                segOf[i] = outSeg;
+                startedTurn = true;
+              }
+            }
+          }
+
+          if (!startedTurn && (dist[i] < 0 || dist[i] > path.cum[n - 1])) {
             const pts = path.pts;
             const a = end ? pts.length - 4 : 2;
             const b = end ? pts.length - 2 : 0;
@@ -1086,10 +1174,6 @@ export function* buildVoxelCarsSteps(
             const len = Math.hypot(dx, dz) || 1;
             const inDx = dx / len;
             const inDz = dz / len;
-            const inFrac = trafficLaneFraction(pts[b], pts[b + 1], inDz * lane[i], -inDx * lane[i]);
-            const inX = pts[b] + inDz * lane[i] * inFrac;
-            const inZ = pts[b + 1] - inDx * lane[i] * inFrac;
-
             const next = chooseConnection(junctions[pathOf[i]][end], inDx, inDz, r());
             if (next) {
               const overflow = end ? dist[i] - path.cum[n - 1] : -dist[i];
@@ -1105,43 +1189,9 @@ export function* buildVoxelCarsSteps(
               }
               laneNumber[i] = best;
               lane[i] = lanes[best] * width;
-
               const nextLen = path.cum[n - 1];
-              const outLead = Math.min(10.5, nextLen * 0.32);
-              const outDist = next.end ? Math.max(0, nextLen - outLead) : Math.min(nextLen, outLead);
-              let outSeg = next.end ? n - 2 : 0;
-              while (outSeg < n - 2 && path.cum[outSeg + 1] < outDist) outSeg++;
-              while (outSeg > 0 && path.cum[outSeg] > outDist) outSeg--;
-              const op = path.pts;
-              const oAx = op[outSeg * 2], oAz = op[outSeg * 2 + 1];
-              const oBx = op[outSeg * 2 + 2], oBz = op[outSeg * 2 + 3];
-              const oSegLen = path.cum[outSeg + 1] - path.cum[outSeg] || 1;
-              const oT = (outDist - path.cum[outSeg]) / oSegLen;
-              const outDx = ((oBx - oAx) / oSegLen) * dir[i];
-              const outDz = ((oBz - oAz) / oSegLen) * dir[i];
-              const outCx = oAx + (oBx - oAx) * oT;
-              const outCz = oAz + (oBz - oAz) * oT;
-              const outFrac = trafficLaneFraction(outCx, outCz, outDz * lane[i], -outDx * lane[i]);
-              const outX = outCx + outDz * lane[i] * outFrac;
-              const outZ = outCz - outDx * lane[i] * outFrac;
-
-              const turnDot = inDx * outDx + inDz * outDz;
-              if (turnDot < 0.94 && outLead >= 2.5) {
-                const bez = computeJunctionTurnBezier(inX, inZ, inDx, inDz, outX, outZ, outDx, outDz);
-                turnP0x[i] = bez.p0x;
-                turnP0z[i] = bez.p0z;
-                turnP1x[i] = bez.p1x;
-                turnP1z[i] = bez.p1z;
-                turnP2x[i] = bez.p2x;
-                turnP2z[i] = bez.p2z;
-                turnLen[i] = bez.lengthM;
-                turnDist[i] = Math.min(bez.lengthM * 0.5, overflow * 0.72);
-                dist[i] = outDist;
-                segOf[i] = outSeg;
-              } else {
-                dist[i] = next.end ? Math.max(0, nextLen - overflow) : Math.min(nextLen, overflow);
-                segOf[i] = next.end ? n - 2 : 0;
-              }
+              dist[i] = next.end ? Math.max(0, nextLen - overflow) : Math.min(nextLen, overflow);
+              segOf[i] = next.end ? n - 2 : 0;
             } else {
               place(i, false);
             }
@@ -1211,17 +1261,19 @@ export function* buildVoxelCarsSteps(
             x = cx + uz * lane[i] * fraction;
             z = cz - ux * lane[i] * fraction;
           }
-          if (groundPath[i] !== pathOf[i] || Math.abs(groundDistance[i] - dist[i]) > 3) {
+          const sampleKey = inTurn ? -(pathOf[i] + 1) : pathOf[i];
+          const sampleDist = inTurn ? turnDist[i] : dist[i];
+          if (groundPath[i] !== sampleKey || Math.abs(groundDistance[i] - sampleDist) > 3) {
             groundHeight[i] = hf.height(x, z);
-            groundDistance[i] = dist[i];
-            groundPath[i] = pathOf[i];
+            groundDistance[i] = sampleDist;
+            groundPath[i] = sampleKey;
           }
           const gY = groundHeight[i];
-          if (roadHeight && (deckHeight[i] > gY || deckPath[i] !== pathOf[i] || Math.abs(deckDistance[i] - dist[i]) > 2)) {
+          if (roadHeight && (deckHeight[i] > gY || deckPath[i] !== sampleKey || Math.abs(deckDistance[i] - sampleDist) > 2)) {
             const elevation = roadHeight(x, z, ux, uz);
             deckHeight[i] = Number.isFinite(elevation) && elevation > gY ? elevation : -Infinity;
-            deckDistance[i] = dist[i];
-            deckPath[i] = pathOf[i];
+            deckDistance[i] = sampleDist;
+            deckPath[i] = sampleKey;
           }
           y = Math.max(gY, deckHeight[i]) + 0.05;
           posComputed = true;
@@ -1258,17 +1310,19 @@ export function* buildVoxelCarsSteps(
           x = cx + uz * lane[i] * fraction;
           z = cz - ux * lane[i] * fraction;
         }
-        if (groundPath[i] !== pathOf[i] || Math.abs(groundDistance[i] - dist[i]) > 3) {
+        const sampleKey = inTurn ? -(pathOf[i] + 1) : pathOf[i];
+        const sampleDist = inTurn ? turnDist[i] : dist[i];
+        if (groundPath[i] !== sampleKey || Math.abs(groundDistance[i] - sampleDist) > 3) {
           groundHeight[i] = hf.height(x, z);
-          groundDistance[i] = dist[i];
-          groundPath[i] = pathOf[i];
+          groundDistance[i] = sampleDist;
+          groundPath[i] = sampleKey;
         }
         const gY = groundHeight[i];
-        if (roadHeight && (deckHeight[i] > gY || deckPath[i] !== pathOf[i] || Math.abs(deckDistance[i] - dist[i]) > 2)) {
+        if (roadHeight && (deckHeight[i] > gY || deckPath[i] !== sampleKey || Math.abs(deckDistance[i] - sampleDist) > 2)) {
           const elevation = roadHeight(x, z, ux, uz);
           deckHeight[i] = Number.isFinite(elevation) && elevation > gY ? elevation : -Infinity;
-          deckDistance[i] = dist[i];
-          deckPath[i] = pathOf[i];
+          deckDistance[i] = sampleDist;
+          deckPath[i] = sampleKey;
         }
         y = Math.max(gY, deckHeight[i]) + 0.05;
       }

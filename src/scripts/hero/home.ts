@@ -1782,7 +1782,7 @@ export async function startHome(driver?: SceneDriver) {
     const soundMps = 340.294 * Math.sqrt(tempK / 288.15);
     return soundMps > 1 ? speedMps / soundMps : 0;
   };
-  const syncCameraViewButton = (vehicle: FlightVehicle, camMode: FlightCameraModeExt) => {
+  const syncCameraViewButton = (vehicle: FlightVehicle, camMode: FlightCameraModeExt, isBike = false) => {
     if (!airlinerCamBtn) return;
     if (vehicle === 'airliner') {
       const labelMap: Record<string, string> = en
@@ -1800,12 +1800,14 @@ export async function startHome(driver?: SceneDriver) {
       const isHood = camMode === 'hood';
       setText(
         airlinerCamBtn,
-        en ? (isHood ? 'Hood' : 'Chase') : (isHood ? 'ボンネット' : '追尾'),
+        isBike
+          ? (en ? (isHood ? 'Handlebar' : 'Chase') : (isHood ? 'ハンドル' : '追尾'))
+          : (en ? (isHood ? 'Hood' : 'Chase') : (isHood ? 'ボンネット' : '追尾')),
       );
       setAttr(airlinerCamBtn, 'aria-pressed', String(isHood));
-      const tip = en
-        ? 'Toggle Chase / Hood camera (C/V · right-drag 360°)'
-        : '追尾 / ボンネット切替 (C/V · 右ドラッグ360°)';
+      const tip = isBike
+        ? (en ? 'Toggle Chase / 1st-Person Handlebar (C/V · right-drag 360°)' : '追尾 / ハンドル視点切替 (C/V · 右ドラッグ360°)')
+        : (en ? 'Toggle Chase / Hood camera (C/V · right-drag 360°)' : '追尾 / ボンネット切替 (C/V · 右ドラッグ360°)');
       if (airlinerCamBtn.title !== tip) airlinerCamBtn.title = tip;
       return;
     }
@@ -1833,6 +1835,9 @@ export async function startHome(driver?: SceneDriver) {
     if (hero.classList.contains('is-airliner') !== isAirliner) {
       hero.classList.toggle('is-airliner', isAirliner);
     }
+    if (hero.classList.contains('is-car') !== isCar) {
+      hero.classList.toggle('is-car', isCar);
+    }
     const nextVehicle: FlightVehicle = isAirliner ? 'airliner' : isCat ? 'cat' : isCar ? 'car' : 'eagle';
     if (birdHud && birdHud.dataset.vehicle !== nextVehicle) birdHud.dataset.vehicle = nextVehicle;
     vehicleBtns.forEach((btn) => {
@@ -1852,7 +1857,7 @@ export async function startHome(driver?: SceneDriver) {
       lastAirlinerHintCam = null;
       hideFlightCamHint();
     }
-    syncCameraViewButton(nextVehicle, active ? camMode : 'chase');
+    syncCameraViewButton(nextVehicle, active ? camMode : 'chase', Boolean(isCar && snap?.driveStyle === 'bike'));
 
     if (!active || !snap || !ext) {
       setClass(hero, 'is-replay', false);
@@ -1919,9 +1924,10 @@ export async function startHome(driver?: SceneDriver) {
           eagleLandBtn.title = en ? 'Toggle auto-cruise (Space)' : 'オート巡航切替 (Space)';
         }
         if (driveStyleBtn) {
-          setText(driveStyleBtn, en ? (isBike ? 'Car' : 'Bike') : (isBike ? '車へ' : 'バイク'));
+          // Stable toggle label paired with aria-pressed so screen readers announce Bike ON/OFF cleanly (I8)
+          setText(driveStyleBtn, en ? 'Bike' : 'バイク');
           setAttr(driveStyleBtn, 'aria-pressed', String(isBike));
-          driveStyleBtn.title = en ? 'Switch Car / Street-Bike in place (M)' : '車とバイクをその場で切替 (M)';
+          driveStyleBtn.title = en ? 'Toggle Street-Bike / Car in place (M)' : 'バイク / 車をその場で切替 (M)';
         }
         if (driveAutopilotBtn) {
           setText(
@@ -2450,18 +2456,25 @@ export async function startHome(driver?: SceneDriver) {
     }
     if (driveStyleBtn) {
       const isBike = lastFlightSnap?.driveStyle === 'bike';
-      driveStyleBtn.textContent = en ? (isBike ? 'Car' : 'Bike') : (isBike ? '車へ' : 'バイク');
-      driveStyleBtn.title = en ? 'Switch Car / Street-Bike in place (M)' : '車とバイクをその場で切替 (M)';
+      driveStyleBtn.textContent = en ? 'Bike' : 'バイク';
+      driveStyleBtn.setAttribute('aria-pressed', String(isBike));
+      driveStyleBtn.title = en ? 'Toggle Street-Bike / Car in place (M)' : 'バイク / 車をその場で切替 (M)';
     }
     if (driveAutopilotBtn) {
       const autoOn = Boolean(lastFlightSnap?.driveAutopilot);
-      driveAutopilotBtn.textContent = en ? (autoOn ? 'Auto ON' : 'Auto-Drive') : (autoOn ? '自動走行 ON' : '自動走行');
+      const redLight = Boolean(lastFlightSnap?.driveAtRedLight);
+      driveAutopilotBtn.textContent = en
+        ? (autoOn ? (redLight ? 'Auto · Red' : 'Auto ON') : 'Auto-Drive')
+        : (autoOn ? (redLight ? '自動・赤信号' : '自動走行 ON') : '自動走行');
       driveAutopilotBtn.title = en ? 'Kyoto lane-following Auto-Drive with signals (U)' : '京都の道路を信号遵守で自動走行 (U)';
     }
     if (driveBellBtn) {
       const isBike = lastFlightSnap?.driveStyle === 'bike';
       driveBellBtn.textContent = en ? (isBike ? 'Bell' : 'Horn') : (isBike ? 'ベル' : 'ホーン');
       driveBellBtn.title = en ? (isBike ? 'Ring handlebar bell (H)' : 'Sound horn (H)') : (isBike ? 'ベルを鳴らす (H)' : 'ホーンを鳴らす (H)');
+    }
+    if (lastFlightSnap?.flying) {
+      renderFlightHud(lastFlightSnap);
     }
     if (airlinerWarpBtn) {
       airlinerWarpBtn.textContent = en ? 'Warp' : '高速巡航';
@@ -6554,7 +6567,8 @@ export async function startHome(driver?: SceneDriver) {
         e.repeat ||
         e.isComposing ||
         e.defaultPrevented ||
-        !canToggleMinimap()
+        !canToggleMinimap() ||
+        (!atlasOpen && Boolean(lastFlightSnap?.flying && lastFlightSnap.vehicle === 'car'))
       ) {
         return;
       }

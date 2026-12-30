@@ -730,9 +730,9 @@ const kuasGalleryHref =
         <strong class="bird-speed-val num" data-bird-speed-val>×1.0</strong>
       </label>
       <button type="button" class="flight-hud-btn" data-eagle-land-btn title={en ? 'Hold B to slow and land; press Space to take off' : 'B長押しで減速・着地、Spaceで離陸'}>{en ? 'Slow/Land' : '減速・着地'}</button>
-      <button type="button" class="flight-hud-btn" data-drive-style-btn aria-pressed="false" title={en ? 'Switch Car / Bike in place (M)' : '車とバイクをその場で切替 (M)'} hidden>{en ? 'Bike' : 'バイク'}</button>
+      <button type="button" class="flight-hud-btn" data-drive-style-btn aria-pressed="false" title={en ? 'Toggle Street-Bike / Car in place (M)' : 'バイク / 車をその場で切替 (M)'} hidden>{en ? 'Bike' : 'バイク'}</button>
       <button type="button" class="flight-hud-btn" data-drive-autopilot-btn aria-pressed="false" title={en ? 'Kyoto lane-following Auto-Drive with signals (U)' : '京都の道路を信号遵守で自動走行 (U)'} hidden>{en ? 'Auto-Drive' : '自動走行'}</button>
-      <button type="button" class="flight-hud-btn" data-drive-bell-btn title={en ? 'Ring bell / horn (H)' : 'ベル・ホーンを鳴らす (H)'} hidden>{en ? 'Bell' : 'ベル'}</button>
+      <button type="button" class="flight-hud-btn" data-drive-bell-btn title={en ? 'Sound horn (H)' : 'ホーンを鳴らす (H)'} hidden>{en ? 'Horn' : 'ホーン'}</button>
       <button type="button" class="flight-hud-btn" data-drive-lights-btn aria-pressed="false" title={en ? 'Toggle headlights (L)' : 'ヘッドライト切替 (L)'} hidden>{en ? 'Lights' : 'ライト'}</button>
     </div>
     <div class="flight-airliner-ctrls" data-airliner-ctrls hidden>
@@ -4434,6 +4434,16 @@ const kuasGalleryHref =
     transform: rotate(var(--sketch-tilt));
   }
   .bird-hud[hidden] { display: none; }
+  .hero.is-flying.is-car .bird-hud {
+    gap: 6px;
+  }
+  @media (max-width: 1180px) {
+    .hero.is-flying.is-car .bird-hud {
+      border-radius: var(--sketch-radius-card);
+      max-width: min(760px, calc(100vw - 24px));
+      padding: 6px 9px;
+    }
+  }
   .bird-hud:has(:global(.cs-wrap.is-open)),
   .bird-hud:has(.flight-cam-wrap.is-open) { z-index: 12; }
   .flight-cam-wrap {
@@ -5703,6 +5713,40 @@ const kuasGalleryHref =
     .hero.is-flying .flight-eagle-ctrls {
       gap: 5px;
     }
+    .hero.is-flying.is-car .bird-hud {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto auto auto;
+      align-items: center;
+      gap: 4px;
+      width: min(370px, calc(100vw - 84px));
+      padding: 6px 7px;
+      border-radius: var(--sketch-radius-card);
+      transform: none;
+    }
+    .hero.is-flying.is-car .flight-vehicle-seg {
+      grid-column: 1;
+      grid-row: 1;
+      gap: 2px;
+      padding-right: 0;
+      border-right: 0;
+      min-width: 0;
+    }
+    .hero.is-flying.is-car .flight-seg-btn { padding: 0 4.5px; font-size: 10px; }
+    .hero.is-flying.is-car .flight-cam-wrap { grid-column: 2; grid-row: 1; justify-self: end; }
+    .hero.is-flying.is-car .flight-cam-btn { max-width: 64px; overflow: hidden; text-overflow: ellipsis; padding: 0 5px; font-size: 10px; }
+    .hero.is-flying.is-car .flight-shoot-btn { grid-column: 3; grid-row: 1; justify-self: end; min-width: 26px; min-height: 27px; padding: 0 4.5px; }
+    .hero.is-flying.is-car .bird-exit { grid-column: 4; grid-row: 1; justify-self: end; padding: 0 6px; font-size: 10px; }
+    .hero.is-flying.is-car .flight-eagle-ctrls {
+      grid-column: 1 / -1;
+      grid-row: 2;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+    }
+    .hero.is-flying.is-car .bird-speed-wrap { flex: 1 1 88px; min-width: 82px; gap: 3px; }
+    .hero.is-flying.is-car .bird-speed-range { width: 42px; }
+    .hero.is-flying.is-car .flight-hud-btn { min-height: 25px; padding: 0 5px; font-size: 10px; }
     .hero.is-flying .flight-approach-hud {
       left: 50%;
       right: auto;
