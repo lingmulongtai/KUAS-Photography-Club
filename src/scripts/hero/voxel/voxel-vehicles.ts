@@ -7,6 +7,7 @@ import { releaseAttributeOnUpload, releaseGeometryOnUpload } from '../geometry-m
 import { rng } from '../util.ts';
 import { trafficSegments, trafficLaneFraction } from '../traffic-access.ts';
 import { trafficJunctions, chooseConnection } from '../traffic-junctions.ts';
+import { computeJunctionTurnBezier, evalQuadraticBezier } from '../road-navigation.ts';
 import {
   AMBER_SECONDS,
   GREEN_SECONDS,
@@ -720,6 +721,16 @@ export function* buildVoxelCarsSteps(
   const laneNumber = new Uint8Array(count);
   const lane = new Float32Array(count);
   const typeOf = new Uint8Array(count); // index into VOXEL_VEHICLE_TYPES
+  // Flat zero-GC SoA quadratic Bezier intersection turn state (active when turnLen[i] > 0)
+  const turnP0x = new Float32Array(count);
+  const turnP0z = new Float32Array(count);
+  const turnP1x = new Float32Array(count);
+  const turnP1z = new Float32Array(count);
+  const turnP2x = new Float32Array(count);
+  const turnP2z = new Float32Array(count);
+  const turnDist = new Float32Array(count);
+  const turnLen = new Float32Array(count);
+  const turnEvalScratch = { x: 0, z: 0, ux: 0, uz: -1 };
   // Pre-packed normalized RGBA8 colors (4 B/car) copied as a single Uint32 per active car
   const colorU8 = new Uint8Array(count * 4);
   const colorU32 = new Uint32Array(colorU8.buffer);
@@ -740,6 +751,8 @@ export function* buildVoxelCarsSteps(
     const lanes = CAR_LANES[path.rank];
     laneNumber[i] = Math.floor(r() * lanes.length);
     lane[i] = lanes[laneNumber[i]] * ROAD_WIDTH[path.rank];
+    turnLen[i] = 0;
+    turnDist[i] = 0;
   };
 
   for (let i = 0; i < count; i++) {
@@ -906,6 +919,7 @@ export function* buildVoxelCarsSteps(
   function planMovement(dt: number) {
     for (let i = 0; i < activeCount; i++) {
       advance[i] = Math.min(speed[i], velocity[i] + 2.6 * dt) * dt;
+      if (turnLen[i] > 0) continue;
       const end = dir[i] > 0 ? 1 : 0;
       const signal = controlled[pathOf[i] * 2 + end];
       if (signal < 0) continue;
@@ -1049,38 +1063,91 @@ export function* buildVoxelCarsSteps(
       let path = paths[pathOf[i]];
       let n = path.cum.length;
       if (!sameCulling) {
-        dist[i] += dir[i] * advance[i];
-        if (safeDt > 0) velocity[i] = advance[i] / safeDt;
-        if (dist[i] < 0 || dist[i] > path.cum[n - 1]) {
-          const end = dir[i] > 0 ? 1 : 0;
-          const pts = path.pts;
-          const a = end ? pts.length - 4 : 2;
-          const b = end ? pts.length - 2 : 0;
-          const dx = pts[b] - pts[a];
-          const dz = pts[b + 1] - pts[a + 1];
-          const len = Math.hypot(dx, dz) || 1;
-          const next = chooseConnection(junctions[pathOf[i]][end], dx / len, dz / len, r());
-          if (next) {
-            const overflow = end ? dist[i] - path.cum[n - 1] : -dist[i];
-            pathOf[i] = next.path;
-            path = paths[next.path];
-            n = path.cum.length;
-            dir[i] = next.end ? -1 : 1;
-            dist[i] = next.end ? Math.max(0, path.cum[n - 1] - overflow) : Math.min(path.cum[n - 1], overflow);
-            segOf[i] = next.end ? n - 2 : 0;
-            const lanes = CAR_LANES[path.rank];
-            const width = ROAD_WIDTH[path.rank];
-            let best = 0;
-            for (let l = 1; l < lanes.length; l++) {
-              if (Math.abs(lanes[l] * width - lane[i]) < Math.abs(lanes[best] * width - lane[i])) best = l;
-            }
-            laneNumber[i] = best;
-            lane[i] = lanes[best] * width;
-          } else {
-            place(i, false);
+        if (turnLen[i] > 0) {
+          const turnStep = advance[i] * 0.72;
+          turnDist[i] += turnStep;
+          if (safeDt > 0) velocity[i] = turnStep / safeDt;
+          if (turnDist[i] >= turnLen[i]) {
+            const overflow = turnDist[i] - turnLen[i];
+            turnLen[i] = 0;
+            turnDist[i] = 0;
+            dist[i] = Math.max(0, Math.min(path.cum[n - 1], dist[i] + dir[i] * overflow));
           }
-          path = paths[pathOf[i]];
-          n = path.cum.length;
+        } else {
+          dist[i] += dir[i] * advance[i];
+          if (safeDt > 0) velocity[i] = advance[i] / safeDt;
+          if (dist[i] < 0 || dist[i] > path.cum[n - 1]) {
+            const end = dir[i] > 0 ? 1 : 0;
+            const pts = path.pts;
+            const a = end ? pts.length - 4 : 2;
+            const b = end ? pts.length - 2 : 0;
+            const dx = pts[b] - pts[a];
+            const dz = pts[b + 1] - pts[a + 1];
+            const len = Math.hypot(dx, dz) || 1;
+            const inDx = dx / len;
+            const inDz = dz / len;
+            const inFrac = trafficLaneFraction(pts[b], pts[b + 1], inDz * lane[i], -inDx * lane[i]);
+            const inX = pts[b] + inDz * lane[i] * inFrac;
+            const inZ = pts[b + 1] - inDx * lane[i] * inFrac;
+
+            const next = chooseConnection(junctions[pathOf[i]][end], inDx, inDz, r());
+            if (next) {
+              const overflow = end ? dist[i] - path.cum[n - 1] : -dist[i];
+              pathOf[i] = next.path;
+              path = paths[next.path];
+              n = path.cum.length;
+              dir[i] = next.end ? -1 : 1;
+              const lanes = CAR_LANES[path.rank];
+              const width = ROAD_WIDTH[path.rank];
+              let best = 0;
+              for (let l = 1; l < lanes.length; l++) {
+                if (Math.abs(lanes[l] * width - lane[i]) < Math.abs(lanes[best] * width - lane[i])) best = l;
+              }
+              laneNumber[i] = best;
+              lane[i] = lanes[best] * width;
+
+              const nextLen = path.cum[n - 1];
+              const outLead = Math.min(10.5, nextLen * 0.32);
+              const outDist = next.end ? Math.max(0, nextLen - outLead) : Math.min(nextLen, outLead);
+              let outSeg = next.end ? n - 2 : 0;
+              while (outSeg < n - 2 && path.cum[outSeg + 1] < outDist) outSeg++;
+              while (outSeg > 0 && path.cum[outSeg] > outDist) outSeg--;
+              const op = path.pts;
+              const oAx = op[outSeg * 2], oAz = op[outSeg * 2 + 1];
+              const oBx = op[outSeg * 2 + 2], oBz = op[outSeg * 2 + 3];
+              const oSegLen = path.cum[outSeg + 1] - path.cum[outSeg] || 1;
+              const oT = (outDist - path.cum[outSeg]) / oSegLen;
+              const outDx = ((oBx - oAx) / oSegLen) * dir[i];
+              const outDz = ((oBz - oAz) / oSegLen) * dir[i];
+              const outCx = oAx + (oBx - oAx) * oT;
+              const outCz = oAz + (oBz - oAz) * oT;
+              const outFrac = trafficLaneFraction(outCx, outCz, outDz * lane[i], -outDx * lane[i]);
+              const outX = outCx + outDz * lane[i] * outFrac;
+              const outZ = outCz - outDx * lane[i] * outFrac;
+
+              const turnDot = inDx * outDx + inDz * outDz;
+              if (turnDot < 0.94 && outLead >= 2.5) {
+                const bez = computeJunctionTurnBezier(inX, inZ, inDx, inDz, outX, outZ, outDx, outDz);
+                turnP0x[i] = bez.p0x;
+                turnP0z[i] = bez.p0z;
+                turnP1x[i] = bez.p1x;
+                turnP1z[i] = bez.p1z;
+                turnP2x[i] = bez.p2x;
+                turnP2z[i] = bez.p2z;
+                turnLen[i] = bez.lengthM;
+                turnDist[i] = Math.min(bez.lengthM * 0.5, overflow * 0.72);
+                dist[i] = outDist;
+                segOf[i] = outSeg;
+              } else {
+                dist[i] = next.end ? Math.max(0, nextLen - overflow) : Math.min(nextLen, overflow);
+                segOf[i] = next.end ? n - 2 : 0;
+              }
+            } else {
+              place(i, false);
+            }
+            path = paths[pathOf[i]];
+            n = path.cum.length;
+          }
         }
         let s = segOf[i];
         while (s < n - 2 && path.cum[s + 1] < dist[i]) s++;
@@ -1088,18 +1155,40 @@ export function* buildVoxelCarsSteps(
         segOf[i] = s;
       }
 
-      const s = segOf[i];
-      const p = path.pts;
-      const ax = p[s * 2];
-      const az = p[s * 2 + 1];
-      const bx = p[s * 2 + 2];
-      const bz = p[s * 2 + 3];
-      const len = path.cum[s + 1] - path.cum[s] || 1;
-      const t = (dist[i] - path.cum[s]) / len;
-      const ux = ((bx - ax) / len) * dir[i];
-      const uz = ((bz - az) / len) * dir[i];
-      const cx = ax + (bx - ax) * t;
-      const cz = az + (bz - az) * t;
+      let ux: number;
+      let uz: number;
+      let cx: number;
+      let cz: number;
+      const inTurn = turnLen[i] > 0;
+      if (inTurn) {
+        evalQuadraticBezier(
+          turnP0x[i],
+          turnP0z[i],
+          turnP1x[i],
+          turnP1z[i],
+          turnP2x[i],
+          turnP2z[i],
+          turnDist[i] / turnLen[i],
+          turnEvalScratch,
+        );
+        cx = turnEvalScratch.x;
+        cz = turnEvalScratch.z;
+        ux = turnEvalScratch.ux;
+        uz = turnEvalScratch.uz;
+      } else {
+        const s = segOf[i];
+        const p = path.pts;
+        const ax = p[s * 2];
+        const az = p[s * 2 + 1];
+        const bx = p[s * 2 + 2];
+        const bz = p[s * 2 + 3];
+        const len = path.cum[s + 1] - path.cum[s] || 1;
+        const t = (dist[i] - path.cum[s]) / len;
+        ux = ((bx - ax) / len) * dir[i];
+        uz = ((bz - az) / len) * dir[i];
+        cx = ax + (bx - ax) * t;
+        cz = az + (bz - az) * t;
+      }
 
       let posComputed = false;
       let x = 0;
@@ -1114,9 +1203,14 @@ export function* buildVoxelCarsSteps(
       ) {
         const vel = velocity[i];
         if (vel > TRAFFIC_PROBE_MIN_SPEED) {
-          const fraction = trafficLaneFraction(cx, cz, uz * lane[i], -ux * lane[i]);
-          x = cx + uz * lane[i] * fraction;
-          z = cz - ux * lane[i] * fraction;
+          if (inTurn) {
+            x = cx;
+            z = cz;
+          } else {
+            const fraction = trafficLaneFraction(cx, cz, uz * lane[i], -ux * lane[i]);
+            x = cx + uz * lane[i] * fraction;
+            z = cz - ux * lane[i] * fraction;
+          }
           if (groundPath[i] !== pathOf[i] || Math.abs(groundDistance[i] - dist[i]) > 3) {
             groundHeight[i] = hf.height(x, z);
             groundDistance[i] = dist[i];
@@ -1156,9 +1250,14 @@ export function* buildVoxelCarsSteps(
       if (audioOnly) continue;
       if (inHorizontalView && !inHorizontalView(cx, cz, Math.abs(lane[i]) + carBounds.radius)) continue;
       if (!posComputed) {
-        const fraction = trafficLaneFraction(cx, cz, uz * lane[i], -ux * lane[i]);
-        x = cx + uz * lane[i] * fraction;
-        z = cz - ux * lane[i] * fraction;
+        if (inTurn) {
+          x = cx;
+          z = cz;
+        } else {
+          const fraction = trafficLaneFraction(cx, cz, uz * lane[i], -ux * lane[i]);
+          x = cx + uz * lane[i] * fraction;
+          z = cz - ux * lane[i] * fraction;
+        }
         if (groundPath[i] !== pathOf[i] || Math.abs(groundDistance[i] - dist[i]) > 3) {
           groundHeight[i] = hf.height(x, z);
           groundDistance[i] = dist[i];
