@@ -640,6 +640,49 @@ float cloudShadow(vec3 wp){
   float dim = (1. - (1. - occ * maxDim) * (1. - altoDim)) * horizonFade * distFade;
   return clamp(1. - dim, .26, 1.);
 }
+
+/* Real-time sky + live volumetric-cloud-deck reflection (synced 1:1 to uCloudShadowColumns). */
+vec3 reflectSkyAndClouds(vec3 r, vec3 wp, float rough){
+  vec3 sky = skyColor(r);
+  if (r.y <= .008 || (uCloudShadowCover <= .02 && uCloudShadowAlto <= .03)) return sky;
+  float yCloud = mix(uCloudShadowBase, uCloudShadowTop, .36);
+  float dy = max(yCloud - wp.y, 120.);
+  float tCloud = min(dy / max(r.y, .032), 78000.);
+  vec2 hitXZ = wp.xz + r.xz * tCloud;
+  vec2 pCloud = hitXZ * ${WEATHER_SCALE} - uCloudShadowWind + uCloudShadowOffset;
+  vec3 col = cloudShadowColumn(pCloud);
+  // Soft billow modulation attenuated by wave/surface roughness so rough chop dissolves sharp edges cleanly
+  float detailKeep = 1. - smoothstep(.18, .92, rough) * .68;
+  float billow = mix(.5, vnoise(pCloud * 16. + 3.1) * .62 + vnoise(pCloud * 38. - 7.4) * .38, detailKeep);
+  float rawCov = col.g * smoothstep(.02, .48, col.r);
+  float cCov = clamp(smoothstep(.08, .72, rawCov * (.72 + .56 * billow)), 0., 1.);
+  float altoCov = 0.;
+  if (uCloudShadowAlto > .03) {
+    vec2 pAlto = (wp.xz + r.xz * min(max(4600. - wp.y, 400.) / max(r.y, .045), 95000.)) * ${(WEATHER_SCALE * 0.6).toFixed(7)} - uCloudShadowWind * 1.6 + uCloudShadowOffset * 1.7;
+    float aField = smoothstep(.36, .78, vnoise(pAlto * 2.1 + 4.2));
+    altoCov = aField * (.58 + .42 * vnoise(pAlto * 10.5 - 2.3)) * uCloudShadowAlto * .48;
+  }
+  float cloudAmt = clamp(max(cCov, altoCov), 0., 1.);
+  if (cloudAmt <= .004) return sky;
+  // Single sunward self-shadow probe for luminous sunlit cloud crests vs cool slate undersides
+  vec2 sunStep = uCloudShadowSun.xz * (.018 / max(uCloudShadowSun.y, .22));
+  vec3 colSun = cloudShadowColumn(pCloud + clamp(sunStep, vec2(-.045), vec2(.045)));
+  float sunOcc = clamp(colSun.g * smoothstep(.04, .58, colSun.r), 0., 1.);
+  float dayVis = smoothstep(-.06, .18, uSunDir.y);
+  float silverLining = pow(max(dot(r, uSunDir), 0.), 6.) * (1. - cCov * .52) * dayVis;
+  float litFactor = clamp((1. - sunOcc * .72) * (.50 + .50 * billow) + silverLining * .62, 0., 1.45);
+  vec3 cloudCrest = mix(uHorizon * .96, uCloudLight * 1.38, .72 + .28 * dayVis);
+  vec3 cloudBelly = mix(uHorizon, uZenith, .52) * mix(.44, .68, dayVis) * vec3(.84, .90, 1.05);
+  vec3 cloudCol = mix(cloudBelly, cloudCrest, smoothstep(.16, .92, litFactor));
+  cloudCol += uCloudLight * (silverLining * .52);
+  vec3 nightCloud = mix(uHorizon * .42, uZenith * .65, .35) + uMoonLight * (.18 * (1. - sunOcc * .5));
+  cloudCol = mix(cloudCol, nightCloud, smoothstep(.10, .82, uCity));
+  float elevMask = smoothstep(.003, .055, r.y);
+  float farHaze = smoothstep(26000., 82000., tCloud) * .36;
+  cloudCol = mix(cloudCol, mix(uHorizon, sky, .34), farHaze);
+  float mixAmt = cloudAmt * elevMask * mix(.96, .78, smoothstep(.15, .95, rough));
+  return mix(sky, cloudCol, clamp(mixAmt, 0., .96));
+}
 `;
 
 /**

@@ -1745,8 +1745,8 @@ function createNationwideWaterMaterial(
         vec3 rn = normalize(r);
         float facing = clamp(dot(V, n), 0.0, 1.0);
 
-        vec3 sky = skyColor(rn);
-        float csh = mix(0.88, 1.0, cloudShadow(vWorld));
+        vec3 sky = reflectSkyAndClouds(rn, vWorld, clamp(sig * 3.2 + (1.0 - isInland) * 0.28, 0.0, 1.0));
+        float csh = mix(0.60, 1.0, cloudShadow(vWorld));
         float az = atan(rn.x, rn.z);
         float sill = 1.0 - smoothstep(0.03, 0.10, rn.y);
         vec3 shoreCol = vec3(0.08, 0.095, 0.11) * (skyLight(vec3(0.0, 0.7, 0.7)) + uSunLight * max(uSunDir.y, 0.0) * 0.48 * csh);
@@ -1790,7 +1790,7 @@ function createNationwideWaterMaterial(
         float calmLakeFres = mix(baseFres, 0.24 + 0.72 * pow(max(1.0 - facing, 1e-5), 3.0), isInland * planarBlend);
         vec3 ambient = skyLight(vec3(0.0, 1.0, 0.0)) + uSunLight * max(uSunDir.y, 0.0) * csh;
         float unresolved = clamp((1.0 - med) * 0.48 + (1.0 - broad) * 0.52, 0.0, 1.0);
-        vec3 waterBase = mix(vec3(0.014, 0.078, 0.136), vec3(0.010, 0.044, 0.072), isInland);
+        vec3 waterBase = mix(vec3(0.010, 0.044, 0.068), vec3(0.010, 0.044, 0.072), isInland);
         float facetLit = clamp(dot(n, uSunDir), 0.0, 1.0);
         float waveRelief = mix(1.0, 0.76 + 0.52 * facetLit + 0.18 * clamp(slope.x * 3.5 + slope.y * 3.5, -0.5, 0.6), (1.0 - isInland));
         vec3 deepCol = waterBase * ambient * waveRelief;

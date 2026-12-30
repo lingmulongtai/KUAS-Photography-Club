@@ -267,32 +267,64 @@ const fragmentShader = `
     float fade=smoothstep(uGroundFar*.84,uGroundFar,radialDist);
     return fade>0.?mix(color,skyBackground(vDir),fade):color;
   }
-  vec2 seaWaveGrad(vec2 p,vec2 drift,float med,float broad){
+  vec2 stokesWave(vec2 p,vec2 dir,float k,float spd,float amp){
+    float ph=dot(p,dir)*k-uTime*spd;
+    return dir*((-sin(ph)-.34*sin(2.*ph))*amp);
+  }
+  vec2 seaWaveGrad(vec2 p,vec2 drift,float fine,float med,float broad,float macro){
+    const mat2 R0=mat2(.90,-.435,.435,.90);
     const mat2 R1=mat2(.80,-.60,.60,.80);
     const mat2 R2=mat2(.54,.84,-.84,.54);
-    vec2 warp=vec2(vnoise(p*.022+drift*.22),vnoise(p*.022-drift*.19+13.7))-.5;
-    vec2 q0=p+warp*7.5;
+    const mat2 R3=mat2(-.38,.925,-.925,-.38);
+    // Domain-warp ocean coordinates so directional Stokes/Gerstner wind-chop trains bend organically
+    vec2 warp=vec2(vnoise(p*.016+drift*.10),vnoise(p*.016-drift*.08+13.7))-.5;
+    vec2 q0=p+warp*10.5;
     vec2 g=vec2(0.);
+    if(macro>.001){
+      // 54 m & 31 m directional bay swells (delicate rolling horizontal ridges visible out to KIX 3 km!)
+      g+=stokesWave(q0,vec2(.84,-.54),.116,.95,.064*macro);
+      g+=stokesWave(q0,vec2(.56,-.83),.202,1.18,.058*macro);
+      vec2 m0=vnoiseD(R0*(q0*.022)*vec2(1.,2.4)+drift*.20).yz;
+      g+=((m0*vec2(1.,2.4))*R0)*(.058*macro);
+    }
     if(broad>.001){
-      g+=(vnoiseD(R1*(q0*.038)+drift*.35).yz*R1)*(.038*1.2*broad);
-      g+=(vnoiseD(R2*(q0*.082)-drift*.46+9.4).yz*R2)*(.082*.65*broad);
+      // 16 m & 9.2 m crisp directional wind chop (natural aerial ocean texture, zero coarse pool bumps)
+      g+=stokesWave(q0,vec2(.74,-.67),.392,1.52,.076*broad);
+      g+=stokesWave(q0,vec2(.95,-.31),.680,1.88,.064*broad);
+      vec2 b1=vnoiseD(R1*(q0*.058)*vec2(1.,2.3)+drift*.38).yz;
+      g+=((b1*vec2(1.,2.3))*R1)*(.072*broad);
+      vec2 b2=vnoiseD(R2*(q0*.125)*vec2(1.,1.8)-drift*.48+9.4).yz;
+      g+=((b2*vec2(1.,1.8))*R2)*(.060*broad);
     }
     if(med>.001){
-      g+=(vnoiseD(R1*(q0*.19)+drift*.78+24.1).yz*R1)*(.19*.38*med);
+      g+=stokesWave(q0,vec2(.42,-.91),1.28,2.35,.054*med);
+      g+=(vnoiseD(R3*(q0*.29)+drift*.84+24.1).yz*R3)*(.074*med);
+    }
+    if(fine>.001){
+      g+=(vnoiseD(R1*(p*.72)-drift*1.35+47.1).yz*R1)*(.058*fine);
     }
     return g;
   }
   vec3 renderSea(vec3 wp,float fp,float csh){
     vec2 q=wp.xz;
-    float broad=1.-smoothstep(2.,18.,fp);
-    float med=1.-smoothstep(.4,5.2,fp);
-    vec2 drift=vec2(uTime*.38,uTime*.26);
-    float gust=.78+.40*vnoise(q*.0014+vec2(uTime*.014,-uTime*.01));
-    vec2 slope=seaWaveGrad(q,drift,med,broad)*.22*gust;
+    float macro=1.-smoothstep(8.,62.,fp);
+    float broad=1.-smoothstep(3.5,32.,fp);
+    float med=1.-smoothstep(.7,13.,fp);
+    float fine=1.-smoothstep(.12,3.2,fp);
+    vec2 drift=vec2(uTime*.42,uTime*.30);
+    // Elongated anisotropic wind-slick lanes (calm mirror corridors) vs choppy wind-gust bands across Osaka Bay
+    const mat2 RW=mat2(.86,-.51,.51,.86);
+    vec2 wq=RW*q;
+    float wWarp=(vnoise(wq*.00034+vec2(uTime*.005,-uTime*.004))-.5)*460.;
+    float windLane=vnoise((wq+vec2(0.,wWarp))*vec2(.00044,.00160)+vec2(uTime*.010,-uTime*.006));
+    float windDetail=vnoise(wq*vec2(.0014,.0042)-vec2(uTime*.014,uTime*.009)+5.3);
+    float windSlick=smoothstep(.26,.76,windLane*.66+windDetail*.34);
+    float gust=mix(1.38,.36,windSlick);
+    vec2 slope=seaWaveGrad(q,drift,fine,med,broad,macro)*gust;
     vec3 wake=evalWaterWake(q,uTime);
     slope+=wake.yz;
     // Subpixel wave-slope variance (matched to nationwide-ground.ts ocean realism)
-    float slopeVar=((1.-med)*.0024+(1.-broad)*.0036)*(gust*gust);
+    float slopeVar=((1.-fine)*.0020+(1.-med)*.0038+(1.-broad)*.0054+(1.-macro)*.0032)*(gust*gust);
     float sig=sqrt(max(slopeVar,1e-6));
     vec3 view=normalize(wp-cameraPosition);
     vec3 V=-view;
@@ -302,25 +334,27 @@ const fragmentShader = `
     vec2 effSlope=slope+hv*(slopeVar/(viewElev+1.2*sig));
     vec3 n=normalize(vec3(effSlope.x,1.,effSlope.y));
     vec3 r=reflect(view,n);
-    r.y=clamp(abs(r.y)+.024,.015,1.);
+    r.y=clamp(abs(r.y)+.016,.008,1.);
     vec3 rn=normalize(r);
     float facing=clamp(dot(V,n),0.,1.);
-    float fres=.024+.94*pow(max(1.-min(facing+.45*sig,1.),1e-5),5.);
-    vec3 sky=skyColor(rn);
-    float softCsh=mix(.78,1.,csh);
+    float fres=.028+mix(.86,.97,windSlick)*pow(max(1.-min(facing+.36*sig,1.),1e-5),4.2);
+    // Real-time live sky + volumetric cloud-deck reflection (1:1 synced to uCloudShadowColumns)
+    float surfRough=clamp(sig*2.8+(1.-windSlick)*.32,0.,1.);
+    vec3 sky=reflectSkyAndClouds(rn,wp,surfRough);
+    float softCsh=mix(.48,1.,csh);
     float localOcc=1.-smoothstep(4500.,14000.,length(q-uWaterSunOrigin));
     float sunVis=mix(1.,clamp(uWaterSunVis,0.,1.),localOcc);
     float directVis=softCsh*sunVis;
-    float sunSpark=directVis*(1.+.32*smoothstep(.64,.96,directVis)*uSunbreak);
+    float sunSpark=directVis*(1.+.36*smoothstep(.64,.96,directVis)*uSunbreak);
     float az=atan(rn.x,rn.z);
-    float ridge=.04+.035*vnoise(vec2(az*3.2+q.x*.00003,q.y*.00003+3.7));
+    float ridge=.038+.032*vnoise(vec2(az*3.2+q.x*.00003,q.y*.00003+3.7));
     float sill=1.-smoothstep(ridge*.6,ridge*1.15+.015,rn.y);
-    vec3 shoreCol=vec3(.09,.10,.11)*(skyLight(vec3(0.,.7,.7))+uSunLight*max(uSunDir.y,0.)*.5*directVis);
+    vec3 shoreCol=vec3(.062,.075,.088)*(skyLight(vec3(0.,.7,.7))+uSunLight*max(uSunDir.y,0.)*.5*directVis);
     if(uCity>.01){
       float glow=exp(-rn.y*16.)*(.45+.55*vnoise(vec2(az*12.+q.x*.0003,q.y*.0003)));
       shoreCol+=vec3(1.,.64,.32)*glow*uCity*.24;
     }
-    vec3 envRefl=mix(sky,shoreCol,sill*.44);
+    vec3 envRefl=mix(sky,shoreCol,sill*.38);
     if(uPlanarMix>.001){
       vec4 reflClip=uPlanarVP*vec4(wp.x,uPlanarPlaneY,wp.z,1.);
       if(reflClip.w>.01){
@@ -339,26 +373,62 @@ const fragmentShader = `
         }
       }
     }
+    // Offshore island shoreline proximity for KIX Island 1, Island 2 & Kobe Airport seawall surf foam
+    vec2 k1d=vGeo-vec2(-47055.,63937.);
+    vec2 k1p=vec2(dot(k1d,vec2(.775,-.632)),dot(k1d,vec2(.632,.775)));
+    float dK1=length(max(max(vec2(-2260.,-1060.)-k1p,k1p-vec2(2360.,280.)),vec2(0.)));
+    vec2 k2d=vGeo-vec2(-48967.,62538.);
+    vec2 k2p=vec2(dot(k2d,vec2(.775,-.632)),dot(k2d,vec2(.632,.775)));
+    float dK2=length(max(max(vec2(-2420.,-360.)-k2p,k2p-vec2(2620.,1120.)),vec2(0.)));
+    vec2 ukd=vGeo-vec2(-48893.,41148.);
+    vec2 ukp=vec2(dot(ukd,vec2(.996,-.094)),dot(ukd,vec2(.094,.996)));
+    float dUk=length(max(max(vec2(-1440.,-585.)-ukp,ukp-vec2(1470.,185.)),vec2(0.)));
+    float dIsland=min(dK1,min(dK2,dUk));
+    float nearSeawall=1.-smoothstep(0.,95.,dIsland);
+
     vec3 ambient=skyLight(vec3(0.,1.,0.))+uSunLight*max(uSunDir.y,0.)*(directVis+.16*sunSpark);
-    float seaUnresolved=clamp((1.-med)*.48+(1.-broad)*.52,0.,1.);
-    float seaFres=fres*mix(1.,.84,seaUnresolved);
-    vec3 col=mix(vec3(.011,.056,.098)*ambient,envRefl,seaFres);
-    float seaSss=pow(max(dot(view,uSunDir),0.),4.)*(1.-facing)*smoothstep(.02,.35,uSunDir.y)*directVis*(1.-seaUnresolved*.55);
-    col+=vec3(.018,.105,.102)*uSunLight*seaSss*.42;
+    float seaUnresolved=clamp((1.-fine)*.18+(1.-med)*.32+(1.-broad)*.32+(1.-macro)*.18,0.,1.);
+    // Authentic photographic Japanese bay palette: deep cool steel-slate teal (never saturated royal blue!)
+    vec3 waterBase=mix(vec3(.008,.024,.030),vec3(.014,.042,.048),nearSeawall*.65);
+    float facetLit=clamp(dot(n,uSunDir),0.,1.);
+    float slopeView=clamp(dot(slope,hv)*1.5,-.45,.55);
+    float waveRelief=.62+.64*facetLit+.26*slopeView;
+    vec3 waterBody=waterBase*ambient*waveRelief;
+    float seaFres=fres*mix(1.,.86,seaUnresolved*(1.-windSlick*.58));
+    // Subtly tame royal-blue sky saturation on steep ocean facets for true silver-slate photographic ocean color
+    float reflLuma=dot(envRefl,vec3(.2126,.7152,.0722));
+    vec3 seaRefl=mix(envRefl,vec3(reflLuma)*vec3(.93,.98,1.04),.22*(1.-uCity));
+    vec3 col=mix(waterBody,seaRefl,seaFres);
+    // Subtle sunlit emerald translucency on angled wave crests
+    float seaSss=pow(max(dot(view,uSunDir),0.),4.)*(1.-facing)*smoothstep(.02,.35,uSunDir.y)*directVis*(1.-seaUnresolved*.50);
+    col+=vec3(.014,.082,.078)*uSunLight*seaSss*.42;
+    // Crisp wind-chop whitecap flecks on the sharpest ruffled swells (strictly Nyquist-gated, zero static)
+    float crestSlope=length(slope);
+    float capNoise=vnoise(q*.065+drift*.95)*vnoise(q*.19-drift*1.1+7.3);
+    float whitecap=smoothstep(.26,.48,crestSlope)*smoothstep(.20,.50,capNoise)*(1.-windSlick*.85)*(1.-smoothstep(2.0,18.,fp));
+    // Animated breaking surf foam collar hugging KIX & Kobe Airport seawalls
+    float surfBand=1.-smoothstep(2.,32.,dIsland);
+    float surfWave=.5+.5*sin(dIsland*.36-uTime*2.1+vnoise(q*.055)*4.2);
+    float surfFoam=surfBand*smoothstep(.24,.80,surfWave*(.68+.52*vnoise(q*.11-drift*.4)))*(1.-smoothstep(5.,32.,fp));
+    float foamAmt=clamp(whitecap*.42+surfFoam*.82,0.,.85);
+    if(foamAmt>.005){
+      vec3 foamCol=vec3(.86,.90,.94)*(ambient*.85+uMoonLight*.45);
+      col=mix(col,foamCol,foamAmt);
+    }
     float sunDot=max(dot(rn,uSunDir),0.);
     float moonDot=max(dot(rn,uMoonDir),0.);
-    float seaTight=mix(170.,56.,seaUnresolved),seaBroad=mix(24.,16.,seaUnresolved);
-    float seaTightGain=mix(1.,.42,seaUnresolved),seaBroadGain=mix(1.,1.2,seaUnresolved);
+    float seaTight=mix(190.,58.,seaUnresolved),seaBroad=mix(26.,16.,seaUnresolved);
+    float seaTightGain=mix(1.,.44,seaUnresolved),seaBroadGain=mix(1.,1.25,seaUnresolved);
     float lowSun=(1.-smoothstep(.03,.34,uSunDir.y))*smoothstep(-.03,.015,uSunDir.y);
     vec3 hSunRaw=uSunDir-view;
     float hSunLen=length(hSunRaw);
     vec3 hSun=hSunLen>1e-4?(hSunRaw/hSunLen):vec3(0.);
     vec2 dSlopeS=hSun.xz/max(hSun.y,.06)-effSlope;
-    float sigma2S=max(mix(.0018,.0115,seaUnresolved)*(.62+.56*gust),slopeVar*1.45);
+    float sigma2S=max(mix(.0016,.0105,seaUnresolved)*(.55+.65*gust),slopeVar*1.40);
     float sunGlitMask=smoothstep(-.02,.03,uSunDir.y)*smoothstep(.04,.14,hSun.y);
     float brunetonSun=sunGlitMask*exp(-.5*dot(dSlopeS,dSlopeS)/max(sigma2S,1e-4))*min(1.55,.0024/max(sigma2S,1e-4));
     float glitterPath=brunetonSun*(.92+1.18*lowSun);
-    col+=uSunLight*sunSpark*(pow(sunDot,seaTight)*(.34*seaTightGain)+pow(sunDot,seaBroad)*(.095*seaBroadGain)+glitterPath);
+    col+=uSunLight*sunSpark*(pow(sunDot,seaTight)*(.36*seaTightGain)+pow(sunDot,seaBroad)*(.105*seaBroadGain)+glitterPath);
     vec3 hMoonRaw=uMoonDir-view;
     float hMoonLen=length(hMoonRaw);
     vec3 hMoon=hMoonLen>1e-4?(hMoonRaw/hMoonLen):vec3(0.);

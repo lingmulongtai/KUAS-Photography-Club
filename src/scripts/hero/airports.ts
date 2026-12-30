@@ -741,9 +741,27 @@ function pushRunway(
       addLight(b, toWorld(f, papiAlong, across, y + 1.45), papiCol, 5.6, 0.42 + p * 0.06);
     }
 
-    // Approach Lighting System (ALSF-II): warm-white centerline barrettes + 300 m decision crossbar + vivid red side bars + cyan-white rabbit strobes
+    // Approach Lighting System (ALSF-II): elevated offshore steel trestle pier + 300 m wide gantry crossbar over water!
     if (opts?.overWater) {
-      pushBox(b, f, dir * (halfL + approachLen * 0.5 + 26), 0, y - 3.6, approachLen, 8.5, 3.8, [0.42, 0.44, 0.46]);
+      const pierGray: RGB = [0.46, 0.48, 0.51];
+      const pierDark: RGB = [0.28, 0.31, 0.35];
+      const gantryRed: RGB = [0.76, 0.20, 0.16];
+      // Elevated central catwalk deck (clear above sea waves) + longitudinal twin steel stringers
+      pushBox(b, f, dir * (halfL + approachLen * 0.5 + 26), 0, y - 0.5, approachLen, 6.2, 1.4, pierGray, { surf: SURF.concrete });
+      // Periodic twin sea-piling piers descending cleanly below water level + transverse light-bar steel gantries
+      for (let pd = 50; pd <= approachLen; pd += 45) {
+        const isDecisionBar = Math.abs(pd - 280) < 28;
+        const barWidth = isDecisionBar ? 48 : pd <= 275 ? 36 : 16;
+        // Transverse steel light-bar gantry truss sitting cleanly atop the pier deck
+        pushBox(b, f, dir * (halfL + pd), 0, y + 0.55, 2.2, barWidth, 1.05, isDecisionBar ? gantryRed : pierGray, { surf: SURF.solid });
+        // Vertical marine concrete/steel pilings every second station (90 m) & at the 300 m decision crossbar
+        if (pd % 90 === 50 || isDecisionBar) {
+          const pileSpan = isDecisionBar ? 18 : 6.4;
+          for (const ps of [-1, 1] as const) {
+            pushBox(b, f, dir * (halfL + pd), ps * pileSpan, y - 5.2, 2.6, 2.6, 6.2, pierDark, { surf: SURF.concrete, skipBottom: true });
+          }
+        }
+      }
     }
     for (let d = 50; d <= approachLen; d += 45) {
       const isCrossbar = Math.abs(d - 280) < 28;
@@ -1408,23 +1426,23 @@ function createAirportSolidMaterial(env: Env): THREE.ShaderMaterial {
         vec3 surfAlb = snowAmt > .005 ? snowMixAlbedo(baseCol, vWorld, snowAmt) : baseCol;
         if (sf == 1. || sf == 7. || sf == 2.) {
           // Wet/brine-treated runways & concrete aprons deepen cleanly like wet real-world tarmac
-          surfAlb *= 1. - surfWet * (sf == 2. ? .16 : .28);
+          surfAlb *= 1. - surfWet * (sf == 2. ? .20 : .40);
         }
 
         float sh = cloudShadow(vWorld);
         vec3 lit = shade(surfAlb, n, vWorld, sh);
         if (sf == 1. || sf == 7. || sf == 2.) {
-          // Grazing sky/sun/moon wet runway reflection sheen (stronger on plowed winter & rainy tarmac!)
+          // Grazing live sky+cloud/sun/moon wet runway reflection sheen (stronger on plowed winter & rainy tarmac!)
           vec3 vA = normalize(vWorld - cameraPosition);
           vec3 rA = reflect(vA, n);
           vec3 rAn = normalize(vec3(rA.x, max(rA.y, .02), rA.z));
           float fresBase = pow(1. - clamp(dot(-vA, n), 0., 1.), mix(4.2, 3.0, surfWet));
-          float wetBoost = mix(1., sf == 2. ? 1.85 : 2.55, surfWet);
+          float wetBoost = mix(1., sf == 2. ? 1.85 : 2.65, surfWet);
           float fresA = (.018 + .18 * fresBase) * wetBoost * (1. - snowAmt * .82);
           float sheenPow = mix(sf == 7. ? 42. : 24., 64., surfWet);
           float sunSheen = pow(max(dot(rAn, uSunDir), 0.), sheenPow) * smoothstep(.01, .28, uSunDir.y) * mix(sf == 7. ? .26 : .16, .48, surfWet);
           float moonSheen = pow(max(dot(rAn, uMoonDir), 0.), 40.) * smoothstep(.02, .22, uMoonDir.y) * .35 * surfWet;
-          lit += (skyColor(rAn) * mix(.20, .38, surfWet) + uSunLight * sh * sunSheen + uMoonLight * moonSheen) * fresA;
+          lit += (reflectSkyAndClouds(rAn, vWorld, mix(.42, .22, surfWet)) * mix(.20, .42, surfWet) + uSunLight * sh * sunSheen + uMoonLight * moonSheen) * fresA;
         }
         if (vGlass > .05) {
           vec3 v = normalize(vWorld - cameraPosition);
@@ -1432,7 +1450,7 @@ function createAirportSolidMaterial(env: Env): THREE.ShaderMaterial {
           r.y = clamp(r.y + .06, -.05, 1.);
           vec3 rn = normalize(r);
           float fres = .08 + .34 * pow(1. - clamp(dot(-v, n), 0., 1.), 3.4);
-          lit += skyColor(rn) * fres * vGlass * windowBand;
+          lit += reflectSkyAndClouds(rn, vWorld, .14) * fres * vGlass * windowBand;
           lit += uSunLight * sh * pow(max(dot(rn, uSunDir), 0.), 52.) * .42 * vGlass * windowBand;
         }
         float isTerminalGlass = (sf == 5. && vEmit < .95) ? 1. : 0.;
