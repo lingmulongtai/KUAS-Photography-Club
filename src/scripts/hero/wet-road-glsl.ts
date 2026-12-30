@@ -159,7 +159,7 @@ vec2 rainRippleGrad(vec2 xz, float fp, float rainAmt) {
   float age1 = fract(uTime * 1.15 + h1 * 4.7);
   float ringR1 = age1 * 0.34;
   float dr1 = r1 - ringR1;
-  float edge1 = smoothstep(0.49, 0.40, max(abs(f1.x), abs(f1.y)));
+  float edge1 = 1.0 - smoothstep(0.40, 0.49, max(abs(f1.x), abs(f1.y)));
   float env1 = exp(-dr1 * dr1 * 260.0) * (1.0 - age1) * smoothstep(0.02, 0.10, age1) * edge1;
   float wave1 = cos(dr1 * 48.0) * env1;
   grad += (d1 / max(r1, 0.015)) * wave1 * 0.22;
@@ -175,7 +175,7 @@ vec2 rainRippleGrad(vec2 xz, float fp, float rainAmt) {
   float age2 = fract(uTime * 0.90 + h2 * 6.3 + 0.5);
   float ringR2 = age2 * 0.34;
   float dr2 = r2 - ringR2;
-  float edge2 = smoothstep(0.49, 0.40, max(abs(f2.x), abs(f2.y)));
+  float edge2 = 1.0 - smoothstep(0.40, 0.49, max(abs(f2.x), abs(f2.y)));
   float env2 = exp(-dr2 * dr2 * 220.0) * (1.0 - age2) * smoothstep(0.02, 0.12, age2) * edge2;
   float wave2 = cos(dr2 * 42.0) * env2;
   grad += (d2 / max(r2, 0.015)) * wave2 * 0.18;
@@ -232,11 +232,22 @@ vec3 applyWetRoadShading(
   float omv2 = omv * omv;
   float fres = 0.035 + 0.965 * (omv2 * omv2 * omv);
 
-  // Energy-conserving mirror sky dome reflection in puddles & grazing wet sheen across damp lanes
+  // Energy-conserving mirror sky dome reflection + analytic vertical urban canyon building silhouette reflection
+  // in wet road mirrors & puddles (periodic over 2048 m so nationwide floating-origin tiles never seam).
   vec3 reflDir = reflect(-viewDir, nWet);
   vec3 skyRefl = skyColor(vec3(reflDir.x, max(reflDir.y, 0.02), reflDir.z));
-  float reflStrength = wet * mix(0.18, 0.76, puddle) * mix(0.58, 1.0, sh) * distFade;
-  outCol = mix(outCol, skyRefl * mix(0.92, 1.04, puddle), clamp(fres * reflStrength, 0.0, 0.78));
+  float canyonGraz = (1.0 - smoothstep(0.04, 0.34, max(reflDir.y, 0.0))) * detailFade;
+  if (canyonGraz > 0.01) {
+    // Vertical building bay modulation mirrored down wet avenue surfaces (Kyobashi / Shijo after-rain sheen)
+    vec2 bayCoord = vec2(worldXZ.x * 0.125 + worldXZ.y * 0.125, worldXZ.x * 0.03125 - worldXZ.y * 0.03125);
+    float bayVar = wetPeriodicNoise(bayCoord + rip * 4.0, 256.0);
+    float bayBand = smoothstep(0.28, 0.78, bayVar);
+    vec3 dayFacadeRefl = mix(uHorizon * 0.36 + vec3(0.05, 0.06, 0.08), uHorizon * 0.62 + vec3(0.11, 0.10, 0.09), bayBand);
+    vec3 duskTint = mix(dayFacadeRefl, vec3(0.04, 0.05, 0.08), uCity);
+    skyRefl = mix(skyRefl, duskTint, canyonGraz * mix(0.26, 0.56, curbBias) * mix(0.45, 0.85, puddle));
+  }
+  float reflStrength = wet * mix(0.20, 0.80, puddle) * mix(0.58, 1.0, sh) * distFade;
+  outCol = mix(outCol, skyRefl * mix(0.92, 1.05, puddle), clamp(fres * reflStrength, 0.0, 0.80));
 
   // Crisp solar specular glint across wet asphalt & puddles (guarded against antiparallel normalize(0))
   float glossPow = mix(18.0, 96.0, puddle * detailFade);
@@ -251,11 +262,20 @@ vec3 applyWetRoadShading(
     }
   }
   if (uCity > 0.02 || dot(nightGlow, nightGlow) > 1e-5) {
-    // Grazing warm nocturnal light streaks reflecting across wet asphalt & rain puddles.
+    // Grazing warm nocturnal light streaks + vertical storefront/signage reflections across wet asphalt & puddles.
     // nightGlow is already in scene linear radiance (uCity-scaled by caller), never double-attenuated.
-    float streakGraz = smoothstep(0.02, 0.80, omv);
+    float streakGraz = smoothstep(0.02, 0.82, omv);
     float streakMicro = 0.70 + 0.30 * wetPeriodicNoise(worldXZ * 0.5 + rip * 8.0, 1024.0);
-    vec3 cityReflBase = vec3(1.0, 0.66, 0.30) * (0.075 * uCity) + nightGlow * 1.45;
+    // Elongated storefront window & urban neon color pools along wet curbs (restrained below bloom blowout)
+    float shopBand = wetPeriodicNoise(worldXZ * 0.125 + rip * 6.0, 256.0);
+    float shopTone = wetPeriodicNoise(worldXZ * 0.0625 + vec2(31.0, 17.0), 128.0);
+    vec3 storeColor = mix(
+      vec3(1.00, 0.62, 0.24),
+      mix(vec3(0.42, 0.76, 0.96), vec3(0.96, 0.44, 0.52), smoothstep(0.55, 0.88, shopTone)),
+      smoothstep(0.62, 0.86, shopBand) * 0.42
+    );
+    float storeMask = smoothstep(0.42, 0.82, shopBand) * (0.35 + 0.65 * curbBias) * detailFade * uCity;
+    vec3 cityReflBase = vec3(1.0, 0.66, 0.30) * (0.075 * uCity) + storeColor * (0.14 * storeMask) + nightGlow * 1.48;
     outCol += cityReflBase * (wet * mix(0.32, 1.0, puddle) * (0.28 + 0.72 * streakGraz) * streakMicro * distFade);
   }
 
