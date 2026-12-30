@@ -86,7 +86,15 @@ import {
   type FilmLookId,
 } from './film-look';
 import { createStaticGroupCuller, freezeStaticObject, updateDynamicSceneMatrices } from './static-scene';
-import { createLabels, type HeroTrip } from './labels';
+import { createLabels, type HeroTrip, type MapPinDef } from './labels';
+import { resolvePinFovVantage } from '../../data/livecams';
+import { createPhotoFovCone, type PhotoFovConeInput } from './photo-fov-cone';
+import {
+  computeTrainFollowCameraPose,
+  getTrainServiceSnapshot,
+  pickTrainAtScreenPoint,
+  type PickedTrainInfo,
+} from './train-spotting';
 import { buildMeteors } from './meteors';
 import { campusTreeSpots } from './campus';
 import { buildClouds } from './clouds';
@@ -380,6 +388,8 @@ export interface HeroOptions extends HeroLoadingCallbacks {
   onContextRestored?: () => void;
   onRailwaysReady?: (routeIds: string[]) => void;
   onRideState?: (state: RideSnapshot | null) => void;
+  onPinHover?: (pin: MapPinDef | null) => void;
+  onTrainFollowChange?: (serviceIndex: number | null) => void;
   onQualityChange?: (tier: QualityTier, preset: QualityPreset, degradedFromPreset?: boolean) => void;
 }
 
@@ -470,6 +480,21 @@ export function createHero(
   setRidePaused(paused: boolean): void;
   setRideSpeed(mult: number): void;
   readonly riding: boolean;
+  showPhotoFovCone(spec: PhotoFovConeInput | null, coneOpts?: { lock?: boolean; pulse?: boolean }): void;
+  flyToVantage(spec: {
+    lat: number;
+    lon: number;
+    aglM: number;
+    bearingDeg: number;
+    pitchDeg: number;
+    focalMm?: number;
+    labelJa?: string;
+    labelEn?: string;
+  }): Promise<boolean>;
+  pickTrainAt(clientX: number, clientY: number, hitRadiusPx?: number): PickedTrainInfo | null;
+  getTrainSnapshot(serviceIndex: number): PickedTrainInfo | null;
+  followTrain(serviceIndex: number | null): boolean;
+  readonly followingTrainIndex: number | null;
   spaceMouse: {
     connect(): Promise<boolean>;
     connectDriver(timeoutMs?: number): Promise<boolean>;
@@ -806,7 +831,9 @@ export function createHero(
   let latestRegionalAerialBroad: { photo: THREE.Texture; box: Box } | null = null;
   let resizeCoreRoads: (() => void) | null = null;
   let resizeRegionRoads: (() => void) | null = null;
-  const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points, seasonalDrift.mesh, precipitationHost], 2);
+  const photoFovCone = createPhotoFovCone(() => 40);
+  scene.add(photoFovCone.group);
+  const waterReflection = createWaterReflection(renderer, scene, env, opts.quality, sky.mesh, celestial.group, [meteors.group, snow.points, seasonalDrift.mesh, precipitationHost, photoFovCone.group], 2);
   waterReflection.setRenderScene((cam) => (
     renderOrigin.inKansai
       ? staticCuller.withFrustumCulling(cam, () => renderer.render(scene, cam))
@@ -3323,6 +3350,16 @@ export function createHero(
         x: renderToWorldX(renderOrigin, rx),
         z: renderToWorldZ(renderOrigin, rz),
       }),
+      onHover: (pin) => {
+        opts.onPinHover?.(pin);
+        if (photoFovCone.locked) return;
+        if (!pin || birdFlying || rideCtrl?.active || cinemaActive) {
+          photoFovCone.hide(false);
+        } else {
+          photoFovCone.show(resolvePinFovVantage(pin, camWorldPos), { lock: false });
+        }
+        mustPaint = true;
+      },
     });
     updatePointScale();
     loading.step(4);
@@ -5731,8 +5768,16 @@ export function createHero(
     toPos: THREE.Vector3;
     fromPitch: number;
     toPitch: number;
+    fromBearing?: number;
+    toBearing?: number;
     mode: 'free' | 'pitch';
   } | null = null;
+  let trainFollowIndex: number | null = null;
+  const clearTrainFollow = (notify = true) => {
+    if (trainFollowIndex === null) return;
+    trainFollowIndex = null;
+    if (notify) opts.onTrainFollowChange?.(null);
+  };
   const zoom = createViewZoom();
   let baseFov = camera.fov;
   let flightVehicle: FlightVehicle = 'eagle';
@@ -7283,6 +7328,7 @@ export function createHero(
     sunRays.dispose();
     volAtmo.dispose();
     post.dispose();
+    photoFovCone.dispose();
     birdRig?.dispose();
     birdRig = null;
     airlinerRig?.dispose();
@@ -8276,6 +8322,7 @@ export function createHero(
     pendingShareFlightId = 0;
     freeEase = null;
     autoOrbitActive = false;
+    clearTrainFollow();
     clearExploreMotion();
     if (activeStratArc || waitingForGround) { ++flightRequest; abortActiveNav(); waitingForGround = false; opts.onAreaLoading?.(false); }
     flight = null;
@@ -8451,6 +8498,7 @@ export function createHero(
     }
     freeEase = null;
     autoOrbitActive = false;
+    clearTrainFollow();
     clearExploreMotion();
     const hadWorldJump = worldJumpView !== null;
     worldJumpView = null;
@@ -8803,6 +8851,7 @@ export function createHero(
     pendingShareLook = null;
     pendingShareFlightId = 0;
     freeEase = null;
+    clearTrainFollow();
     panVel.vx = 0;
     panVel.vz = 0;
     const isNwCut = target !== 'campus' && isNationwideView(target);
@@ -9809,6 +9858,9 @@ export function createHero(
       const fs = axis(pressed('KeyD','ArrowRight')-pressed('KeyA','ArrowLeft')+touchMove.side+gp.axes.lx);
       const fu = axis(pressed('KeyE')-pressed('KeyQ')+touchMove.up+(gp.axes.rt-gp.axes.lt));
       const gpLookActive = Math.abs(gp.axes.rx) > 0.01 || Math.abs(gp.axes.ry) > 0.01;
+      if (fx || fs || fu || sm.rawActive || gpLookActive || heldPointers.size > 0) {
+        clearTrainFollow();
+      }
       if (fx || fs || fu || sm.rawActive || gpLookActive) {
         clearExploreMotion();
         freeEase = null;
@@ -9821,14 +9873,36 @@ export function createHero(
       if (gp.pressed.x) {
         returnToCurrentVantage(false);
       }
-      moveExplorer(freePosition,freeBearing+lookDrag.yaw,fx,fs,fu,inputDt,!!pressed('ShiftLeft','ShiftRight')||touchMove.fast||gp.held.a||gp.held.rb,groundAt??(()=>40),travelBounds);
+      if (trainFollowIndex !== null) {
+        const pose = computeTrainFollowCameraPose(railFleet, trainFollowIndex, unifiedGroundAt, 32, 36, 72);
+        if (!pose) {
+          clearTrainFollow();
+        } else {
+          const followK = opts.reducedMotion ? 1 : 1 - Math.exp(-5.5 * Math.max(0.001, dt));
+          freePosition.x += (pose.pos.x - freePosition.x) * followK;
+          freePosition.y += (pose.pos.y - freePosition.y) * followK;
+          freePosition.z += (pose.pos.z - freePosition.z) * followK;
+          const yawDelta = ((pose.bearingDeg - freeBearing + 540) % 360) - 180;
+          freeBearing = ((freeBearing + yawDelta * followK) % 360 + 360) % 360;
+          freePitch += (pose.pitchDeg - freePitch) * followK;
+          freeRoll *= 1 - followK;
+          freeEase = null;
+          mustPaint = true;
+        }
+      } else {
+        moveExplorer(freePosition,freeBearing+lookDrag.yaw,fx,fs,fu,inputDt,!!pressed('ShiftLeft','ShiftRight')||touchMove.fast||gp.held.a||gp.held.rb,groundAt??(()=>40),travelBounds);
+      }
       if (freeEase && freeEase.mode === 'free') {
         freeEase.t = opts.reducedMotion ? 1 : Math.min(1, freeEase.t + dt / freeEase.dur);
         const te = ease(freeEase.t);
         freePosition.lerpVectors(freeEase.fromPos, freeEase.toPos, te);
         freePitch = THREE.MathUtils.lerp(freeEase.fromPitch, freeEase.toPitch, te);
+        if (freeEase.fromBearing !== undefined && freeEase.toBearing !== undefined) {
+          const yawDelta = ((freeEase.toBearing - freeEase.fromBearing + 540) % 360) - 180;
+          freeBearing = ((freeEase.fromBearing + yawDelta * te) % 360 + 360) % 360;
+        }
         if (freeEase.t >= 1) freeEase = null;
-      } else if (!fx && !fs && !fu && !heldPointers.size && !sm.active) {
+      } else if (trainFollowIndex === null && !fx && !fs && !fu && !heldPointers.size && !sm.active) {
         const g = groundAt ?? (() => 40);
         const panned = stepExplorerInertia(freePosition, panVel, inputDt, opts.reducedMotion ?? false, g, travelBounds);
         let orbited = false;
@@ -10801,6 +10875,7 @@ export function createHero(
     }
     freeEase = null;
     autoOrbitActive = false;
+    clearTrainFollow();
     clearExploreMotion();
     if (birdFlying) {
       setBirdFlightInternal(false, enabled);
@@ -11887,6 +11962,7 @@ export function createHero(
       pendingShareFlightId = 0;
       freeEase = null;
       autoOrbitActive = false;
+      clearTrainFollow();
       clearExploreMotion();
       idleCamera.pause();
       abortActiveNav();
@@ -12769,6 +12845,90 @@ export function createHero(
       }
     },
     get riding() { return Boolean(rideCtrl?.active); },
+    showPhotoFovCone(spec, coneOpts) {
+      if (!spec) {
+        photoFovCone.hide(true);
+        mustPaint = true;
+        return;
+      }
+      photoFovCone.show(spec, coneOpts);
+      mustPaint = true;
+    },
+    async flyToVantage(spec) {
+      if (!Number.isFinite(spec.lat) || !Number.isFinite(spec.lon)) return false;
+      clearTrainFollow();
+      const pt = toLocal(spec.lat, spec.lon);
+      const inKansaiPt = inKansaiTerrainBox(pt.x, pt.z);
+      const distM = Math.hypot(pt.x - camWorldPos.x, pt.z - camWorldPos.z);
+      if (!inKansaiPt || distM > 35000) {
+        const jumped = await this.flyToWorldPoint(pt.x, pt.z, {
+          altM: Math.max(25, spec.aglM),
+          label: labelLanguage === 'en' ? spec.labelEn : spec.labelJa,
+          preserveFlight: false,
+        });
+        if (!jumped) return false;
+      }
+      setExploringInternal(true, false, false);
+      const gnd = unifiedGroundAt(pt.x, pt.z);
+      const safeGnd = Number.isFinite(gnd) ? gnd : 40;
+      const toPos = new THREE.Vector3(pt.x, safeGnd + Math.max(6, spec.aglM), pt.z);
+      resetLook();
+      const startBearing = ((freeBearing % 360) + 360) % 360;
+      const targetBearing = ((spec.bearingDeg % 360) + 360) % 360;
+      const targetPitch = THREE.MathUtils.clamp(spec.pitchDeg, -85, 80);
+      freeEase = {
+        t: 0,
+        dur: opts.reducedMotion ? 0.01 : 0.95,
+        fromPos: freePosition.clone(),
+        toPos,
+        fromPitch: freePitch,
+        toPitch: targetPitch,
+        fromBearing: startBearing,
+        toBearing: targetBearing,
+        mode: 'free',
+      };
+      if (typeof spec.focalMm === 'number' && Number.isFinite(spec.focalMm) && spec.focalMm > 0) {
+        this.setCameraFocalLength(spec.focalMm);
+      }
+      photoFovCone.pulse();
+      mustPaint = true;
+      return true;
+    },
+    pickTrainAt(clientX, clientY, hitRadiusPx) {
+      if (!railFleet || !renderOrigin.inKansai || !loading.canDraw) return null;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      return pickTrainAtScreenPoint(
+        railFleet,
+        camera,
+        rect.width,
+        rect.height,
+        clientX - rect.left,
+        clientY - rect.top,
+        { hitRadiusPx },
+      );
+    },
+    getTrainSnapshot(serviceIndex) {
+      if (!railFleet || !renderOrigin.inKansai) return null;
+      return getTrainServiceSnapshot(railFleet, serviceIndex, camera, width, height);
+    },
+    followTrain(serviceIndex) {
+      if (serviceIndex === null) {
+        clearTrainFollow();
+        return true;
+      }
+      if (!railFleet || !renderOrigin.inKansai) return false;
+      const pose = computeTrainFollowCameraPose(railFleet, serviceIndex, unifiedGroundAt, 32, 36, 72);
+      if (!pose) return false;
+      if (!exploring) setExploringInternal(true, false, false);
+      resetLook();
+      freeEase = null;
+      trainFollowIndex = serviceIndex;
+      opts.onTrainFollowChange?.(serviceIndex);
+      mustPaint = true;
+      return true;
+    },
+    get followingTrainIndex() { return trainFollowIndex; },
     cutTo,
     prefetchView,
     cancelPendingCut,
@@ -12864,6 +13024,7 @@ export function createHero(
         lastGamepadActive || gamepadInput.getStatus().connected ||
         clouds.transitioning || atmoElapsed < ATMO_TRANSITION_SEC ||
         precipActive || currentStormFlash > 0.002 || wetnessState.transitioning ||
+        photoFovCone.active || trainFollowIndex !== null ||
         Math.abs(travel) > 1e-4 || Math.abs(lookDrag.vx) > 0.05 || Math.abs(lookDrag.vy) > 0.05 ||
         Math.abs(panVel.vx) > 0.05 || Math.abs(panVel.vz) > 0.05 || pendingPixelRatio !== null
       );
@@ -13258,6 +13419,17 @@ export function createHero(
       }
       // Project active water-skimming wake knots into final floating-origin GPU render space AFTER updateRenderOrigin()
       waterWake.syncRenderOrigin(renderOrigin);
+      if (photoFovCone.active) {
+        const animatingCone = photoFovCone.update(
+          dt,
+          (wx, wz) => ({
+            x: worldToRenderX(renderOrigin, wx),
+            z: worldToRenderZ(renderOrigin, wz),
+          }),
+          unifiedGroundAt,
+        );
+        if (animatingCone) mustPaint = true;
+      }
       try {
       clouds.prepareField(renderer,camera.position,!heroOpened);
       if (clouds.noiseRevision !== lastCloudNoiseRevision) {
@@ -13270,8 +13442,10 @@ export function createHero(
       if (driveCars && renderOrigin.inKansai) {
         carAccumDt += dt;
         const camAlt = Math.max(0, camWorldPos.y - (groundAt?.(camWorldPos.x, camWorldPos.z) ?? 40));
-        const carRate = effectiveCarsHz(getEffectBudget().carsHz, { birdFlying, altitudeM: camAlt, exploring });
-        const carInterval = 1 / carRate;
+        const carRate = trainFollowIndex !== null
+          ? 240
+          : effectiveCarsHz(getEffectBudget().carsHz, { birdFlying, altitudeM: camAlt, exploring });
+        const carInterval = trainFollowIndex !== null ? 0 : 1 / carRate;
         if (lastTrafficLights !== trafficLights || (dt > 0 && carAccumDt >= carInterval)) {
           driveCars(carAccumDt);
           carAccumDt = 0;
@@ -13341,7 +13515,7 @@ export function createHero(
         keys.size > 0 ||
         touchMove.forward || touchMove.side || touchMove.up ||
         lastGamepadActive ||
-        autoOrbitActive || freeEase || navlibMoving ||
+        autoOrbitActive || freeEase || navlibMoving || trainFollowIndex !== null ||
         heldPointers.size > 0 ||
         Math.abs(lookDrag.vx) > 0.25 || Math.abs(lookDrag.vy) > 0.25 ||
         Math.abs(panVel.vx) > 0.25 || Math.abs(panVel.vz) > 0.25,

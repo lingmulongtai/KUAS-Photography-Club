@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { toLocal } from './geo';
+import { toLocal } from './geo.ts';
 
 /** Full-frame 35 mm sensor dimensions (36 mm × 24 mm). */
 const SENSOR_WIDTH_MM = 36;

@@ -29,6 +29,9 @@ import { parseSoundMode, SOUND_STORAGE_KEY, type SoundMode } from './sound-prefs
 import type { TourRect } from './map-tour';
 import type { HeroTourHandle } from '../site-tour-runtime';
 import { SPOTS, type SpotId } from '../../data/spots';
+import { findVantageForSpot, getVantageForView } from '../../data/livecams';
+import { createSyncPipController } from './livecam-panel';
+import type { PickedTrainInfo } from './train-spotting';
 import { REGIONAL_PLACES, EXTRA_LANDMARKS, NATIONWIDE_LANDMARKS, HERO_SPOT_GROUPS, PANORAMA_VIEWS, VIEWS, VIEW_SUGGESTED_TIME_MIN, isNationwideView, spotDestination } from './views';
 import { AIRPORTS_CATALOG, getAirportApproachRunways } from './airports-data';
 import type { ViewShareState } from './view-share';
@@ -209,6 +212,195 @@ export async function startHome(driver?: SceneDriver) {
   const spotCard = hero.querySelector<HTMLElement>('[data-spot-card]')!;
   const spotBack = spotCard.querySelector<HTMLButtonElement>('[data-spot-back]')!;
   const spotSuggestedTime = spotCard.querySelector<HTMLButtonElement>('[data-spot-suggested-time]');
+  const spotSyncBtn = spotCard.querySelector<HTMLButtonElement>('[data-spot-sync-btn]');
+  const syncPipEl = hero.querySelector<HTMLElement>('[data-sync-pip]');
+  const syncOverlayEl = hero.querySelector<HTMLElement>('[data-sync-overlay]');
+  const trainCardEl = hero.querySelector<HTMLElement>('[data-train-card]');
+  const trainDotEl = trainCardEl?.querySelector<HTMLElement>('[data-train-dot]') ?? null;
+  const trainLineEl = trainCardEl?.querySelector<HTMLElement>('[data-train-line]') ?? null;
+  const trainOpEl = trainCardEl?.querySelector<HTMLElement>('[data-train-operator]') ?? null;
+  const trainDirEl = trainCardEl?.querySelector<HTMLElement>('[data-train-dir]') ?? null;
+  const trainSpeedEl = trainCardEl?.querySelector<HTMLElement>('[data-train-speed]') ?? null;
+  const trainMetaEl = trainCardEl?.querySelector<HTMLElement>('[data-train-meta]') ?? null;
+  const trainRideBtn = trainCardEl?.querySelector<HTMLButtonElement>('[data-train-ride]') ?? null;
+  const trainFollowBtn = trainCardEl?.querySelector<HTMLButtonElement>('[data-train-follow]') ?? null;
+  const trainCloseBtn = trainCardEl?.querySelector<HTMLButtonElement>('[data-train-close]') ?? null;
+  const spotSyncLabel = spotSyncBtn?.querySelector<HTMLElement>('[data-spot-sync-label]') ?? null;
+  let selectedTrainService: number | null = null;
+  let selectedTrainInfo: PickedTrainInfo | null = null;
+  let trainPollTimer: number | null = null;
+
+  const syncTrainFollowButton = (followingIdx: number | null) => {
+    if (!trainFollowBtn) return;
+    const isFollowing = selectedTrainService !== null && followingIdx === selectedTrainService;
+    trainFollowBtn.setAttribute('aria-pressed', String(isFollowing));
+    trainFollowBtn.textContent = isFollowing
+      ? (en ? 'Stop following' : '追従を終了')
+      : (en ? 'Follow train' : '列車を追う');
+  };
+
+  const renderTrainCard = (info: PickedTrainInfo) => {
+    if (!trainCardEl) return;
+    trainCardEl.style.setProperty('--train-color', info.colorHex);
+    if (trainDotEl) trainDotEl.style.background = info.colorHex;
+    if (trainLineEl) trainLineEl.textContent = en ? info.lineEn : info.lineJa;
+    if (trainOpEl) trainOpEl.textContent = en ? info.operatorEn : info.operatorJa;
+    if (trainDirEl) trainDirEl.textContent = en ? info.directionEn : info.directionJa;
+    if (trainSpeedEl) trainSpeedEl.textContent = `${info.speedKmh} km/h`;
+    if (trainMetaEl) {
+      trainMetaEl.textContent = en
+        ? `${info.cars}-car · ${info.elevated ? 'Viaduct' : 'Surface'}`
+        : `${info.cars}両編成 · ${info.elevated ? '高架' : '地上'}`;
+    }
+    if (trainRideBtn) {
+      const canRide = Boolean(info.rideRouteId);
+      trainRideBtn.hidden = !canRide;
+      trainRideBtn.textContent = en ? 'Ride this line' : 'この路線に乗る';
+    }
+    syncTrainFollowButton(demo?.followingTrainIndex ?? null);
+  };
+
+  const closeTrainCard = (stopFollow = true) => {
+    if (trainPollTimer !== null) {
+      window.clearInterval(trainPollTimer);
+      trainPollTimer = null;
+    }
+    const wasOpen = selectedTrainService !== null;
+    selectedTrainService = null;
+    selectedTrainInfo = null;
+    if (trainCardEl) trainCardEl.hidden = true;
+    if (stopFollow && demo && demo.followingTrainIndex !== null) {
+      demo.followTrain(null);
+    }
+    if (wasOpen) demo?.invalidateLabels?.();
+  };
+
+  const openTrainCard = (info: PickedTrainInfo) => {
+    if (!trainCardEl) return;
+    selectedTrainService = info.serviceIndex;
+    selectedTrainInfo = info;
+    renderTrainCard(info);
+    trainCardEl.hidden = false;
+    if (trainPollTimer !== null) window.clearInterval(trainPollTimer);
+    trainPollTimer = window.setInterval(() => {
+      if (selectedTrainService === null || !demo) {
+        closeTrainCard(false);
+        return;
+      }
+      const fresh = demo.getTrainSnapshot(selectedTrainService);
+      if (!fresh) {
+        closeTrainCard(true);
+        return;
+      }
+      selectedTrainInfo = fresh;
+      renderTrainCard(fresh);
+    }, 250);
+    demo?.invalidateLabels?.();
+  };
+
+  const syncPip = syncPipEl
+    ? createSyncPipController(syncPipEl, syncOverlayEl, en ? 'en' : 'ja', {
+        onMatch3dView: (vantage) => {
+          if (!demo || !sceneReady) return;
+          demo.showPhotoFovCone(vantage, { lock: true, pulse: true });
+          void demo.flyToVantage({
+            lat: vantage.lat,
+            lon: vantage.lon,
+            aglM: vantage.aglM,
+            bearingDeg: vantage.bearingDeg,
+            pitchDeg: vantage.pitchDeg,
+            focalMm: vantage.focalMm,
+            labelJa: vantage.ja,
+            labelEn: vantage.en,
+          });
+        },
+        onFovLockChange: (vantage) => {
+          if (!demo) return;
+          if (vantage) demo.showPhotoFovCone(vantage, { lock: true });
+          else demo.showPhotoFovCone(null);
+        },
+        onVisibilityChange: (open) => {
+          spotSyncBtn?.setAttribute('aria-expanded', String(open));
+          if (!open && !cameraActive) demo?.setCameraFocalLength(null);
+          demo?.invalidateLabels?.();
+        },
+      })
+    : null;
+
+  spotSyncBtn?.addEventListener('click', () => {
+    if (!syncPip) return;
+    syncPip.toggle();
+  });
+  syncPipEl?.addEventListener('pointerdown', (e) => e.stopPropagation());
+  trainCardEl?.addEventListener('pointerdown', (e) => e.stopPropagation());
+  trainCloseBtn?.addEventListener('click', () => closeTrainCard(true));
+  trainRideBtn?.addEventListener('click', () => {
+    const routeId = selectedTrainInfo?.rideRouteId;
+    if (!routeId) return;
+    closeTrainCard(true);
+    void startRideUI(routeId, true);
+  });
+  trainFollowBtn?.addEventListener('click', () => {
+    if (!demo || selectedTrainService === null) return;
+    const isFollowing = demo.followingTrainIndex === selectedTrainService;
+    if (isFollowing) {
+      demo.followTrain(null);
+    } else {
+      const ok = demo.followTrain(selectedTrainService);
+      if (!ok) closeTrainCard(true);
+    }
+  });
+
+  const canPickTrains = () =>
+    Boolean(demo && sceneReady && !cinemaActive && !minimalActive && !birdActive && !rideActive && !cameraActive && !stratActive);
+  let lastTrainHoverMs = 0;
+  let trainTapDown: { id: number; x: number; y: number } | null = null;
+  stage.addEventListener('pointermove', (e) => {
+    if (e.pointerType !== 'mouse' || e.buttons !== 0 || !canPickTrains()) {
+      stage.classList.remove('has-train-hover');
+      return;
+    }
+    const target = e.target as Element | null;
+    if (target?.closest('.hero-pin, .spot-card, .campus-card, .sync-pip, .train-spot-card, button, a, input, select')) {
+      stage.classList.remove('has-train-hover');
+      return;
+    }
+    const now = performance.now();
+    if (now - lastTrainHoverMs < 95) return;
+    lastTrainHoverMs = now;
+    const hit = demo?.pickTrainAt(e.clientX, e.clientY, 26);
+    stage.classList.toggle('has-train-hover', Boolean(hit));
+  });
+  stage.addEventListener('pointerleave', () => {
+    stage.classList.remove('has-train-hover');
+  });
+  stage.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !canPickTrains()) {
+      trainTapDown = null;
+      return;
+    }
+    const target = e.target as Element | null;
+    if (target?.closest('.hero-pin, .spot-card, .campus-card, .sync-pip, .train-spot-card, button, a, input, select')) {
+      trainTapDown = null;
+      return;
+    }
+    trainTapDown = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  });
+  stage.addEventListener('pointerup', (e) => {
+    if (!trainTapDown || e.pointerId !== trainTapDown.id) return;
+    const moved = Math.hypot(e.clientX - trainTapDown.x, e.clientY - trainTapDown.y);
+    trainTapDown = null;
+    if (moved >= 6 || !canPickTrains() || !demo) return;
+    const hit = demo.pickTrainAt(e.clientX, e.clientY, e.pointerType === 'mouse' ? 32 : 42);
+    if (hit) {
+      openTrainCard(hit);
+    } else if (selectedTrainService !== null && demo.followingTrainIndex === null) {
+      closeTrainCard(false);
+    }
+  });
+  stage.addEventListener('pointercancel', () => {
+    trainTapDown = null;
+  });
   let activeSuggestedMinute: number | null = null;
   const spotMore = spotCard.querySelector<HTMLAnchorElement>('[data-spot-more]')!;
   const spotMoreLabel = spotCard.querySelector<HTMLElement>('[data-spot-more-label]')!;
@@ -2737,6 +2929,8 @@ export async function startHome(driver?: SceneDriver) {
       activeSuggestedMinute = null;
       if (spotSuggestedTime) spotSuggestedTime.hidden = true;
       syncSpotBackLabels();
+      syncPip?.setContext({ spotId: null, spotJa: placeName, spotEn: placeName, vantage: null, trips: [] });
+      if (spotSyncBtn) spotSyncBtn.hidden = true;
       return { selected: undefined, hasRecords: false, atPanorama: false, atSpot: true, worldJumpKey: placeName };
     }
     const viewId = mode === 'campus' ? 'campus' : demo?.view;
@@ -2830,6 +3024,30 @@ export async function startHome(driver?: SceneDriver) {
         }
       }
       syncSpotBackLabels();
+      const spotVantage = findVantageForSpot(activeSpotId) ?? getVantageForView(viewId);
+      const spotJaName = selected?.ja ?? (viewId && viewId !== 'campus' ? VIEWS[viewId as HeroView]?.ja : undefined) ?? placeName;
+      const spotEnName = selected?.en ?? (viewId && viewId !== 'campus' ? VIEWS[viewId as HeroView]?.en : undefined) ?? placeName;
+      syncPip?.setContext({
+        spotId: activeSpotId ?? viewId ?? null,
+        spotJa: spotJaName,
+        spotEn: spotEnName,
+        vantage: spotVantage,
+        trips: realTrips,
+      });
+      if (spotSyncBtn) {
+        const hasSync = Boolean(syncPip?.hasContent());
+        spotSyncBtn.hidden = !hasSync;
+        spotSyncBtn.setAttribute('aria-expanded', String(Boolean(syncPip?.getState().open)));
+      }
+    } else {
+      if (spotSyncBtn) spotSyncBtn.hidden = true;
+      if (mode === 'campus') {
+        const kuasVantage = findVantageForSpot('kuas');
+        const kuasTrips = stageTrips.filter((t) => t.spot === 'kuas' && !t.sample);
+        syncPip?.setContext({ spotId: 'kuas', spotJa: '太秦キャンパス', spotEn: 'KUAS Uzumasa Campus', vantage: kuasVantage, trips: kuasTrips });
+      } else if (atPanorama && syncPip?.getState().open) {
+        syncPip.close();
+      }
     }
     return { selected, hasRecords: Boolean(selected || realTrips.length), atPanorama, atSpot, worldJumpKey: null as string | null };
   };
@@ -3172,6 +3390,9 @@ export async function startHome(driver?: SceneDriver) {
           }
           renderRideState(snap);
         },
+        onTrainFollowChange: (svcIdx) => {
+          syncTrainFollowButton(svcIdx);
+        },
         onReady: () => {
           hero.classList.remove('is-finishing-3d');
           hero.classList.add('is-ready'); spotSelect.disabled=false;exploreToggle.disabled=false;if(atlasToggle)atlasToggle.disabled=false;exploreHelp.disabled=false;timeSlider.disabled=false;skyToggle.disabled=false;
@@ -3240,6 +3461,7 @@ export async function startHome(driver?: SceneDriver) {
             }
           } else {
             pendingPostFlightWorksCheck = false;
+            if (!cameraActive) demo?.setCameraFocalLength(null);
             if (!card.hidden || !spotCard.hidden) hideSpotWorksCta();
     syncResumeTripOffer();
             if (!minimalActive && !cinemaActive && !birdActive) clearTelemetry();
@@ -3248,7 +3470,11 @@ export async function startHome(driver?: SceneDriver) {
         },
         onBirdFlight: (flying) => {
           birdActive = flying;
-          if (flying) closeTour(false);
+          if (flying) {
+            closeTour(false);
+            syncPip?.close();
+            closeTrainCard(true);
+          }
           hero.classList.toggle('is-flying', flying);
           syncResumeTripOffer();
           birdToggle?.setAttribute('aria-pressed', String(flying));
@@ -3384,6 +3610,8 @@ export async function startHome(driver?: SceneDriver) {
               resumeTripChip?.hidden ? null : rectOf(resumeTripChip),
               card.hidden ? null : rectOf(card),
               spotCard.hidden ? null : rectOf(spotCard),
+              syncPipEl && !syncPipEl.hidden ? rectOf(syncPipEl) : null,
+              trainCardEl && !trainCardEl.hidden ? rectOf(trainCardEl) : null,
               rectOf(siteHeader),
               rectOf(heroControls),
               rectOf(viewsBar),
@@ -3750,9 +3978,11 @@ export async function startHome(driver?: SceneDriver) {
     invalidateStage?.();
     if (restoreFocus || hudFocused) rideToggle?.focus({ preventScroll: true });
   };
-  const startRideUI = async (routeId?: string) => {
-    if (!RIDE_UI_ENABLED || !demo || !sceneReady || rideStarting) return;
+  const startRideUI = async (routeId?: string, allowDirect = false) => {
+    if ((!RIDE_UI_ENABLED && !allowDirect) || !demo || !sceneReady || rideStarting) return;
     closeTour(false);
+    syncPip?.close();
+    closeTrainCard(true);
     if (cameraActive) setCameraMode(false);
     if (isAtlasOpen()) setAtlasOpen(false);
     if (birdActive) demo.setBirdFlight(false, false);
@@ -3787,6 +4017,8 @@ export async function startHome(driver?: SceneDriver) {
   const startCinema = async () => {
     if (!demo || !sceneReady || cinemaActive || cinemaStarting) return;
     closeTour(false);
+    syncPip?.close();
+    closeTrainCard(true);
     if (cameraActive) setCameraMode(false);
     if (isAtlasOpen()) setAtlasOpen(false);
     if (birdActive) demo.setBirdFlight(false, false);
@@ -3843,11 +4075,16 @@ export async function startHome(driver?: SceneDriver) {
       cancelAnimationFrame(smMeterRaf);
       smMeterRaf = 0;
     }
+    closeTrainCard(false);
+    syncPip?.dispose();
   });
 
   document.addEventListener('home:language', () => {
     en = hero.dataset.lang === 'en';
     demo?.setLanguage(en ? 'en' : 'ja');
+    syncPip?.setLanguage(en ? 'en' : 'ja');
+    if (spotSyncLabel) spotSyncLabel.textContent = en ? 'Real-World Sync' : '実世界比較・画角';
+    if (selectedTrainInfo) renderTrainCard(selectedTrainInfo);
     labelExplore(demo?.exploring ?? false);
     updateExploreGuide();
     heroTour?.setLanguage(en ? 'en' : 'ja');
@@ -4187,6 +4424,18 @@ export async function startHome(driver?: SceneDriver) {
       e.preventDefault();
       e.stopImmediatePropagation();
       demo?.cancelStratosphericTravel();
+      return;
+    }
+    if (e.key === 'Escape' && selectedTrainService !== null) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      closeTrainCard();
+      return;
+    }
+    if (e.key === 'Escape' && syncPip?.getState().open) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      syncPip.close();
       return;
     }
     if (e.key === 'Escape' && cameraActive) {

@@ -325,6 +325,8 @@ export interface CreateLabelsOptions {
   worldToRender?: (wx: number, wz: number) => { x: number; z: number };
   /** Optional inverse render-to-world coordinate remap for terrain sightline sampling when latitude-scaled. */
   renderToWorld?: (rx: number, rz: number) => { x: number; z: number };
+  /** Optional callback fired when a visible map pin is hovered/focused or cleared (drives 3D FOV cone). */
+  onHover?: (pin: MapPinDef | null) => void;
 }
 
 const IDENTITY_WORLD_TO_RENDER = (wx: number, wz: number) => ({ x: wx, z: wz });
@@ -351,6 +353,14 @@ export function createLabels(
   let activeBounds: Box = hf.bounds;
   let worldToRender = opts?.worldToRender ?? IDENTITY_WORLD_TO_RENDER;
   let renderToWorld = opts?.renderToWorld ?? null;
+  const onHover = opts?.onHover;
+  let hoveredPinId: string | null = null;
+  const setHoveredPin = (pin: MapPinDef | null) => {
+    const nextId = pin ? pin.id : null;
+    if (nextId === hoveredPinId) return;
+    hoveredPinId = nextId;
+    onHover?.(pin);
+  };
 
   const pinDefs: readonly MapPinDef[] = [...ALL_PINS, ...NATIONWIDE_PINS];
   const items = pinDefs.map((d, i) => {
@@ -431,6 +441,16 @@ export function createLabels(
     }
     translate(lang);
     layer.appendChild(node);
+    node.addEventListener('pointerenter', (e) => {
+      if (e.pointerType === 'mouse') setHoveredPin(d);
+    });
+    node.addEventListener('pointerleave', () => {
+      if (hoveredPinId === d.id) setHoveredPin(null);
+    });
+    node.addEventListener('focusin', () => setHoveredPin(d));
+    node.addEventListener('focusout', (e) => {
+      if (!node.contains(e.relatedTarget as Node | null) && hoveredPinId === d.id) setHoveredPin(null);
+    });
     if (records.length) {
       popup.setAttribute('role', 'region');
       node.appendChild(popup);
@@ -790,6 +810,7 @@ export function createLabels(
               control?.focus({ preventScroll: true });
             }
             it.close();
+            if (hoveredPinId === it.def.id) setHoveredPin(null);
           }
           it.shown = show;
           it.node.classList.toggle('is-shown', show);

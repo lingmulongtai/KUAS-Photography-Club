@@ -1000,7 +1000,13 @@ const kuasGalleryHref =
     <h2 id="spot-card-title" data-spot-title></h2>
     <div class="card-pane card-info-pane" data-card-pane="info">
       <p class="small spot-card-meta" data-spot-meta></p>
-      <button type="button" class="spot-suggested-time" data-spot-suggested-time hidden></button>
+      <div class="spot-chip-row">
+        <button type="button" class="spot-suggested-time" data-spot-suggested-time hidden></button>
+        <button type="button" class="spot-sync-btn" data-spot-sync-btn aria-expanded="false" hidden>
+          <span aria-hidden="true">◎</span>
+          <span data-spot-sync-label>{en ? 'Real-World Sync' : '実世界比較・画角'}</span>
+        </button>
+      </div>
       <div class="spot-thumbs" data-spot-thumbs data-custom-scroll="x" data-custom-scroll-always="true" hidden></div>
       <div class="spot-thumbs-bar" data-custom-scroll-bar="x" hidden></div>
     </div>
@@ -1028,6 +1034,83 @@ const kuasGalleryHref =
       <button class="btn btn--glass back" type="button" data-spot-back>{en ? '← Back to view' : '← 街の眺めに戻る'}</button>
     </div>
   </div>
+
+  <div class="sync-photo-overlay" data-sync-overlay aria-hidden="true" hidden>
+    <img data-sync-overlay-img alt="" decoding="async" />
+  </div>
+
+  <section
+    class="sync-pip"
+    data-sync-pip
+    aria-label={en ? 'Real-world photo & livecam comparison' : '実世界写真・ライブ画角シンクロ'}
+    hidden
+  >
+    <header class="sync-pip-head">
+      <div class="sync-pip-title-wrap">
+        <span class="sync-pip-kicker">REAL-WORLD SYNC</span>
+        <strong class="sync-pip-title" data-sync-title>{en ? 'Real-World Sync' : '実世界シンクロ'}</strong>
+      </div>
+      <button type="button" class="sync-pip-close" data-sync-close aria-label={en ? 'Close comparison drawer' : '実世界シンクロを閉じる'}>×</button>
+    </header>
+    <div class="sync-pip-tabs" role="group" aria-label={en ? 'Comparison mode' : '比較モード'}>
+      <button type="button" class="sync-pip-tab" data-sync-tab="photo" aria-pressed="true">{en ? 'Club Photos' : '部員写真'}</button>
+      <button type="button" class="sync-pip-tab" data-sync-tab="live" aria-pressed="false">{en ? 'Live & FOV' : 'ライブ・画角'}</button>
+    </div>
+    <div class="sync-pip-pane" data-sync-pane="photo">
+      <div class="sync-photo-stage" data-sync-photo-stage hidden>
+        <img data-sync-photo-img alt="" loading="lazy" decoding="async" />
+        <span class="sync-photo-credit" data-sync-photo-credit hidden></span>
+      </div>
+      <p class="sync-empty" data-sync-photo-empty hidden></p>
+      <div class="sync-photo-nav" data-sync-photo-nav hidden>
+        <button type="button" class="sync-nav-btn" data-sync-photo-prev aria-label={en ? 'Previous photo' : '前の写真'}>‹</button>
+        <span class="num sync-photo-counter" data-sync-photo-counter>1 / 1</span>
+        <button type="button" class="sync-nav-btn" data-sync-photo-next aria-label={en ? 'Next photo' : '次の写真'}>›</button>
+      </div>
+      <label class="sync-overlay-ctrl" data-sync-overlay-wrap hidden>
+        <span>{en ? '3D Overlay' : '3D透過重ね合わせ'}</span>
+        <input type="range" min="0" max="70" step="5" value="0" data-sync-overlay-slider />
+        <strong class="num" data-sync-overlay-value>0%</strong>
+      </label>
+    </div>
+    <div class="sync-pip-pane" data-sync-pane="live" hidden>
+      <p class="sync-live-name" data-sync-live-name hidden></p>
+      <p class="sync-live-meta num" data-sync-live-meta hidden></p>
+      <p class="sync-live-credit" data-sync-live-credit hidden></p>
+      <p class="sync-empty" data-sync-live-empty hidden></p>
+      <div class="sync-live-actions">
+        <button type="button" class="sync-match-btn" data-sync-match-btn hidden>{en ? 'Match 3D Lens View' : '3D画角を合わせる'}</button>
+        <a class="sync-live-link" data-sync-live-link href="https://www.youtube.com/@DMOKYOTO_Live" target="_blank" rel="noopener noreferrer" hidden>{en ? 'Official Live Channel ↗' : '公式ライブ映像を開く ↗'}</a>
+      </div>
+    </div>
+  </section>
+
+  <section
+    class="train-spot-card"
+    data-train-card
+    aria-label={en ? 'Live 3D Train Information' : '運行中の列車情報'}
+    hidden
+  >
+    <div class="train-spot-head">
+      <div class="train-spot-line">
+        <span class="train-spot-dot" data-train-dot aria-hidden="true"></span>
+        <div class="train-spot-titles">
+          <strong class="train-spot-name" data-train-line>—</strong>
+          <span class="train-spot-op" data-train-operator>—</span>
+        </div>
+      </div>
+      <button type="button" class="train-spot-close" data-train-close aria-label={en ? 'Close train card' : '列車情報を閉じる'}>×</button>
+    </div>
+    <div class="train-spot-stats">
+      <span class="train-spot-dir" data-train-dir>—</span>
+      <span class="train-spot-speed num" data-train-speed>0 km/h</span>
+      <span class="train-spot-meta" data-train-meta>—</span>
+    </div>
+    <div class="train-spot-actions">
+      <button type="button" class="train-spot-btn train-spot-btn--primary" data-train-ride hidden>{en ? 'Ride this line' : 'この路線に乗る'}</button>
+      <button type="button" class="train-spot-btn" data-train-follow aria-pressed="false">{en ? 'Follow train' : '列車を追う'}</button>
+    </div>
+  </section>
 
   <aside
     id="map-tour"
@@ -2269,6 +2352,9 @@ const kuasGalleryHref =
   .hero.is-cinema .labels,
   .hero.is-cinema .campus-card,
   .hero.is-cinema .spot-card,
+  .hero.is-cinema .sync-pip,
+  .hero.is-cinema .sync-photo-overlay,
+  .hero.is-cinema .train-spot-card,
   .hero.is-cinema .explore-guide {
     display: none;
   }
@@ -7208,6 +7294,412 @@ const kuasGalleryHref =
     .camera-actions {
       border-left: 0;
       padding-left: 0;
+    }
+  }
+
+  /* Wave R: Real-World Photo/Livecam Sync PiP Drawer & 3D Train Spotting Card */
+  .hero-stage.has-train-hover canvas {
+    cursor: pointer;
+  }
+  .spot-chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .spot-sync-btn {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    border: 1.5px solid color-mix(in srgb, var(--sketch-accent) 60%, var(--sketch-stroke));
+    background: var(--sketch-active-bg);
+    color: var(--sketch-accent);
+    font: 700 11.5px/1.2 var(--body);
+    cursor: pointer;
+    transition: background-color 0.16s, border-color 0.16s, transform 0.16s;
+  }
+  .spot-sync-btn:hover,
+  .spot-sync-btn:focus-visible {
+    border-color: var(--sketch-accent);
+    background: color-mix(in srgb, var(--sketch-accent) 22%, var(--sketch-paper));
+    transform: translateY(-1px);
+  }
+  .spot-sync-btn[aria-expanded='true'] {
+    background: var(--sketch-accent);
+    color: #fff;
+    border-color: var(--sketch-accent);
+  }
+  .spot-sync-btn[hidden] { display: none; }
+
+  .sync-photo-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    transition: opacity 0.14s ease;
+  }
+  .sync-photo-overlay[hidden] { display: none; }
+  .sync-photo-overlay img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    filter: contrast(1.03);
+  }
+
+  .sync-pip {
+    position: absolute;
+    left: var(--gutter);
+    bottom: clamp(44px, 6vw, 72px);
+    z-index: 6;
+    width: min(304px, calc(100vw - 24px));
+    padding: 12px 13px;
+    display: grid;
+    gap: 8px;
+    border-radius: var(--sketch-radius-card, 18px 14px 19px 15px / 15px 18px 14px 19px);
+    border: 2px solid var(--sketch-stroke);
+    background: var(--sketch-paper);
+    color: var(--sketch-ink);
+    box-shadow: var(--sketch-shadow, 0 12px 28px rgba(15, 23, 42, 0.22));
+    pointer-events: auto;
+  }
+  .sync-pip[hidden] { display: none; }
+  .hero.is-exploring .sync-pip {
+    left: auto;
+    right: var(--gutter);
+    bottom: calc(clamp(40px, 6vw, 72px) + 52px);
+  }
+  .hero.is-minimal .sync-pip,
+  .hero.is-flying .sync-pip,
+  .hero.is-riding .sync-pip,
+  .hero.no-3d .sync-pip,
+  .hero.is-minimal .sync-photo-overlay,
+  .hero.is-flying .sync-photo-overlay,
+  .hero.is-riding .sync-photo-overlay {
+    display: none;
+  }
+  .sync-pip-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .sync-pip-title-wrap {
+    display: grid;
+    gap: 1px;
+    min-width: 0;
+  }
+  .sync-pip-kicker {
+    font: 700 9.5px/1.1 var(--latin);
+    letter-spacing: 0.1em;
+    color: var(--sketch-accent);
+  }
+  .sync-pip-title {
+    font: 700 13.5px/1.25 var(--body);
+    color: var(--sketch-ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sync-pip-close {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--sketch-muted);
+    font: 700 17px/1 var(--body);
+    padding: 2px 6px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .sync-pip-close:hover,
+  .sync-pip-close:focus-visible {
+    color: var(--sketch-ink);
+    background: var(--sketch-fill-hover);
+  }
+  .sync-pip-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 5px;
+  }
+  .sync-pip-tab {
+    appearance: none;
+    padding: 5px 8px;
+    border-radius: 10px 7px 11px 8px / 8px 10px 7px 11px;
+    border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 42%, transparent);
+    background: var(--sketch-fill-hover);
+    color: var(--sketch-ink);
+    font: 600 11px/1.2 var(--body);
+    cursor: pointer;
+  }
+  .sync-pip-tab[aria-pressed='true'] {
+    border-color: var(--sketch-accent);
+    background: var(--sketch-active-bg);
+    color: var(--sketch-accent);
+    font-weight: 700;
+  }
+  .sync-pip-pane {
+    display: grid;
+    gap: 7px;
+  }
+  .sync-pip-pane[hidden] { display: none; }
+  .sync-photo-stage {
+    position: relative;
+    border-radius: 10px;
+    overflow: hidden;
+    aspect-ratio: 16 / 10;
+    background: color-mix(in srgb, var(--sketch-stroke) 10%, transparent);
+    border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 32%, transparent);
+  }
+  .sync-photo-stage[hidden] { display: none; }
+  .sync-photo-stage img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .sync-photo-credit {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.72);
+    color: #f8fafc;
+    font: 600 10px/1.2 var(--body);
+  }
+  .sync-photo-credit[hidden] { display: none; }
+  .sync-photo-nav {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+  }
+  .sync-photo-nav[hidden] { display: none; }
+  .sync-nav-btn {
+    appearance: none;
+    width: 26px;
+    height: 24px;
+    border-radius: 999px;
+    border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 45%, transparent);
+    background: var(--sketch-fill-hover);
+    color: var(--sketch-ink);
+    font: 700 14px/1 var(--body);
+    cursor: pointer;
+  }
+  .sync-nav-btn:hover { border-color: var(--sketch-accent); color: var(--sketch-accent); }
+  .sync-photo-counter { font-size: 11px; color: var(--sketch-muted); }
+  .sync-overlay-ctrl {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 8px;
+    font-size: 10.5px;
+    color: var(--sketch-muted);
+  }
+  .sync-overlay-ctrl[hidden] { display: none; }
+  .sync-overlay-ctrl input { width: 100%; accent-color: var(--sketch-accent); cursor: pointer; }
+  .sync-overlay-ctrl strong { font-size: 11px; color: var(--sketch-accent); min-width: 30px; text-align: right; }
+  .sync-empty {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--sketch-muted);
+  }
+  .sync-empty[hidden] { display: none; }
+  .sync-live-name {
+    margin: 0;
+    font: 700 12.5px/1.3 var(--body);
+    color: var(--sketch-ink);
+  }
+  .sync-live-meta {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--sketch-accent);
+    font-weight: 600;
+  }
+  .sync-live-credit {
+    margin: 0;
+    font-size: 10.5px;
+    color: var(--sketch-muted);
+  }
+  .sync-live-name[hidden],
+  .sync-live-meta[hidden],
+  .sync-live-credit[hidden] { display: none; }
+  .sync-live-actions {
+    display: grid;
+    gap: 6px;
+    padding-top: 2px;
+  }
+  .sync-match-btn {
+    appearance: none;
+    min-height: 32px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: 1.5px solid var(--sketch-accent);
+    background: var(--sketch-accent);
+    color: #fff;
+    font: 700 11.5px/1.2 var(--body);
+    cursor: pointer;
+    transition: filter 0.16s, transform 0.16s;
+  }
+  .sync-match-btn:hover { filter: brightness(1.06); transform: translateY(-1px); }
+  .sync-match-btn[hidden] { display: none; }
+  .sync-live-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 30px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 50%, transparent);
+    background: var(--sketch-fill-hover);
+    color: var(--sketch-ink);
+    font: 600 11px/1.2 var(--body);
+    text-decoration: none;
+    transition: border-color 0.16s, color 0.16s;
+  }
+  .sync-live-link:hover { border-color: var(--sketch-accent); color: var(--sketch-accent); }
+  .sync-live-link[hidden] { display: none; }
+
+  .train-spot-card {
+    position: absolute;
+    left: 50%;
+    bottom: clamp(46px, 6.5vw, 74px);
+    transform: translateX(-50%);
+    z-index: 7;
+    width: min(344px, calc(100vw - 24px));
+    padding: 10px 12px;
+    display: grid;
+    gap: 7px;
+    border-radius: 16px 13px 17px 14px / 14px 16px 13px 17px;
+    border: 2px solid var(--sketch-stroke);
+    border-left: 5px solid var(--train-color, var(--sketch-accent));
+    background: var(--sketch-paper);
+    color: var(--sketch-ink);
+    box-shadow: var(--sketch-shadow, 0 10px 26px rgba(15, 23, 42, 0.24));
+    pointer-events: auto;
+  }
+  .train-spot-card[hidden] { display: none; }
+  .hero.is-minimal .train-spot-card,
+  .hero.is-flying .train-spot-card,
+  .hero.is-riding .train-spot-card,
+  .hero.no-3d .train-spot-card {
+    display: none;
+  }
+  .train-spot-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .train-spot-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .train-spot-dot {
+    width: 11px;
+    height: 11px;
+    border-radius: 999px;
+    flex: none;
+    background: var(--train-color, var(--sketch-accent));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--train-color, var(--sketch-accent)) 28%, transparent);
+  }
+  .train-spot-titles {
+    display: grid;
+    min-width: 0;
+  }
+  .train-spot-name {
+    font: 700 13px/1.2 var(--body);
+    color: var(--sketch-ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .train-spot-op {
+    font: 600 10px/1.2 var(--body);
+    color: var(--sketch-muted);
+  }
+  .train-spot-close {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--sketch-muted);
+    font: 700 17px/1 var(--body);
+    padding: 2px 6px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .train-spot-close:hover { color: var(--sketch-ink); background: var(--sketch-fill-hover); }
+  .train-spot-stats {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    font-size: 11px;
+    color: var(--sketch-muted);
+  }
+  .train-spot-dir {
+    color: var(--sketch-ink);
+    font-weight: 600;
+  }
+  .train-spot-speed {
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--sketch-active-bg);
+    color: var(--sketch-accent);
+    font-weight: 700;
+    font-size: 11px;
+  }
+  .train-spot-actions {
+    display: flex;
+    gap: 6px;
+  }
+  .train-spot-btn {
+    appearance: none;
+    flex: 1 1 0;
+    min-height: 30px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1.5px solid color-mix(in srgb, var(--sketch-stroke) 50%, transparent);
+    background: var(--sketch-fill-hover);
+    color: var(--sketch-ink);
+    font: 700 11px/1.2 var(--body);
+    cursor: pointer;
+    transition: border-color 0.16s, background-color 0.16s, color 0.16s;
+  }
+  .train-spot-btn:hover { border-color: var(--sketch-accent); color: var(--sketch-accent); }
+  .train-spot-btn--primary {
+    border-color: var(--sketch-accent);
+    background: var(--sketch-accent);
+    color: #fff;
+  }
+  .train-spot-btn--primary:hover { filter: brightness(1.06); color: #fff; }
+  .train-spot-btn[aria-pressed='true'] {
+    border-color: var(--sketch-accent);
+    background: var(--sketch-active-bg);
+    color: var(--sketch-accent);
+  }
+  .train-spot-btn[hidden] { display: none; }
+
+  @media (max-width: 820px) {
+    .sync-pip,
+    .hero.is-exploring .sync-pip {
+      left: 12px;
+      right: 12px;
+      width: auto;
+      bottom: max(12px, env(safe-area-inset-bottom, 0px) + 10px);
+    }
+    .train-spot-card {
+      bottom: max(12px, env(safe-area-inset-bottom, 0px) + 10px);
     }
   }
 </style>

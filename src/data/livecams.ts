@@ -1,4 +1,4 @@
-import { toLocal } from '../scripts/hero/geo';
+import { toLocal } from '../scripts/hero/geo.ts';
 
 export type PhotoVantageCategory = 'kyoto-official' | 'aviation' | 'scenic';
 
