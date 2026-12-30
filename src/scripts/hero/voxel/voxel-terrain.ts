@@ -663,12 +663,18 @@ function buildMosaicFragmentShader(
 
       // Streets & railways from distance field (uniform control flow for roadAt)
       Road rd = roadAt(p);
-      float aa = max(fwWorld * .6, .12);
-      float onRoad = 1. - smoothstep(-aa, aa, rd.edge);
-      float onAve = 1. - smoothstep(-aa, aa, rd.avenue);
-      float walk = (1. - smoothstep(-aa, aa, rd.avenue - 3.2)) * (1. - onAve);
+      float roadCoverage = max(
+        uRoadsOn * inside(uRoadBox, p, 30.),
+        uRegionRoadsOn * inside(uRegionRoadBox, p, 30.)
+      );
+      // Cap SDF anti-aliasing width strictly below the 32 m no-road sentinel so oblique far mountain
+      // faces (fwWorld > 53 m/px) never trigger false road/avenue asphalt or night-lamp glow.
+      float aa = clamp(fwWorld * .6, .12, 14.);
+      float onRoad = (1. - smoothstep(-aa, aa, rd.edge)) * roadCoverage;
+      float onAve = (1. - smoothstep(-aa, aa, rd.avenue)) * roadCoverage;
+      float walk = (1. - smoothstep(-aa, aa, rd.avenue - 3.2)) * (1. - onAve) * roadCoverage;
       float railAA = clamp(fwidth(rd.rail) * .6, .12, 6.);
-      float onRail = 1. - smoothstep(-railAA, railAA, rd.rail);
+      float onRail = (1. - smoothstep(-railAA, railAA, rd.rail)) * roadCoverage;
       float fine = 1. - smoothstep(.6, 2.5, fwWorld);
 
       // Wave Q: Weathered Japanese asphalt aggregate grain, repair patches, dual tire-wear tracks,
@@ -937,10 +943,11 @@ function buildMosaicFragmentShader(
 
         distantLight = (1. - basinSurface.a) * basin
           + (1. - outerSurface.a) * (1. - basin) * uOuterOn * inside(uOuterBox, p, 120.);
-        // Never fade core Kyoto roads to zero at grazing ranges where southern-night-lights.bin is zero.
+        // Never fade core Kyoto roads to zero at grazing ranges where southern-night-lights.bin is zero,
+        // and strictly zero road-SDF emission outside mapped road coverage (uRoadBox / uRegionRoadBox).
         float hasOverview = smoothstep(.015, .07, distantLight);
         float roadRetain = mix(max(resolved, .62), resolved, hasOverview);
-        emit *= mix(1., roadRetain, max(core, detailed)) * nightRoadGate;
+        emit *= max(core, detailed) * roadRetain * nightRoadGate;
 
         // Zero-dot crisp urban night tapestry across South Kyoto / Muko / Nagaokakyo / Fushimi:
         // NEVER gate on aerial photo blue-cast (which varies across GSI sheets and sliced sharp seams);
@@ -1029,28 +1036,33 @@ function buildMosaicFragmentShader(
             float oGreen = smoothstep(.005, .036, surveyPhoto.g - max(surveyPhoto.r, surveyPhoto.b * .92));
             float oLuma = dot(surveyPhoto, vec3(.2126, .7152, .0722));
             float oChroma = max(surveyPhoto.r, max(surveyPhoto.g, surveyPhoto.b)) - min(surveyPhoto.r, min(surveyPhoto.g, surveyPhoto.b));
-            float oNeutral = 1. - smoothstep(.03, .14, oChroma);
+            float oNeutral = 1. - smoothstep(.026, .125, oChroma);
             float oWater = smoothstep(.012, .048, surveyPhoto.b - max(surveyPhoto.r, surveyPhoto.g * .96));
+            float oOliveForest = smoothstep(-.004, .016, surveyPhoto.g - surveyPhoto.b * 1.02) * (1. - smoothstep(.11, .21, oLuma));
+            float oSoil = smoothstep(.026, .085, surveyPhoto.r - surveyPhoto.b) * smoothstep(.010, .048, surveyPhoto.g - surveyPhoto.b);
             float oInTamba = 1. - smoothstep(-14000., -10500., p.x);
-            float oElevLo = mix(135., 265., oInTamba);
-            float oElevHi = mix(320., 460., oInTamba);
-            float oFlat = smoothstep(.86, .97, n.y) * (1. - smoothstep(oElevLo, oElevHi, vElevRaw));
+            float oElevLo = mix(115., 148., oInTamba);
+            float oElevHi = mix(168., 198., oInTamba);
+            // Strictly restrict orthophoto urban-light fallback to genuine flat basin/valley floors
+            // (slope <= ~14 deg, n.y >= 0.968) so forested 100 m DEM mountain ridges stay dark at night.
+            float oFlat = smoothstep(.968, .994, n.y) * (1. - smoothstep(oElevLo, oElevHi, vElevRaw));
             float oForest = 1. - smoothstep(.18, .55, mappedForest);
-            float oUrban = (1. - oGreen) * (1. - oWater) * smoothstep(.07, .24, oLuma) * (.32 + .68 * oNeutral) * oFlat * oForest * airfieldMask;
+            float oUrban = (1. - oGreen) * (1. - oOliveForest * .90) * (1. - oWater) * (1. - oSoil * .75)
+              * smoothstep(.115, .26, oLuma) * (.22 + .78 * oNeutral) * oFlat * oForest * airfieldMask;
             if (oUrban > .01) {
               vec2 oWarp = vec2(vnoise(p * .0016 + 3.1), vnoise(p * .0016 + 17.4)) * 220.;
               float oFilD = (vnoise((p + oWarp) * .0024) - .5) * 16.;
               float oFil = exp(-(oFilD * oFilD)) * smoothstep(.28, .72, vnoise(p * .0009 + 5.2));
               float oCluster = smoothstep(.26, .76, vnoise(p * .00062 + 2.1));
-              // Boost Yagi & Sonobe town basins in Tamba (higher elevation valley floor) so distant towns shine warmly
+              // Gentle warmth on flat valley-floor towns (Yagi & Sonobe in Tamba) without lighting hillsides.
               float yagiHub = exp(-dot(p - vec2(-21383., -7378.), p - vec2(-21383., -7378.)) / (2800. * 2800.));
               float sonobeHub = exp(-dot(p - vec2(-25400., -11100.), p - vec2(-25400., -11100.)) / (4000. * 4000.));
-              float tambaTown = 1. + 2.4 * max(yagiHub, sonobeHub) + 1.05 * oInTamba;
+              float tambaTown = 1. + .65 * max(yagiHub, sonobeHub) + .22 * oInTamba;
               vec3 oCol = mix(vec3(.98, .60, .24), vec3(1., .84, .58), clamp(oFil * .55 + oCluster * .35, 0., 1.));
               vec3 oOrganic = evalStreetLamps(p, dx, dy, oUrban, clamp(oFil * .75 + .25, 0., 1.));
-              float oStrength = (.020 + .026 * oCluster + .052 * oFil) * tambaTown;
+              float oStrength = (.016 + .022 * oCluster + .046 * oFil) * tambaTown;
               float oEnergy = (1. - exp(-oStrength * oUrban * 2.3)) / 2.3;
-              vec3 fallbackEmit = (oCol * oEnergy + oOrganic * (.08 * tambaTown)) * nightGroundGate * shimmer;
+              vec3 fallbackEmit = (oCol * oEnergy + oOrganic * (.072 * tambaTown)) * nightGroundGate * shimmer;
               emit = mix(emit, max(emit, fallbackEmit), fallbackGate);
             }
           }

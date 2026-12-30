@@ -462,13 +462,19 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         // an even tone far away instead of shimmering. Thin markings fade by how much of the
         // pixel they would cover.
         Road rd = roadAt(p);
-        float aa = max(fp * .6, .12);
-        float onRoad = 1. - smoothstep(-aa, aa, rd.edge);
-        float onAve = 1. - smoothstep(-aa, aa, rd.avenue);
-        float walk = (1. - smoothstep(-aa, aa, rd.avenue - 3.2)) * (1. - onAve);
+        float roadCoverage = max(
+          uRoadsOn * inside(uRoadBox, p, 30.),
+          uRegionRoadsOn * inside(uRegionRoadBox, p, 30.)
+        );
+        // Cap SDF anti-aliasing width strictly below the 32 m no-road sentinel so oblique far mountain
+        // faces (fp > 53 m/px) never trigger false road/avenue asphalt or night-lamp glow.
+        float aa = clamp(fp * .6, .12, 14.);
+        float onRoad = (1. - smoothstep(-aa, aa, rd.edge)) * roadCoverage;
+        float onAve = (1. - smoothstep(-aa, aa, rd.avenue)) * roadCoverage;
+        float walk = (1. - smoothstep(-aa, aa, rd.avenue - 3.2)) * (1. - onAve) * roadCoverage;
         // A grazing view can span many metres along a track, but its ballast stays narrow.
         float railAA = clamp(fwidth(rd.rail) * .6, .12, 6.);
-        float onRail = 1. - smoothstep(-railAA, railAA, rd.rail);
+        float onRail = (1. - smoothstep(-railAA, railAA, rd.rail)) * roadCoverage;
         float fine = 1. - smoothstep(.6, 2.5, fp);
         // asphalt: subtle aggregate grain, repair wear, dual tire-wear tracks & Japanese amber centerlines
         float patchy = mix(.5, vnoise(p * .07), 1. - smoothstep(4., 12., fp));
@@ -632,7 +638,7 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
             + (1.-outerSurface.a)*(1.-basin)*uOuterOn*inside(uOuterBox,p,120.);
           float hasOverview = smoothstep(.015, .07, distantLight);
           float roadRetain = mix(max(resolved, .62), resolved, hasOverview);
-          emit *= mix(1., roadRetain, max(core, detailed)) * nightRoadGate;
+          emit *= max(core, detailed) * roadRetain * nightRoadGate;
           // Crisp zero-dot urban night tapestry across South Kyoto suburbs (anisotropic, energy-conserving)
           if (nightGroundGate > .001) {
             float nonWoods = 1. - smoothstep(.22, .60, mappedForest);
@@ -730,11 +736,12 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
                 float oChroma=max(surveyPhoto.r,max(surveyPhoto.g,surveyPhoto.b))-min(surveyPhoto.r,min(surveyPhoto.g,surveyPhoto.b));
                 float oNeutral=1.-smoothstep(.026,.125,oChroma);
                 float oWater=smoothstep(.008,.032,surveyPhoto.b-surveyPhoto.r)*(1.-smoothstep(.08,.18,oLuma));
-                float oSoil=smoothstep(.032,.095,surveyPhoto.r-surveyPhoto.b)*smoothstep(.014,.055,surveyPhoto.g-surveyPhoto.b);
+                float oOliveForest=smoothstep(-.004,.016,surveyPhoto.g-surveyPhoto.b*1.02)*(1.-smoothstep(.11,.21,oLuma));
+                float oSoil=smoothstep(.026,.085,surveyPhoto.r-surveyPhoto.b)*smoothstep(.010,.048,surveyPhoto.g-surveyPhoto.b);
                 float oCanopyClear=1.-smoothstep(.16,.46,mappedForest);
-                float oFlatUrban=smoothstep(.85,.965,n.y)*(1.-smoothstep(140.,360.,vWorld.y));
-                float oBuilt=(1.-oGreen)*(1.-oWater)*(1.-oSoil*.72)*oCanopyClear
-                            *smoothstep(.065,.20,oLuma)*(.24+.76*oNeutral)*oFlatUrban*airfieldMask;
+                float oFlatUrban=smoothstep(.968,.994,n.y)*(1.-smoothstep(115.,185.,vWorld.y));
+                float oBuilt=(1.-oGreen)*(1.-oOliveForest*.90)*(1.-oWater)*(1.-oSoil*.75)*oCanopyClear
+                            *smoothstep(.115,.26,oLuma)*(.22+.78*oNeutral)*oFlatUrban*airfieldMask;
                 if(oBuilt>.01){
                   float oDenom=max(oBaseLuma+.045,.045);
                   float oLocalDetail=clamp(abs(oLuma-oBaseLuma)/oDenom,0.,1.);

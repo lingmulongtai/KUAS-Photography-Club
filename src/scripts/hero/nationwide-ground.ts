@@ -1047,10 +1047,14 @@ function buildNationwideFragmentShader(allowDiscard: boolean): string {
       if (airportMask > 0.005) {
         float luma = photoLuma;
         float chroma = max(rawPhoto.r, max(rawPhoto.g, rawPhoto.b)) - min(rawPhoto.r, min(rawPhoto.g, rawPhoto.b));
-        float neutral = 1.0 - smoothstep(0.03, 0.14, chroma);
-        float flatUrban = smoothstep(0.84, 0.965, geomN.y) * (1.0 - smoothstep(180.0, 520.0, vElev));
-        float photoUrban = (1.0 - green) * smoothstep(0.08, 0.28, luma) * (0.28 + 0.72 * neutral);
-        float metroFill = (1.0 - green * 0.85) * metro * flatUrban * 0.26;
+        float neutral = 1.0 - smoothstep(0.026, 0.125, chroma);
+        float oliveForest = smoothstep(-0.004, 0.016, rawPhoto.g - rawPhoto.b * 1.02) * (1.0 - smoothstep(0.11, 0.21, luma));
+        float bareSoil = smoothstep(0.028, 0.090, rawPhoto.r - rawPhoto.b) * smoothstep(0.012, 0.052, rawPhoto.g - rawPhoto.b);
+        float flatBasin = smoothstep(0.962, 0.992, geomN.y) * (1.0 - smoothstep(145.0, 290.0, vElev));
+        float flatHighValley = smoothstep(0.985, 0.997, geomN.y) * (1.0 - smoothstep(420.0, 680.0, vElev)) * smoothstep(0.15, 0.30, luma);
+        float flatUrban = max(flatBasin, flatHighValley);
+        float photoUrban = (1.0 - green) * (1.0 - oliveForest * 0.88) * (1.0 - bareSoil * 0.72) * smoothstep(0.115, 0.28, luma) * (0.22 + 0.78 * neutral);
+        float metroFill = (1.0 - green * 0.85) * (1.0 - oliveForest * 0.85) * metro * flatUrban * 0.26;
         float urban = clamp(max(photoUrban * flatUrban, metroFill), 0.0, 1.0) * (1.0 - waterAlpha) * airportMask;
         if (urban > 0.01) {
           float dist = vDist;

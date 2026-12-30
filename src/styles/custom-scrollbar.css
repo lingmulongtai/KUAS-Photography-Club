@@ -31,13 +31,13 @@
   --ksb-edge-offset: 4px;
   --ksb-ease: cubic-bezier(0.22, 1, 0.36, 1);
 
-  --ksb-rest-opacity: 0.72;
-  --ksb-root-rest-opacity: 0.62;
-  --ksb-always-opacity: 0.84;
+  --ksb-rest-opacity: 0;
+  --ksb-root-rest-opacity: 0;
+  --ksb-always-opacity: 0;
 
-  /* Tasteful pre-JS / noscript fallback so native white Windows scrollbars never flash. */
-  scrollbar-color: color-mix(in srgb, var(--sketch-stroke) 42%, transparent) transparent;
-  scrollbar-width: thin;
+  /* Keep native scrollbars unobtrusive before JS hides them cleanly. */
+  scrollbar-color: transparent transparent;
+  scrollbar-width: none;
 }
 
 :root[data-theme="dark"],
@@ -51,10 +51,19 @@
   --ksb-thumb-shadow: rgba(0, 0, 0, 0.36);
 }
 
-/* Pre-JS / noscript WebKit fallback */
+/* Hide native scrollbars on root & intro immediately so no scrollbar flashes at rest or during intro */
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+.hero-intro::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Pre-JS / noscript WebKit fallback for inner scrollable panels */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 0;
+  height: 0;
 }
 
 ::-webkit-scrollbar-track {
@@ -210,21 +219,23 @@ html.ksb-ready .pin-trips[data-custom-scroll-shell] {
 
 .ksb-rail.is-overflowing {
   opacity: var(--ksb-rest-opacity);
-  pointer-events: auto;
+  pointer-events: none;
 }
 
 .ksb-rail.is-always.is-overflowing {
   opacity: var(--ksb-always-opacity);
+  pointer-events: none;
 }
 
 .ksb-rail--root.is-overflowing {
   opacity: var(--ksb-root-rest-opacity);
+  pointer-events: none;
 }
 
-.ksb-rail.is-overflowing:hover,
 .ksb-rail.is-overflowing.is-scrolling,
 .ksb-rail.is-overflowing.is-dragging {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .ksb-rail.is-hidden {
@@ -256,8 +267,9 @@ html.ksb-ready .pin-trips[data-custom-scroll-shell] {
   z-index: 48;
 }
 
-/* Hide root page scrollbar cleanly when full-screen overlays lock document scroll */
-html.hero-intro-open .ksb-rail--root,
+/* Hide ALL custom scrollbars completely during the intro curtain, and root rail while menu drawer is open */
+html.hero-intro-open .ksb-rail,
+.hero-intro .ksb-rail,
 html.menu-open .ksb-rail--root {
   opacity: 0 !important;
   pointer-events: none !important;

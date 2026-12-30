@@ -49,6 +49,38 @@ export interface DriveCarState {
   headlightsLit: boolean;
   turnSignal: -1 | 0 | 1;
   cameraMode: DriveCameraMode;
+  /** Shaped steering input [-1..1] for progressive tap vs hold feel. */
+  steerInputSmoothed: number;
+  /** Rigid-body angular yaw deflection velocity (deg/s) from corner collisions. */
+  yawRateDeg: number;
+  /** Brake-to-reverse dwell timer (s) preventing accidental reverse when tapping S to slow down. */
+  reverseDwellSec: number;
+  /** Spring-damper suspension pitch offset (deg; + squat on accel, - dive on brake/front hit). */
+  suspPitchDeg: number;
+  suspPitchVel: number;
+  /** Spring-damper suspension body roll offset (deg; cornering roll & side impacts). */
+  suspRollDeg: number;
+  suspRollVel: number;
+  /** Spring-damper vertical bounce offset (m; curb hops & impact shudder). */
+  suspBounceM: number;
+  suspBounceVel: number;
+  /** Decaying impact energy (0..1) driving camera shake & feedback. */
+  impactIntensity: number;
+  /** Internal cooldown clock (s) throttling consecutive impact sounds during wall scrapes. */
+  impactSoundCooldownSec: number;
+  /** Previous frame ground elevation (m) for curb/bump detection. */
+  prevGroundY: number;
+}
+
+export interface DriveEnvironmentQuery {
+  /** True when (x, z) is open water (river, lake, bay) NOT covered by a bridge deck. */
+  isWater?: (x: number, z: number) => boolean;
+  /** Active surface rain wetness (0..1) reducing lateral tire grip gently. */
+  wetness?: number;
+  /** Active winter snow cover (0..1) reducing lateral tire grip gently. */
+  snow?: number;
+  /** Optional collision callback for audio / haptics (`intensity` in 0..1). */
+  onImpact?: (intensity: number, kind: 'wall' | 'curb' | 'water') => void;
 }
 
 export interface DriveInput {
@@ -83,6 +115,12 @@ export interface DriveChaseCamera {
   orbitPitchDeg: number;
   orbitDistScale: number;
   orbitReturning: boolean;
+  /** Seconds elapsed since user last orbited the camera (drives gentle auto-recenter when driving). */
+  orbitIdleSec: number;
+  /** Smoothed corner look-ahead yaw offset (deg) into active turns. */
+  lookAheadYawDeg: number;
+  /** Internal harmonic phase for damped collision impact camera shake. */
+  shakePhase: number;
   lastCameraMode: DriveCameraMode;
   lastVehicleStyle: DriveVehicleStyle;
 }
@@ -98,18 +136,32 @@ const WHEELBASE_M = 2.65;
 const BIKE_WHEELBASE_M = 1.48;
 const WHEEL_RADIUS_M = 0.34;
 const BIKE_WHEEL_RADIUS_M = 0.33;
-const CAR_COLLIDER_RADIUS_M = 1.18;
-const BIKE_COLLIDER_RADIUS_M = 0.65;
-const MAX_STEER_RAD = 31 * RAD;
-const CHASE_BACK_M = 8.2;
-const BIKE_CHASE_BACK_M = 4.9;
-const CHASE_HEIGHT_M = 2.55;
+const CAR_COLLIDER_RADIUS_M = 0.94;
+const CAR_CENTER_RADIUS_M = 0.96;
+const CAR_HULL_LEVER_M = 1.34;
+const BIKE_COLLIDER_RADIUS_M = 0.48;
+const BIKE_HULL_LEVER_M = 0.58;
+const MAX_STEER_RAD = 34 * RAD;
+const CHASE_BACK_M = 7.35;
+const BIKE_CHASE_BACK_M = 4.75;
+const CHASE_HEIGHT_M = 2.65;
 const SHADOW_LAYER = 1;
+const REVERSE_DWELL_THRESHOLD_S = 0.20;
+const STEEP_CLIFF_GRAD = 0.62; // ~32 deg slope barrier
 
 const scratchProbe = { x: 0, y: 0, z: 0 };
 const scratchFrom = { x: 0, y: 0, z: 0 };
 const scratchTo = { x: 0, y: 0, z: 0 };
 const scratchCamPos = { x: 0, y: 0, z: 0 };
+const CAR_HULL_PROBES = [
+  { lever: CAR_HULL_LEVER_M, radius: CAR_COLLIDER_RADIUS_M, yOff: 0.88 },
+  { lever: 0, radius: CAR_CENTER_RADIUS_M, yOff: 1.02 },
+  { lever: -CAR_HULL_LEVER_M, radius: CAR_COLLIDER_RADIUS_M, yOff: 0.88 },
+] as const;
+const BIKE_HULL_PROBES = [
+  { lever: BIKE_HULL_LEVER_M, radius: BIKE_COLLIDER_RADIUS_M, yOff: 0.78 },
+  { lever: -BIKE_HULL_LEVER_M, radius: BIKE_COLLIDER_RADIUS_M, yOff: 0.78 },
+] as const;
 
 function safeGround(groundAt: (x: number, z: number) => number, x: number, z: number): number {
   const g = groundAt(x, z);
@@ -149,14 +201,41 @@ export function findClearDriveSpot(
   collider?: BuildingColliderQuery,
   scaleX = 1,
   scaleZ = 1,
+  isWater?: (x: number, z: number) => boolean,
 ): { x: number; y: number; z: number; yawDeg: number } {
   const invSx = 1 / Math.max(0.25, scaleX);
   const invSz = 1 / Math.max(0.25, scaleZ);
   const normYaw = ((yawDeg % 360) + 360) % 360;
   const y0 = safeGround(groundAt, x, z);
-  if (!collider) return { x, y: y0, z, yawDeg: normYaw };
+  if (!collider && !isWater) return { x, y: y0, z, yawDeg: normYaw };
 
-  const radii = [0, 5, 10, 16, 24, 34, 46, 62];
+  const hullClearAt = (cx: number, cy: number, cz: number, testYawDeg: number): boolean => {
+    if (isWater?.(cx, cz)) return false;
+    const rad = testYawDeg * RAD;
+    const fx = Math.sin(rad);
+    const fz = -Math.cos(rad);
+    if (isWater) {
+      if (isWater(cx + fx * CAR_HULL_LEVER_M * invSx, cz + fz * CAR_HULL_LEVER_M * invSz)) return false;
+      if (isWater(cx - fx * CAR_HULL_LEVER_M * invSx, cz - fz * CAR_HULL_LEVER_M * invSz)) return false;
+    }
+    if (!collider) return true;
+    for (let i = 0; i < CAR_HULL_PROBES.length; i++) {
+      const p = CAR_HULL_PROBES[i];
+      if (
+        collider.resolveSphere(
+          { x: cx + fx * p.lever * invSx, y: cy + p.yOff, z: cz + fz * p.lever * invSz },
+          p.radius + 0.18,
+          { verticalRadius: 0.85 },
+        ).hit
+      ) {
+        return false;
+      }
+    }
+    if (collider.resolveSphere({ x: cx, y: cy + 2.05, z: cz }, 1.15).hit) return false;
+    return true;
+  };
+
+  const radii = [0, 5, 10, 16, 24, 34, 46, 62, 82];
   let best: { x: number; y: number; z: number; yawDeg: number; score: number } | null = null;
 
   for (let rIdx = 0; rIdx < radii.length; rIdx++) {
@@ -167,27 +246,46 @@ export function findClearDriveSpot(
       const cx = x + Math.sin(ang) * r * invSx;
       const cz = z - Math.cos(ang) * r * invSz;
       const cy = safeGround(groundAt, cx, cz);
-      if (collider.resolveSphere({ x: cx, y: cy + 0.95, z: cz }, 1.45).hit) continue;
-      if (collider.resolveSphere({ x: cx, y: cy + 2.1, z: cz }, 1.25).hit) continue;
+      if (isWater?.(cx, cz)) continue;
+      // Reject sheer cliffs when searching for a driveable street spawn
+      const gx = (safeGround(groundAt, cx + 2.0 * invSx, cz) - safeGround(groundAt, cx - 2.0 * invSx, cz)) * 0.25;
+      const gz = (safeGround(groundAt, cx, cz + 2.0 * invSz) - safeGround(groundAt, cx, cz - 2.0 * invSz)) * 0.25;
+      const slopeGrad = Math.hypot(gx, gz);
+      if (slopeGrad > 0.50 && r < 62) continue;
 
-      let sight = measureRoadSightline(cx, cy, cz, normYaw, collider, 22, scaleX, scaleZ);
       let chosenYaw = normYaw;
-      if (sight < 10) {
+      if (!hullClearAt(cx, cy, cz, chosenYaw)) {
+        // Try rotating yaw to fit cleanly inside narrow alleys before discarding this spot
+        let foundYaw = false;
+        for (let d = 1; d < 8; d++) {
+          const testYaw = (normYaw + d * 45) % 360;
+          if (hullClearAt(cx, cy, cz, testYaw)) {
+            chosenYaw = testYaw;
+            foundYaw = true;
+            break;
+          }
+        }
+        if (!foundYaw) continue;
+      }
+
+      let sight = collider ? measureRoadSightline(cx, cy, cz, chosenYaw, collider, 24, scaleX, scaleZ) : 24;
+      if (collider && sight < 12) {
         for (let d = 0; d < 8; d++) {
           const testYaw = (normYaw + d * 45) % 360;
-          const testSight = measureRoadSightline(cx, cy, cz, testYaw, collider, 22, scaleX, scaleZ);
+          if (!hullClearAt(cx, cy, cz, testYaw)) continue;
+          const testSight = measureRoadSightline(cx, cy, cz, testYaw, collider, 24, scaleX, scaleZ);
           if (testSight > sight + 0.5) {
             sight = testSight;
             chosenYaw = testYaw;
           }
         }
       }
-      const backSight = measureRoadSightline(cx, cy, cz, (chosenYaw + 180) % 360, collider, 6.5, scaleX, scaleZ);
-      const score = sight + backSight * 1.4 - r * 0.14;
+      const backSight = collider ? measureRoadSightline(cx, cy, cz, (chosenYaw + 180) % 360, collider, 6.5, scaleX, scaleZ) : 6.5;
+      const score = sight + backSight * 1.4 - r * 0.14 - slopeGrad * 18;
       if (!best || score > best.score) {
         best = { x: cx, y: cy, z: cz, yawDeg: chosenYaw, score };
       }
-      if (sight >= 18 && backSight >= 5.5 && r <= 16) {
+      if (sight >= 18 && backSight >= 5.5 && slopeGrad <= 0.25 && r <= 16) {
         return { x: cx, y: cy, z: cz, yawDeg: chosenYaw };
       }
     }
@@ -206,10 +304,11 @@ export function createInitialDriveState(
   cityNight = 0,
   scaleX = 1,
   scaleZ = 1,
+  isWater?: (x: number, z: number) => boolean,
 ): DriveCarState {
   const bx = clamp(pos.x, bounds[0] + 100, bounds[2] - 100);
   const bz = clamp(pos.z, bounds[1] + 100, bounds[3] - 100);
-  const spot = findClearDriveSpot(bx, bz, yawDeg, groundAt, collider, scaleX, scaleZ);
+  const spot = findClearDriveSpot(bx, bz, yawDeg, groundAt, collider, scaleX, scaleZ, isWater);
   return {
     x: spot.x,
     y: spot.y,
@@ -235,6 +334,18 @@ export function createInitialDriveState(
     headlightsLit: cityNight > 0.2,
     turnSignal: 0,
     cameraMode,
+    steerInputSmoothed: 0,
+    yawRateDeg: 0,
+    reverseDwellSec: 0,
+    suspPitchDeg: 0,
+    suspPitchVel: 0,
+    suspRollDeg: 0,
+    suspRollVel: 0,
+    suspBounceM: 0,
+    suspBounceVel: 0,
+    impactIntensity: 0,
+    impactSoundCooldownSec: 0,
+    prevGroundY: spot.y,
   };
 }
 
@@ -261,6 +372,9 @@ export function createDriveChaseCamera(
     orbitPitchDeg: 0,
     orbitDistScale: 1,
     orbitReturning: false,
+    orbitIdleSec: 0,
+    lookAheadYawDeg: 0,
+    shakePhase: 0,
     lastCameraMode: state.cameraMode,
     lastVehicleStyle: state.vehicleStyle,
   };
@@ -269,8 +383,9 @@ export function createDriveChaseCamera(
 }
 
 /**
- * Step Ackermann ground driving physics, terrain slope pitch/roll hugging,
- * automatic/manual cruise & headlights, and smooth building collider deflection.
+ * Step progressive Ackermann ground driving physics, true 2D tire grip & drift,
+ * multi-hull oriented chassis building/water/cliff collision with restitution, wall-slide,
+ * lever-arm yaw deflection torque (r x J), and spring-damper 4-wheel suspension.
  */
 export function stepDriveMode(
   state: DriveCarState,
@@ -281,6 +396,7 @@ export function stepDriveMode(
   collider?: BuildingColliderQuery,
   scaleX = 1,
   scaleZ = 1,
+  envQuery?: DriveEnvironmentQuery,
 ): void {
   const dt = clamp(Number.isFinite(dtRaw) ? dtRaw : 0, 0, 0.08);
   if (dt <= 0) return;
@@ -293,84 +409,183 @@ export function stepDriveMode(
   const isBike = state.vehicleStyle === 'bike';
   const wheelbase = isBike ? BIKE_WHEELBASE_M : WHEELBASE_M;
   const wheelRadius = isBike ? BIKE_WHEEL_RADIUS_M : WHEEL_RADIUS_M;
-  const colliderRadius = isBike ? BIKE_COLLIDER_RADIUS_M : CAR_COLLIDER_RADIUS_M;
+  const hullProbes = isBike ? BIKE_HULL_PROBES : CAR_HULL_PROBES;
 
   const mult = clamp(input.speedMult ?? 1.0, 0.5, 3.0);
-  const maxFwdSpeed = (input.boost ? (isBike ? 26 : 34) : (isBike ? 17.5 : 21)) * Math.min(2.1, 0.6 + mult * 0.5);
+  const maxFwdSpeed = (input.boost ? (isBike ? 26 : 34) : (isBike ? 17.5 : 22)) * Math.min(2.1, 0.6 + mult * 0.5);
   const cruiseSpeed = (isBike ? 8.6 : 13.8) * Math.min(1.8, 0.65 + mult * 0.4);
-  const maxRevSpeed = isBike ? 3.2 : 8.0;
+  const maxRevSpeed = isBike ? 3.2 : 8.5;
 
-  let throttle = clamp(Number.isFinite(input.throttle) ? input.throttle : 0, -1, 1);
+  const throttle = clamp(Number.isFinite(input.throttle) ? input.throttle : 0, -1, 1);
   const steerIn = clamp(Number.isFinite(input.steer) ? input.steer : 0, -1, 1);
+  const wetness = clamp(Number.isFinite(envQuery?.wetness) ? envQuery!.wetness! : 0, 0, 1);
+  const snowAmt = clamp(Number.isFinite(envQuery?.snow) ? envQuery!.snow! : 0, 0, 1);
   state.atRedLight = false;
 
-  // Manual brake cancels auto-cruise
+  // Initialize any newly added fields defensively when reusing partial/legacy state objects
+  if (!Number.isFinite(state.steerInputSmoothed)) state.steerInputSmoothed = 0;
+  if (!Number.isFinite(state.yawRateDeg)) state.yawRateDeg = 0;
+  if (!Number.isFinite(state.reverseDwellSec)) state.reverseDwellSec = 0;
+  if (!Number.isFinite(state.suspPitchDeg)) state.suspPitchDeg = 0;
+  if (!Number.isFinite(state.suspPitchVel)) state.suspPitchVel = 0;
+  if (!Number.isFinite(state.suspRollDeg)) state.suspRollDeg = 0;
+  if (!Number.isFinite(state.suspRollVel)) state.suspRollVel = 0;
+  if (!Number.isFinite(state.suspBounceM)) state.suspBounceM = 0;
+  if (!Number.isFinite(state.suspBounceVel)) state.suspBounceVel = 0;
+  if (!Number.isFinite(state.impactIntensity)) state.impactIntensity = 0;
+  if (!Number.isFinite(state.impactSoundCooldownSec)) state.impactSoundCooldownSec = 0;
+  if (!Number.isFinite(state.prevGroundY)) state.prevGroundY = state.y;
+
+  state.impactSoundCooldownSec = Math.max(0, state.impactSoundCooldownSec - dt);
+  state.impactIntensity *= Math.exp(-5.8 * dt);
+  if (state.impactIntensity < 0.004) state.impactIntensity = 0;
+
+  // Manual brake or reverse cancels auto-cruise
   if (input.brake || throttle < -0.15) {
     state.cruiseOn = false;
   }
 
+  const initYawRad = state.yawDeg * RAD;
+  const initFwdX = Math.sin(initYawRad);
+  const initFwdZ = -Math.cos(initYawRad);
+  const initRightX = Math.cos(initYawRad);
+  const initRightZ = Math.sin(initYawRad);
+
+  // Sample current terrain longitudinal & lateral slope before integrating drive forces
+  const gFwd0 = safeGround(groundAt, state.x + initFwdX * 1.6 * invSx, state.z + initFwdZ * 1.6 * invSz);
+  const gBack0 = safeGround(groundAt, state.x - initFwdX * 1.6 * invSx, state.z - initFwdZ * 1.6 * invSz);
+  const sinRoadSlope = clamp((gFwd0 - gBack0) / 3.2, -0.75, 0.75);
+
+  // True-metre 2D planar velocity decomposed into forward & lateral tire axes
+  let velX = Number.isFinite(state.vx) ? state.vx * sx : initFwdX * state.speed;
+  let velZ = Number.isFinite(state.vz) ? state.vz * sz : initFwdZ * state.speed;
+  // Sync velocity cleanly when caller externally sets `state.speed` (e.g. unit test or teleport)
+  const rawFwdDot = velX * initFwdX + velZ * initFwdZ;
+  if (Math.abs(rawFwdDot - state.speed) > 1.5 && Math.hypot(velX, velZ) < 0.25 && Math.abs(state.speed) > 0.25) {
+    velX = initFwdX * state.speed;
+    velZ = initFwdZ * state.speed;
+  }
+  let vFwd = velX * initFwdX + velZ * initFwdZ;
+  let vLat = velX * initRightX + velZ * initRightZ;
+  const prevFwdSpeed = vFwd;
+
   let braking = false;
   if (input.brake) {
     braking = true;
-    const brakeDecel = 24;
-    if (Math.abs(state.speed) <= brakeDecel * dt) state.speed = 0;
-    else state.speed -= Math.sign(state.speed) * brakeDecel * dt;
+    state.reverseDwellSec = 0;
+    const brakeDecel = (isBike ? 22 : 25) * (1 - 0.16 * wetness - 0.22 * snowAmt);
+    if (Math.abs(vFwd) <= brakeDecel * dt) vFwd = 0;
+    else vFwd -= Math.sign(vFwd) * brakeDecel * dt;
   } else if (throttle > 0.05) {
-    const accel = (input.boost ? 16.5 : 10.5) * (0.75 + 0.25 * mult);
-    if (state.speed < -0.2) {
+    state.reverseDwellSec = 0;
+    const baseAccel = (input.boost ? (isBike ? 15.0 : 17.2) : (isBike ? 10.2 : 11.4)) * (0.75 + 0.25 * mult);
+    // Low-end torque curve makes starting from a stop crisp while tapering smoothly near top speed
+    const speedFrac = clamp(Math.max(0, vFwd) / Math.max(1, maxFwdSpeed), 0, 1);
+    const accel = baseAccel * (1.12 - 0.34 * speedFrac);
+    if (vFwd < -0.2) {
       braking = true;
-      state.speed = Math.min(0, state.speed + 20 * dt);
+      vFwd = Math.min(0, vFwd + 22 * dt);
     } else {
-      state.speed = Math.min(maxFwdSpeed, state.speed + accel * throttle * dt);
+      vFwd = Math.min(maxFwdSpeed, vFwd + accel * throttle * dt);
     }
   } else if (throttle < -0.05) {
-    if (state.speed > 0.35) {
+    if (vFwd > 0.35) {
       braking = true;
-      state.speed = Math.max(0, state.speed - 21 * Math.abs(throttle) * dt);
+      state.reverseDwellSec = REVERSE_DWELL_THRESHOLD_S;
+      const brakeDecel = 22.5 * (1 - 0.14 * wetness - 0.18 * snowAmt);
+      vFwd = Math.max(0, vFwd - brakeDecel * Math.abs(throttle) * dt);
+    } else if (vFwd > 0.02) {
+      braking = true;
+      vFwd = 0;
+      if (state.reverseDwellSec <= 0) state.reverseDwellSec = REVERSE_DWELL_THRESHOLD_S;
+    } else if (state.reverseDwellSec > 0) {
+      // Hold briefly at 0 m/s before flipping into reverse so quick braking taps never snap backwards
+      braking = true;
+      vFwd = 0;
+      state.reverseDwellSec = Math.max(0, state.reverseDwellSec - dt);
     } else {
-      state.speed = Math.max(-maxRevSpeed, state.speed - 7.5 * Math.abs(throttle) * dt);
+      vFwd = Math.max(-maxRevSpeed, vFwd - 8.5 * Math.abs(throttle) * dt);
     }
   } else if (state.cruiseOn) {
-    const err = cruiseSpeed - state.speed;
+    state.reverseDwellSec = 0;
+    const err = cruiseSpeed - vFwd;
     const a = clamp(err * 1.8, -8, 7.5);
-    state.speed = clamp(state.speed + a * dt, 0, maxFwdSpeed);
+    vFwd = clamp(vFwd + a * dt, 0, maxFwdSpeed);
   } else {
-    // Smooth coasting rolling + aerodynamic drag
-    const drag = 1.65 + Math.abs(state.speed) * 0.032;
-    if (Math.abs(state.speed) <= drag * dt) state.speed = 0;
-    else state.speed -= Math.sign(state.speed) * drag * dt;
+    state.reverseDwellSec = 0;
+    // Smooth coasting engine-braking + rolling + aerodynamic drag
+    const drag = 1.85 + Math.abs(vFwd) * 0.036;
+    if (Math.abs(vFwd) <= drag * dt) vFwd = 0;
+    else vFwd -= Math.sign(vFwd) * drag * dt;
+  }
+
+  // Real longitudinal slope gravity (uphill requires real throttle, downhill builds gentle momentum)
+  if (!braking && (Math.abs(vFwd) > 0.08 || Math.abs(throttle) > 0.05 || Math.abs(sinRoadSlope) > 0.14)) {
+    const slopeGravity = -9.81 * sinRoadSlope * 0.56;
+    vFwd = clamp(vFwd + slopeGravity * dt, -maxRevSpeed, maxFwdSpeed * 1.08);
+    if (Math.abs(throttle) <= 0.05 && !state.cruiseOn && Math.abs(sinRoadSlope) < 0.08 && Math.abs(vFwd) < 0.06) {
+      vFwd = 0;
+    }
   }
 
   state.braking = braking;
-  state.reversing = state.speed < -0.25;
+  state.reversing = vFwd < -0.25;
 
-  // High-speed steering sensitivity taper so highway cruising stays rock-steady
-  const speedRatio = clamp(Math.abs(state.speed) / 28, 0, 1);
-  const maxSteerAtSpeed = MAX_STEER_RAD * (1 - 0.56 * speedRatio);
-  const targetSteer = steerIn * maxSteerAtSpeed;
-  const steerBlend = 1 - Math.exp(-(Math.abs(steerIn) > 0.05 ? 9.5 : 11.5) * dt);
-  state.steerAngleRad += (targetSteer - state.steerAngleRad) * steerBlend;
+  // Progressive non-linear steering: silky micro-corrections on short taps, nimble lock when held,
+  // and snappy self-centering when released.
+  const steerAbs = Math.abs(steerIn);
+  const steerRampRate = steerAbs > 0.05
+    ? (Math.sign(steerIn) !== Math.sign(state.steerInputSmoothed) && Math.abs(state.steerInputSmoothed) > 0.08 ? 11.5 : 5.4)
+    : 12.5;
+  state.steerInputSmoothed += (steerIn - state.steerInputSmoothed) * (1 - Math.exp(-steerRampRate * dt));
+  if (steerAbs < 0.01 && Math.abs(state.steerInputSmoothed) < 0.004) state.steerInputSmoothed = 0;
+  const shapedSteer = Math.sign(state.steerInputSmoothed) * (0.52 * Math.abs(state.steerInputSmoothed) + 0.48 * state.steerInputSmoothed * state.steerInputSmoothed);
 
-  state.turnSignal = Math.abs(state.steerAngleRad) > 0.16 ? (state.steerAngleRad > 0 ? 1 : -1) : 0;
+  // Speed-sensitive Ackermann steering envelope (tight 34 deg parking/alley lock, calm highway precision)
+  const absSpeed = Math.abs(vFwd);
+  const lowSpeedLock = MAX_STEER_RAD;
+  const highSpeedRatio = clamp((absSpeed - 4.5) / 26, 0, 1);
+  const maxSteerAtSpeed = lowSpeedLock * (1 - 0.72 * Math.sqrt(highSpeedRatio));
+  const targetSteer = shapedSteer * maxSteerAtSpeed;
+  const steerWheelBlend = 1 - Math.exp(-(steerAbs > 0.05 ? 11.0 : 13.5) * dt);
+  state.steerAngleRad += (targetSteer - state.steerAngleRad) * steerWheelBlend;
 
-  // Ackermann bicycle-model yaw rate: omega = (v / L) * tan(delta)
+  state.turnSignal = Math.abs(state.steerAngleRad) > 0.11 ? (state.steerAngleRad > 0 ? 1 : -1) : 0;
+
+  // Physically bounded Ackermann yaw rate (caps peak lateral G so brief taps never spin into walls)
+  const gripMult = 1 - 0.22 * wetness - 0.30 * snowAmt;
+  const maxLatAccel = (isBike ? 9.8 : 9.4) * gripMult * (input.brake ? 1.12 : 1.0);
   let omegaRad = 0;
-  if (Math.abs(state.speed) > 0.05) {
-    omegaRad = (state.speed / wheelbase) * Math.tan(state.steerAngleRad);
+  if (absSpeed > 0.06) {
+    const rawOmega = (vFwd / wheelbase) * Math.tan(state.steerAngleRad);
+    const maxOmega = absSpeed > 3.5 ? maxLatAccel / absSpeed : 2.25;
+    omegaRad = clamp(rawOmega, -maxOmega, maxOmega);
+    // Subtle handbrake kick helps initiate tight urban hairpin turns cleanly
+    if (input.brake && absSpeed > 5.0 && Math.abs(shapedSteer) > 0.15) {
+      omegaRad *= 1.24;
+    }
     state.yawDeg = (((state.yawDeg + omegaRad * DEG * dt) % 360) + 360) % 360;
   } else if (Math.abs(steerIn) > 0.15 && Math.abs(throttle) > 0.05) {
-    // Gentle stationary steering nudge when pulling away from a tight alley
-    state.yawDeg = (((state.yawDeg + steerIn * 36 * dt) % 360) + 360) % 360;
+    // Gentle crawl turn when pulling away from a tight curb
+    state.yawDeg = (((state.yawDeg + steerIn * 34 * dt) % 360) + 360) % 360;
+  }
+
+  // Apply damped collision angular deflection velocity (`yawRateDeg` from r x J corner impacts)
+  if (Math.abs(state.yawRateDeg) > 0.05) {
+    state.yawDeg = (((state.yawDeg + state.yawRateDeg * dt) % 360) + 360) % 360;
+    const alignRate = isBike ? 10.5 : 8.8;
+    state.yawRateDeg *= Math.exp(-alignRate * dt);
+    if (Math.abs(state.yawRateDeg) < 0.08) state.yawRateDeg = 0;
   }
 
   // Physically derived centripetal cornering lean angle for Street-Bike mode (up to ±16°)
   const targetLeanDeg = isBike
-    ? clamp(Math.atan((state.speed * omegaRad) / 9.81) * DEG * 1.15, -16, 16)
+    ? clamp(Math.atan((vFwd * omegaRad) / 9.81) * DEG * 1.15, -16, 16)
     : 0;
   state.leanDeg += (targetLeanDeg - state.leanDeg) * (1 - Math.exp(-9.5 * dt));
   if (Math.abs(state.leanDeg) < 0.02 && targetLeanDeg === 0) state.leanDeg = 0;
   state.bellRingAnim = Math.max(0, state.bellRingAnim - dt * 2.4);
-  state.cadencePhase = (state.cadencePhase + Math.abs(state.speed) * dt * 0.85) % (Math.PI * 200);
+  state.cadencePhase = (state.cadencePhase + absSpeed * dt * 0.85) % (Math.PI * 200);
 
   const yawRad = state.yawDeg * RAD;
   const fwdX = Math.sin(yawRad);
@@ -378,53 +593,356 @@ export function stepDriveMode(
   const rightX = Math.cos(yawRad);
   const rightZ = Math.sin(yawRad);
 
-  const stepVx = fwdX * state.speed;
-  const stepVz = fwdZ * state.speed;
+  // Lateral tire grip & controlled slip: crisp tracking on dry asphalt, smooth power-slide on handbrake/wet/snow
+  const deltaYawRad = omegaRad * dt;
+  // Centrifugal transfer into subtle slip only during hard handbrake / wet high-speed turns
+  if (input.brake && absSpeed > 5.5) {
+    vLat += -vFwd * deltaYawRad * 0.55;
+  } else if (wetness + snowAmt > 0.15 && absSpeed > 8.0) {
+    vLat += -vFwd * deltaYawRad * (0.14 * wetness + 0.22 * snowAmt);
+  }
+  const latGripRate = input.brake
+    ? 3.4 * gripMult
+    : (isBike ? 14.0 : 12.5) * gripMult;
+  vLat *= Math.exp(-latGripRate * dt);
+  if (Math.abs(vLat) < 0.015) vLat = 0;
 
-  let nextX = clamp(state.x + stepVx * dt * invSx, bounds[0] + 60, bounds[2] - 60);
-  let nextZ = clamp(state.z + stepVz * dt * invSz, bounds[1] + 60, bounds[3] - 60);
-  let nextY = safeGround(groundAt, nextX, nextZ);
+  // Reconstruct true-metre planar velocity after drive/grip forces
+  velX = fwdX * vFwd + rightX * vLat;
+  velZ = fwdZ * vFwd + rightZ * vLat;
 
-  // Building collision resolution with smooth true-metre wall slide deflection
-  if (collider) {
-    scratchFrom.x = state.x;
-    scratchFrom.y = state.y + 0.95;
-    scratchFrom.z = state.z;
-    scratchProbe.x = nextX;
-    scratchProbe.y = nextY + 0.95;
-    scratchProbe.z = nextZ;
-    const stepDistM = Math.hypot((nextX - state.x) * sx, (nextZ - state.z) * sz);
-    const hit =
-      stepDistM > 0.6 && typeof collider.sweepSphere === 'function'
-        ? collider.sweepSphere(scratchFrom, scratchProbe, colliderRadius)
-        : collider.resolveSphere(scratchProbe, colliderRadius);
-    if (hit.hit) {
-      nextX = clamp(scratchProbe.x, bounds[0] + 60, bounds[2] - 60);
-      nextZ = clamp(scratchProbe.z, bounds[1] + 60, bounds[3] - 60);
-      nextY = safeGround(groundAt, nextX, nextZ);
-      const rawNx = (Number.isFinite(hit.nx) ? hit.nx : 0) / sx;
-      const rawNz = (Number.isFinite(hit.nz) ? hit.nz : 0) / sz;
-      const nLen = Math.hypot(rawNx, rawNz);
-      const nx = nLen > 1e-6 ? rawNx / nLen : 0;
-      const nz = nLen > 1e-6 ? rawNz / nLen : 0;
-      const vn = stepVx * nx + stepVz * nz;
-      if (vn < 0) {
-        // Project speed onto tangent and damp impact cleanly
-        const tangX = stepVx - vn * nx;
-        const tangZ = stepVz - vn * nz;
-        const tangSpeed = (tangX * fwdX + tangZ * fwdZ) * 0.72;
-        state.speed = clamp(tangSpeed, -maxRevSpeed, maxFwdSpeed);
-        if (Math.abs(vn) > 6) state.cruiseOn = false;
+  const fireImpact = (intensityRaw: number, kind: 'wall' | 'curb' | 'water') => {
+    const intensity = clamp(intensityRaw, 0, 1);
+    if (intensity <= 0.04) return;
+    state.impactIntensity = Math.max(state.impactIntensity, intensity);
+    if (state.impactSoundCooldownSec <= 0) {
+      state.impactSoundCooldownSec = kind === 'curb' ? 0.16 : 0.20;
+      envQuery?.onImpact?.(intensity, kind);
+    }
+  };
+
+  // Substepped swept motion + multi-hull oriented chassis collision (eliminates bumper clipping & wall tunneling!)
+  let curX = state.x;
+  let curZ = state.z;
+  let curY = safeGround(groundAt, curX, curZ);
+  const totalStepDist = Math.hypot(velX * dt, velZ * dt);
+  const substeps = clamp(Math.ceil(totalStepDist / 0.45), 1, 4);
+  const subDt = dt / substeps;
+
+  for (let sub = 0; sub < substeps; sub++) {
+    const stepPrevX = curX;
+    const stepPrevZ = curZ;
+    const stepPrevY = curY;
+    curX = clamp(curX + velX * subDt * invSx, bounds[0] + 60, bounds[2] - 60);
+    curZ = clamp(curZ + velZ * subDt * invSz, bounds[1] + 60, bounds[3] - 60);
+    curY = safeGround(groundAt, curX, curZ);
+
+    // 1. Multi-hull building/structure collision with restitution, Coulomb wall-slide & r x J yaw deflection
+    if (collider) {
+      let hitAny = false;
+      let deepestPen = 0;
+      let domNx = 0;
+      let domNz = 0;
+      let domLever = 0;
+      const hullY = curY;
+      for (let pass = 0; pass < 2; pass++) {
+        let minPushX = 0;
+        let maxPushX = 0;
+        let minPushZ = 0;
+        let maxPushZ = 0;
+        let passHit = false;
+        for (let pi = 0; pi < hullProbes.length; pi++) {
+          const probe = hullProbes[pi];
+          const offX = fwdX * probe.lever * invSx;
+          const offZ = fwdZ * probe.lever * invSz;
+          const px = curX + offX;
+          const pz = curZ + offZ;
+          scratchProbe.x = px;
+          scratchProbe.y = hullY + probe.yOff;
+          scratchProbe.z = pz;
+          let hit;
+          if (pass === 0 && totalStepDist > 0.55 && typeof collider.sweepSphere === 'function') {
+            scratchFrom.x = stepPrevX + offX;
+            scratchFrom.y = stepPrevY + probe.yOff;
+            scratchFrom.z = stepPrevZ + offZ;
+            hit = collider.sweepSphere(scratchFrom, scratchProbe, probe.radius, { verticalRadius: 0.84 });
+          } else {
+            hit = collider.resolveSphere(scratchProbe, probe.radius, { verticalRadius: 0.84 });
+          }
+          if (hit.hit) {
+            passHit = true;
+            hitAny = true;
+            const dpx = scratchProbe.x - px;
+            const dpz = scratchProbe.z - pz;
+            if (dpx < minPushX) minPushX = dpx;
+            if (dpx > maxPushX) maxPushX = dpx;
+            if (dpz < minPushZ) minPushZ = dpz;
+            if (dpz > maxPushZ) maxPushZ = dpz;
+            const penM = Math.hypot(dpx * sx, dpz * sz);
+            if (penM >= deepestPen) {
+              deepestPen = penM;
+              const rawNx = (Number.isFinite(hit.nx) ? hit.nx : 0) / sx;
+              const rawNz = (Number.isFinite(hit.nz) ? hit.nz : 0) / sz;
+              const nLen = Math.hypot(rawNx, rawNz);
+              if (nLen > 1e-6) {
+                domNx = rawNx / nLen;
+                domNz = rawNz / nLen;
+              } else if (penM > 1e-6) {
+                domNx = (dpx * sx) / penM;
+                domNz = (dpz * sz) / penM;
+              }
+              domLever = probe.lever;
+            }
+          }
+        }
+        if (!passHit) break;
+        // Directional envelope push-out avoids 3x over-push when all 3 hull spheres graze the same facade
+        curX = clamp(curX + minPushX + maxPushX, bounds[0] + 60, bounds[2] - 60);
+        curZ = clamp(curZ + minPushZ + maxPushZ, bounds[1] + 60, bounds[3] - 60);
+      }
+
+      if (hitAny && (domNx !== 0 || domNz !== 0)) {
+        curY = safeGround(groundAt, curX, curZ);
+        const vn = velX * domNx + velZ * domNz;
+        if (vn < 0) {
+          const impactSpeed = -vn;
+          const restitution = impactSpeed > 3.2 ? 0.28 : impactSpeed > 1.2 ? 0.16 : 0.06;
+          const jN = -(1 + restitution) * vn;
+          velX += domNx * jN;
+          velZ += domNz * jN;
+
+          // Coulomb tangential scrape friction (smooth glancing slide along building facades)
+          const tx = -domNz;
+          const tz = domNx;
+          const vt = velX * tx + velZ * tz;
+          const scrapeMu = 0.22;
+          const dampT = Math.min(Math.abs(vt), scrapeMu * jN);
+          if (Math.abs(vt) > 1e-4) {
+            velX -= Math.sign(vt) * dampT * tx;
+            velZ -= Math.sign(vt) * dampT * tz;
+          }
+
+          // Exact 2D lever-arm yaw deflection torque (r x J): front-corner clips deflect nose parallel to wall!
+          if (Math.abs(domLever) > 0.05 && impactSpeed > 0.6) {
+            const rx = fwdX * domLever;
+            const rz = fwdZ * domLever;
+            const torque = (rx * domNz - rz * domNx) * jN;
+            const inertia = isBike ? 1.1 : 2.6;
+            const deltaOmegaDeg = clamp((torque / inertia) * DEG * 0.42, -140, 140);
+            state.yawRateDeg = clamp(state.yawRateDeg + deltaOmegaDeg, -165, 165);
+          }
+
+          // Kick chassis suspension & impact shake proportional to impulse
+          const impFwd = (domNx * fwdX + domNz * fwdZ) * jN;
+          const impRight = (domNx * rightX + domNz * rightZ) * jN;
+          state.suspPitchVel = clamp(state.suspPitchVel + impFwd * 4.5, -55, 55);
+          state.suspRollVel = clamp(state.suspRollVel - impRight * 5.2, -65, 65);
+          state.suspBounceVel = clamp(state.suspBounceVel + Math.min(impactSpeed * 0.16, 1.3), -1.8, 1.8);
+
+          if (impactSpeed > 4.5) state.cruiseOn = false;
+          fireImpact((impactSpeed - 0.8) / 14, 'wall');
+        }
+      }
+    }
+
+    // 2. Water / riverbank guardrail barrier (never drive or creep underwater into Kamo River / bays; bridges pass cleanly!)
+    if (envQuery?.isWater) {
+      const noseLever = isBike ? 0.65 : 1.45;
+      const tailLever = isBike ? -0.60 : -1.35;
+      const halfWidth = isBike ? 0.35 : 0.82;
+      const hullWaterHit = (cx: number, cz: number): { hit: boolean; x: number; z: number; lever: number } => {
+        if (envQuery.isWater!(cx, cz)) return { hit: true, x: cx, z: cz, lever: 0 };
+        const fx = cx + fwdX * noseLever * invSx;
+        const fz = cz + fwdZ * noseLever * invSz;
+        if (envQuery.isWater!(fx, fz)) return { hit: true, x: fx, z: fz, lever: noseLever };
+        const flx = fx - rightX * halfWidth * invSx;
+        const flz = fz - rightZ * halfWidth * invSz;
+        if (envQuery.isWater!(flx, flz)) return { hit: true, x: flx, z: flz, lever: noseLever };
+        const frx = fx + rightX * halfWidth * invSx;
+        const frz = fz + rightZ * halfWidth * invSz;
+        if (envQuery.isWater!(frx, frz)) return { hit: true, x: frx, z: frz, lever: noseLever };
+        const rx = cx + fwdX * tailLever * invSx;
+        const rz = cz + fwdZ * tailLever * invSz;
+        if (envQuery.isWater!(rx, rz)) return { hit: true, x: rx, z: rz, lever: tailLever };
+        return { hit: false, x: cx, z: cz, lever: 0 };
+      };
+      const wHit = hullWaterHit(curX, curZ);
+      if (wHit.hit) {
+        const sampleX = wHit.x;
+        const sampleZ = wHit.z;
+        // Multi-radius dry-shore normal estimate (works cleanly on both narrow canals and wide bays)
+        let snx = 0;
+        let snz = 0;
+        for (const probeD of [1.8, 4.8]) {
+          const wE = envQuery.isWater(sampleX + probeD * invSx, sampleZ) ? 1 : 0;
+          const wW = envQuery.isWater(sampleX - probeD * invSx, sampleZ) ? 1 : 0;
+          const wS = envQuery.isWater(sampleX, sampleZ + probeD * invSz) ? 1 : 0;
+          const wN = envQuery.isWater(sampleX, sampleZ - probeD * invSz) ? 1 : 0;
+          const gx = wW - wE;
+          const gz = wN - wS;
+          if (gx !== 0 || gz !== 0) {
+            snx += gx;
+            snz += gz;
+            break;
+          }
+        }
+        const sLen = Math.hypot(snx, snz);
+        if (sLen > 1e-4) {
+          snx /= sLen;
+          snz /= sLen;
+        } else {
+          // Fallback: push directly back toward previous dry position (or opposite travel velocity)
+          const bx = (stepPrevX - curX) * sx;
+          const bz = (stepPrevZ - curZ) * sz;
+          const bLen = Math.hypot(bx, bz);
+          if (bLen > 1e-4) {
+            snx = bx / bLen;
+            snz = bz / bLen;
+          } else {
+            const vLen = Math.hypot(velX, velZ);
+            snx = vLen > 1e-4 ? -velX / vLen : -fwdX;
+            snz = vLen > 1e-4 ? -velZ / vLen : -fwdZ;
+          }
+        }
+        // Zero-creep guarantee: revert strictly to the last dry hull position (never allow creeping
+        // into water under sustained full throttle), nudging shoreward only if the nudged pose is dry.
+        const prevWet = hullWaterHit(stepPrevX, stepPrevZ).hit;
+        if (!prevWet) {
+          const candX = clamp(stepPrevX + snx * 0.14 * invSx, bounds[0] + 60, bounds[2] - 60);
+          const candZ = clamp(stepPrevZ + snz * 0.14 * invSz, bounds[1] + 60, bounds[3] - 60);
+          if (!hullWaterHit(candX, candZ).hit) {
+            curX = candX;
+            curZ = candZ;
+          } else {
+            curX = stepPrevX;
+            curZ = stepPrevZ;
+          }
+        } else {
+          // Rescue if already intersecting shoreline (e.g. tight turn near bank edge)
+          let rescued = false;
+          for (const dOut of [0.35, 0.9, 1.8, 3.2]) {
+            const candX = clamp(stepPrevX + snx * dOut * invSx, bounds[0] + 60, bounds[2] - 60);
+            const candZ = clamp(stepPrevZ + snz * dOut * invSz, bounds[1] + 60, bounds[3] - 60);
+            if (!hullWaterHit(candX, candZ).hit) {
+              curX = candX;
+              curZ = candZ;
+              rescued = true;
+              break;
+            }
+          }
+          if (!rescued) {
+            curX = stepPrevX;
+            curZ = stepPrevZ;
+          }
+        }
+        curY = safeGround(groundAt, curX, curZ);
+        const wvn = velX * snx + velZ * snz;
+        if (wvn < 0) {
+          const wImp = -wvn;
+          const wRest = wImp > 2.5 ? 0.24 : 0.08;
+          const wJn = -(1 + wRest) * wvn;
+          velX += snx * wJn;
+          velZ += snz * wJn;
+          // Coulomb tangential scrape along stone river embankment (zero creep, smooth glancing slide)
+          const wtx = -snz;
+          const wtz = snx;
+          const wvt = velX * wtx + velZ * wtz;
+          const wDampT = Math.min(Math.abs(wvt), 0.28 * wJn);
+          if (Math.abs(wvt) > 1e-4) {
+            velX -= Math.sign(wvt) * wDampT * wtx;
+            velZ -= Math.sign(wvt) * wDampT * wtz;
+          }
+          if (Math.abs(wHit.lever) > 0.1 && wImp > 0.6) {
+            const rx = fwdX * wHit.lever;
+            const rz = fwdZ * wHit.lever;
+            state.yawRateDeg = clamp(state.yawRateDeg + clamp(((rx * snz - rz * snx) * wJn / 2.4) * DEG * 0.35, -90, 90), -140, 140);
+          }
+          state.suspBounceVel = clamp(state.suspBounceVel + Math.min(wImp * 0.12, 0.9), -1.5, 1.5);
+          if (wImp > 3.5) state.cruiseOn = false;
+          fireImpact((wImp - 0.6) / 12, 'water');
+        }
+      }
+    }
+
+    // 3. Steep-cliff / vertical embankment barrier (> ~32 deg slopes deflect cleanly along hillside contour)
+    const cgx = (safeGround(groundAt, curX + 1.6 * invSx, curZ) - safeGround(groundAt, curX - 1.6 * invSx, curZ)) / 3.2;
+    const cgz = (safeGround(groundAt, curX, curZ + 1.6 * invSz) - safeGround(groundAt, curX, curZ - 1.6 * invSz)) / 3.2;
+    const gradMag = Math.hypot(cgx, cgz);
+    if (gradMag > STEEP_CLIFF_GRAD) {
+      const downNx = -cgx / gradMag;
+      const downNz = -cgz / gradMag;
+      const uphillVel = -(velX * downNx + velZ * downNz);
+      if (uphillVel > 0) {
+        const pushBack = clamp((gradMag - STEEP_CLIFF_GRAD) * 1.4, 0.05, 0.55);
+        curX = clamp(stepPrevX + downNx * pushBack * invSx, bounds[0] + 60, bounds[2] - 60);
+        curZ = clamp(stepPrevZ + downNz * pushBack * invSz, bounds[1] + 60, bounds[3] - 60);
+        curY = safeGround(groundAt, curX, curZ);
+        velX += downNx * (uphillVel * 1.15 + 1.2);
+        velZ += downNz * (uphillVel * 1.15 + 1.2);
+        if (uphillVel > 3.5) {
+          state.cruiseOn = false;
+          fireImpact((uphillVel - 1.0) / 14, 'curb');
+        }
       }
     }
   }
 
-  state.vx = (nextX - state.x) / dt;
-  state.vz = (nextZ - state.z) / dt;
+  const nextX = curX;
+  const nextZ = curZ;
+  const nextY = curY;
+
+  // Keep signed forward speed & planar velocity synced directly to post-impulse velocity
+  // so bounce restitution & oblique wall-slide momentum carry accurately into the next frame.
+  const resolvedFwd = velX * fwdX + velZ * fwdZ;
+  state.speed = clamp(resolvedFwd, -maxRevSpeed, maxFwdSpeed * 1.08);
+  const maxPlanar = Math.max(maxFwdSpeed * 1.08, maxRevSpeed);
+  const planarMag = Math.hypot(velX, velZ);
+  if (planarMag > maxPlanar && planarMag > 1e-4) {
+    const s = maxPlanar / planarMag;
+    velX *= s;
+    velZ *= s;
+  }
+  state.vx = velX * invSx;
+  state.vz = velZ * invSz;
   state.x = nextX;
   state.z = nextZ;
   state.y = nextY;
   state.wheelSpinRad = (state.wheelSpinRad + (state.speed * dt) / wheelRadius) % (Math.PI * 200);
+
+  // Detect sharp curb / bridge-lip elevation steps for tactile spring suspension hop
+  const dyStep = nextY - state.prevGroundY;
+  state.prevGroundY = nextY;
+  const expectedSlopeDy = sinRoadSlope * state.speed * dt;
+  const curbDelta = dyStep - expectedSlopeDy;
+  if (Math.abs(curbDelta) > 0.055 && Math.abs(curbDelta) < 0.45 && absSpeed > 1.2) {
+    state.suspBounceVel = clamp(state.suspBounceVel + curbDelta * 3.8, -1.2, 1.2);
+    state.suspPitchVel = clamp(state.suspPitchVel + curbDelta * 14, -22, 22);
+    if (Math.abs(curbDelta) > 0.11 && absSpeed > 5.0) {
+      fireImpact(clamp(absSpeed / 22, 0.12, 0.42), 'curb');
+    }
+  }
+
+  // Spring-damper 4-wheel chassis suspension (acceleration squat, brake dive, corner roll, bounce)
+  const longAccel = clamp((state.speed - prevFwdSpeed) / dt, -26, 20);
+  const latAccel = clamp(state.speed * omegaRad, -12, 12);
+  const targetSuspPitch = isBike ? clamp(longAccel * 0.10, -2.5, 2.2) : clamp(longAccel * 0.16, -3.4, 2.4);
+  const targetSuspRoll = isBike ? 0 : clamp(-latAccel * 0.42, -4.2, 4.2);
+
+  // Semi-implicit Euler spring-damper (stiff, well-damped automotive coilovers; strictly unconditionally stable for dt<=0.08)
+  const kPitch = 46;
+  const cPitch = 9.5;
+  state.suspPitchVel += ((targetSuspPitch - state.suspPitchDeg) * kPitch - state.suspPitchVel * cPitch) * dt;
+  state.suspPitchDeg = clamp(state.suspPitchDeg + state.suspPitchVel * dt, -6.5, 5.5);
+
+  const kRoll = 42;
+  const cRoll = 9.0;
+  state.suspRollVel += ((targetSuspRoll - state.suspRollDeg) * kRoll - state.suspRollVel * cRoll) * dt;
+  state.suspRollDeg = clamp(state.suspRollDeg + state.suspRollVel * dt, -7.5, 7.5);
+
+  const kBounce = 78;
+  const cBounce = 11.5;
+  state.suspBounceVel += (-state.suspBounceM * kBounce - state.suspBounceVel * cBounce) * dt;
+  state.suspBounceM = clamp(state.suspBounceM + state.suspBounceVel * dt, -0.14, 0.18);
 
   // Terrain slope hugging (pitch & roll sampled across wheelbase & track width)
   const gFwd = safeGround(groundAt, nextX + fwdX * 1.6 * invSx, nextZ + fwdZ * 1.6 * invSz);
@@ -602,6 +1120,55 @@ export function playDriveBellSound(style: DriveVehicleStyle, enabled = true): vo
   }
 }
 
+/** Synthesize a damped low-end body thud / curb bump / guardrail knock with 0 asset bytes. */
+export function playDriveImpactSound(
+  intensityRaw: number,
+  kind: 'wall' | 'curb' | 'water' = 'wall',
+  enabled = true,
+): void {
+  if (!enabled || typeof window === 'undefined') return;
+  const intensity = clamp(Number.isFinite(intensityRaw) ? intensityRaw : 0, 0, 1);
+  if (intensity < 0.06) return;
+  const Ctor = (window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext }).AudioContext
+    ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctor) return;
+  const schedule = (ctx: AudioContext) => {
+    try {
+      const t0 = ctx.currentTime;
+      const gainPeak = (kind === 'curb' ? 0.075 : 0.14) * intensity;
+      // Low chassis thud oscillator (pitch drop 125 -> 42 Hz)
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      const startFreq = kind === 'water' ? 160 : kind === 'curb' ? 105 : 132;
+      osc.frequency.setValueAtTime(startFreq, t0);
+      osc.frequency.exponentialRampToValueAtTime(38, t0 + 0.14);
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(gainPeak, t0 + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + (kind === 'curb' ? 0.12 : 0.20));
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.22);
+    } catch {
+      // Ignore WebAudio scheduling errors.
+    }
+  };
+  try {
+    bellAudioCtx ??= new Ctor();
+    const ctx = bellAudioCtx;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().then(() => {
+        if (bellAudioCtx === ctx && ctx.state === 'running') schedule(ctx);
+      }).catch(() => {});
+    } else if (ctx.state === 'running') {
+      schedule(ctx);
+    }
+  } catch {
+    // Audio playback is optional when blocked by autoplay policy.
+  }
+}
+
 export function orbitDriveChaseCamera(
   chase: DriveChaseCamera,
   deltaYawDeg: number,
@@ -610,6 +1177,7 @@ export function orbitDriveChaseCamera(
 ): void {
   if (!Number.isFinite(deltaYawDeg) || !Number.isFinite(deltaPitchDeg)) return;
   chase.orbitReturning = false;
+  chase.orbitIdleSec = 0;
   if (cameraMode === 'hood') {
     chase.orbitYawDeg = clamp(chase.orbitYawDeg + deltaYawDeg, -75, 75);
     chase.orbitPitchDeg = clamp(chase.orbitPitchDeg + deltaPitchDeg, -18, 35);
@@ -628,6 +1196,7 @@ export function zoomDriveChaseCamera(chase: DriveChaseCamera, factor: number): v
 }
 
 export function resetDriveChaseCameraOrbit(chase: DriveChaseCamera, instant = false): void {
+  chase.orbitIdleSec = 0;
   if (instant) {
     chase.orbitYawDeg = 0;
     chase.orbitPitchDeg = 0;
@@ -648,12 +1217,17 @@ export function stepDriveChaseCamera(
   scaleX = 1,
   scaleZ = 1,
   snap = false,
+  orbitDragging = false,
 ): void {
   const dt = clamp(Number.isFinite(dtRaw) ? dtRaw : 0.016, 0.001, 0.08);
   const sx = Math.max(0.25, scaleX);
   const sz = Math.max(0.25, scaleZ);
   const invSx = 1 / sx;
   const invSz = 1 / sz;
+
+  if (!Number.isFinite(chase.orbitIdleSec)) chase.orbitIdleSec = 0;
+  if (!Number.isFinite(chase.lookAheadYawDeg)) chase.lookAheadYawDeg = 0;
+  if (!Number.isFinite(chase.shakePhase)) chase.shakePhase = 0;
 
   const modeChanged = chase.lastCameraMode !== state.cameraMode || chase.lastVehicleStyle !== state.vehicleStyle;
   if (modeChanged) {
@@ -663,6 +1237,32 @@ export function stepDriveChaseCamera(
     chase.orbitPitchDeg = 0;
     chase.orbitDistScale = 1;
     chase.orbitReturning = false;
+    chase.orbitIdleSec = 0;
+    chase.lookAheadYawDeg = 0;
+  }
+
+  // Gently auto-recenter camera behind the vehicle after ~1.6 s of active forward driving
+  if (orbitDragging) {
+    chase.orbitIdleSec = 0;
+    chase.orbitReturning = false;
+  } else if (
+    !chase.orbitReturning &&
+    state.cameraMode === 'chase' &&
+    Math.abs(state.speed) > 2.2 &&
+    (Math.abs(chase.orbitYawDeg) > 0.4 || Math.abs(chase.orbitPitchDeg) > 0.4)
+  ) {
+    chase.orbitIdleSec += dt;
+    if (chase.orbitIdleSec >= 1.6) {
+      const kAuto = reducedMotion ? 1 : 1 - Math.exp(-3.0 * dt);
+      chase.orbitYawDeg += (0 - chase.orbitYawDeg) * kAuto;
+      chase.orbitPitchDeg += (0 - chase.orbitPitchDeg) * kAuto;
+      if (Math.abs(chase.orbitYawDeg) < 0.2 && Math.abs(chase.orbitPitchDeg) < 0.2) {
+        chase.orbitYawDeg = 0;
+        chase.orbitPitchDeg = 0;
+      }
+    }
+  } else if (!orbitDragging && Math.abs(state.speed) <= 2.2) {
+    chase.orbitIdleSec = 0;
   }
 
   if (chase.orbitReturning) {
@@ -692,7 +1292,26 @@ export function stepDriveChaseCamera(
     : 0;
   chase.rollDeg += (targetCamRoll - chase.rollDeg) * (snap || modeChanged ? 1 : 1 - Math.exp(-10 * dt));
 
-  const yawRad = (state.yawDeg + chase.orbitYawDeg) * RAD;
+  // Corner look-ahead swings the chase view gently into turns so upcoming streets & obstacles are clear
+  const steerLookTarget = !reducedMotion && state.cameraMode === 'chase' && Math.abs(chase.orbitYawDeg) < 2 && state.speed > 1.2
+    ? clamp((state.steerAngleRad * DEG) * 0.42 * clamp(state.speed / 12, 0.25, 1), -12, 12)
+    : 0;
+  chase.lookAheadYawDeg += (steerLookTarget - chase.lookAheadYawDeg) * (snap || modeChanged ? 1 : 1 - Math.exp(-5.5 * dt));
+
+  // Damped impact camera shake (0 when reducedMotion)
+  const impactShakeAmt = !reducedMotion && Number.isFinite(state.impactIntensity) && state.impactIntensity > 0.01
+    ? state.impactIntensity * state.impactIntensity
+    : 0;
+  let shakeX = 0;
+  let shakeY = 0;
+  if (impactShakeAmt > 0.001) {
+    chase.shakePhase = (chase.shakePhase + dt * 52) % (Math.PI * 200);
+    shakeX = Math.sin(chase.shakePhase) * 0.14 * impactShakeAmt;
+    shakeY = Math.cos(chase.shakePhase * 1.37) * 0.11 * impactShakeAmt;
+  }
+
+  const yawRad = (state.yawDeg + chase.orbitYawDeg + chase.lookAheadYawDeg * 0.45) * RAD;
+  const lookYawRad = (state.yawDeg + chase.orbitYawDeg + chase.lookAheadYawDeg) * RAD;
   const carYawRad = state.yawDeg * RAD;
   const carFwdX = Math.sin(carYawRad);
   const carFwdZ = -Math.cos(carYawRad);
@@ -712,9 +1331,10 @@ export function stepDriveChaseCamera(
     const bikeLeanRad = isBike ? (state.rollDeg + state.leanDeg) * RAD : 0;
     const leanLat = isBike ? 1.48 * Math.sin(bikeLeanRad) : 0;
     const eyeHeight = isBike ? 1.48 * Math.cos(bikeLeanRad) : 1.48;
-    const eyeX = state.x + (carFwdX * fwdOff + rightX * leanLat) * invSx;
-    const eyeZ = state.z + (carFwdZ * fwdOff + rightZ * leanLat) * invSz;
-    const eyeY = state.y + eyeHeight + cadenceBob + Math.sin(state.pitchDeg * RAD) * (isBike ? 0.15 : 0.45);
+    const suspY = reducedMotion ? 0 : (Number.isFinite(state.suspBounceM) ? state.suspBounceM * 0.55 : 0);
+    const eyeX = state.x + (carFwdX * fwdOff + rightX * (leanLat + shakeX * 0.35)) * invSx;
+    const eyeZ = state.z + (carFwdZ * fwdOff + rightZ * (leanLat + shakeX * 0.35)) * invSz;
+    const eyeY = state.y + eyeHeight + cadenceBob + suspY + shakeY * 0.35 + Math.sin(state.pitchDeg * RAD) * (isBike ? 0.15 : 0.45);
     const lookPitchRad = clamp(state.pitchDeg * 0.65 - (isBike ? 4.0 : 2.0) + chase.orbitPitchDeg, -22, 36) * RAD;
     const cosP = Math.cos(lookPitchRad);
     chase.x = eyeX;
@@ -735,18 +1355,20 @@ export function stepDriveChaseCamera(
     return;
   }
 
-  const dist = ((isBike ? BIKE_CHASE_BACK_M : CHASE_BACK_M) + speedNorm * (isBike ? 0.75 : 1.2)) * chase.orbitDistScale;
-  const elevRad = clamp((isBike ? 12.5 : 10.5) + chase.orbitPitchDeg, 3, 68) * RAD;
+  const dist = ((isBike ? BIKE_CHASE_BACK_M : CHASE_BACK_M) + speedNorm * (isBike ? 0.85 : 1.55)) * chase.orbitDistScale;
+  const elevRad = clamp((isBike ? 13.8 : 13.8) + chase.orbitPitchDeg, 4, 68) * RAD;
   const horizDist = Math.cos(elevRad) * dist;
   const vertOff = Math.sin(elevRad) * dist;
 
   const anchorX = state.x;
-  const anchorY = state.y + (isBike ? 1.22 : 1.10);
+  const anchorY = state.y + (isBike ? 1.25 : 1.26);
   const anchorZ = state.z;
+  const camRightX = Math.cos(yawRad);
+  const camRightZ = Math.sin(yawRad);
 
-  let desiredX = anchorX - Math.sin(yawRad) * horizDist * invSx;
-  let desiredZ = anchorZ + Math.cos(yawRad) * horizDist * invSz;
-  let desiredY = Math.max(anchorY + vertOff, safeGround(groundAt, desiredX, desiredZ) + 0.9);
+  let desiredX = anchorX - Math.sin(yawRad) * horizDist * invSx + camRightX * shakeX * invSx;
+  let desiredZ = anchorZ + Math.cos(yawRad) * horizDist * invSz + camRightZ * shakeX * invSz;
+  let desiredY = Math.max(anchorY + vertOff + shakeY, safeGround(groundAt, desiredX, desiredZ) + 0.95);
 
   if (collider) {
     scratchFrom.x = anchorX;
@@ -757,25 +1379,26 @@ export function stepDriveChaseCamera(
     scratchTo.z = desiredZ;
     const arm = collider.raycastSpringArm(scratchFrom, scratchTo, 0.55);
     if (arm.hit) {
-      const t = Math.max(0.24, arm.t - 0.05);
+      const t = Math.max(0.26, arm.t - 0.05);
       desiredX = anchorX + (desiredX - anchorX) * t;
       desiredY = anchorY + (desiredY - anchorY) * t;
       desiredZ = anchorZ + (desiredZ - anchorZ) * t;
     }
-    desiredY = Math.max(desiredY, safeGround(groundAt, desiredX, desiredZ) + 0.9);
+    desiredY = Math.max(desiredY, safeGround(groundAt, desiredX, desiredZ) + 0.95);
     scratchCamPos.x = desiredX;
     scratchCamPos.y = desiredY;
     scratchCamPos.z = desiredZ;
     if (collider.resolveSphere(scratchCamPos, 0.45).hit) {
       desiredX = scratchCamPos.x;
-      desiredY = Math.max(scratchCamPos.y, safeGround(groundAt, scratchCamPos.x, scratchCamPos.z) + 0.9);
+      desiredY = Math.max(scratchCamPos.y, safeGround(groundAt, scratchCamPos.x, scratchCamPos.z) + 0.95);
       desiredZ = scratchCamPos.z;
     }
   }
 
-  const lookX = anchorX + Math.sin(yawRad) * 14 * invSx;
-  const lookY = anchorY - 0.15 + Math.sin(state.pitchDeg * RAD) * 4;
-  const lookZ = anchorZ - Math.cos(yawRad) * 14 * invSz;
+  const lookDist = isBike ? 13 : 16.5;
+  const lookX = anchorX + Math.sin(lookYawRad) * lookDist * invSx + camRightX * (shakeX * 0.4) * invSx;
+  const lookY = anchorY + 0.05 + shakeY * 0.4 + Math.sin(state.pitchDeg * RAD) * 4;
+  const lookZ = anchorZ - Math.cos(lookYawRad) * lookDist * invSz + camRightZ * (shakeX * 0.4) * invSz;
 
   if (snap || modeChanged || reducedMotion) {
     chase.x = desiredX;
@@ -790,8 +1413,8 @@ export function stepDriveChaseCamera(
     return;
   }
 
-  const posAlpha = 1 - Math.exp(-9.5 * dt);
-  const lookAlpha = 1 - Math.exp(-12 * dt);
+  const posAlpha = 1 - Math.exp(-10.5 * dt);
+  const lookAlpha = 1 - Math.exp(-13.5 * dt);
   chase.x += (desiredX - chase.x) * posAlpha;
   chase.y += (desiredY - chase.y) * posAlpha;
   chase.z += (desiredZ - chase.z) * posAlpha;
@@ -1383,10 +2006,15 @@ export function createDriveCarRig(env: Env): DriveCarRig {
       bikeShadowMesh.visible = isBike;
 
       // Rotate vehicle to yawDeg (local -Z forward -> rotation.y = -yawDeg * RAD)
-      // Combine terrain roll (-rollDeg) with Street-Bike dynamic cornering lean (-leanDeg -> +lean leans right!)
+      // Combine terrain slope pitch/roll with spring-damper suspension & Street-Bike cornering lean
       group.rotation.set(0, -state.yawDeg * RAD, 0);
-      const totalRollDeg = state.rollDeg + (isBike ? state.leanDeg : 0);
-      tiltNode.rotation.set(state.pitchDeg * RAD, 0, -totalRollDeg * RAD);
+      const suspPitch = !reducedMotion && Number.isFinite(state.suspPitchDeg) ? state.suspPitchDeg : 0;
+      const suspRoll = !reducedMotion && !isBike && Number.isFinite(state.suspRollDeg) ? state.suspRollDeg : 0;
+      const suspBounce = !reducedMotion && Number.isFinite(state.suspBounceM) ? state.suspBounceM : 0;
+      const totalPitchDeg = state.pitchDeg + suspPitch;
+      const totalRollDeg = state.rollDeg + (isBike ? state.leanDeg : suspRoll);
+      tiltNode.rotation.set(totalPitchDeg * RAD, 0, -totalRollDeg * RAD);
+      tiltNode.position.y = suspBounce;
 
       if (isBike) {
         bikeRiderMesh.visible = state.cameraMode !== 'hood';

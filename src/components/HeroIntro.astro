@@ -633,9 +633,12 @@ const readyPhrases = en
     padding: 0;
     border: 0;
     overflow: hidden auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
     color: var(--ink);
     background: var(--band);
   }
+  .hero-intro::-webkit-scrollbar { display: none; width: 0; height: 0; }
   .hero-intro[open], .hero-intro.is-leaving { display: grid; grid-template-rows: minmax(min-content, 1fr) auto auto; }
   .hero-intro:not([open]):not(.is-leaving) { display: none; }
   .hero-intro::backdrop { background: var(--band, #64bec6); }
