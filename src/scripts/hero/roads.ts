@@ -191,9 +191,10 @@ Road roadAt(vec2 p){
   vec2 scale=vec2(1.,-pages*interior);
   vec4 f=textureGrad(uRoads,vec3(st,page),dFdx(uv)*scale,dFdy(uv)*scale);
   if (uRoadsOn < .5 || uv.x <= 0. || uv.x >= 1. || uv.y <= 0. || uv.y >= 1.) f = vec4(1.);
+  vec2 ru=(p-uRegionRoadBox.xy)/(uRegionRoadBox.zw-uRegionRoadBox.xy);
+  vec2 rdx=dFdx(ru)*vec2(1.,-1.), rdy=dFdy(ru)*vec2(1.,-1.);
   if(uRegionRoadsOn>.5){
-    vec2 ru=(p-uRegionRoadBox.xy)/(uRegionRoadBox.zw-uRegionRoadBox.xy);
-    vec4 rf=texture2D(uRegionRoads,vec2(ru.x,1.-ru.y));
+    vec4 rf=textureGrad(uRegionRoads,vec2(ru.x,1.-ru.y),rdx,rdy);
     if(ru.x>0.&&ru.x<1.&&ru.y>0.&&ru.y<1.)f=min(f,rf);
   }
   Road r;

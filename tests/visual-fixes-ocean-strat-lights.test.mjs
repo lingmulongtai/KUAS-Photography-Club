@@ -186,3 +186,29 @@ test('scene.ts mounts tall South Kyoto skyline overview immediately without spar
   assert.match(sceneSrc, /priorities\.otokuniTennozan === 'opening'[\s\S]{0,360}loadOverview\('south'\)/);
   assert.match(sceneSrc, /import\('\.\/stratospheric-earth'\)/);
 });
+
+test('unified view-driven streaming, 2-stage regional mount, middle-band 3D lamps, and crisp regional road SDF are wired', () => {
+  const sceneSrc = fs.readFileSync(path.resolve('src/scripts/hero/scene.ts'), 'utf8');
+  const lightsSrc = fs.readFileSync(path.resolve('src/scripts/hero/lights.ts'), 'utf8');
+  const roadsSrc = fs.readFileSync(path.resolve('src/scripts/hero/roads.ts'), 'utf8');
+  const voxelTerrainSrc = fs.readFileSync(path.resolve('src/scripts/hero/voxel/voxel-terrain.ts'), 'utf8');
+  const terrainSrc = fs.readFileSync(path.resolve('src/scripts/hero/terrain.ts'), 'utf8');
+
+  // View-driven unified queue & view-switch promotion (no unmanaged parallel warmDeferredSurveys loop)
+  assert.match(sceneSrc, /planViewStreaming\(/);
+  assert.match(sceneSrc, /promoteViewStreaming\?\.\(destination, destCenter\)/);
+  assert.match(sceneSrc, /reprioritizePostOpenUpgrade\(/);
+  assert.match(sceneSrc, /desktopMinRoad = coarse \|\| lite \|\| adaptiveQuality\.tier === 0 \? 0 : \(adaptiveQuality\.tier >= 2 \? 4096 : 2048\)/);
+  assert.match(sceneSrc, /if \(basinLampsMesh\) basinLampsMesh\.visible = kyotoLampsVis;/);
+  // Middle-band 3D streetlamps built from lines-basin-transport.bin outside BUILDINGS_BOX with active-region clipping
+  assert.match(sceneSrc, /filterRoadLinesOutsideBox\(nextTransport, BUILDINGS_BOX\)/);
+  assert.match(sceneSrc, /basinLamps\.setExcludeBox\(region\?\.box \?\? null\)/);
+  assert.match(lightsSrc, /export function filterRoadLinesOutsideBox\(/);
+  assert.match(lightsSrc, /uniform vec4 uExcludeBox;/);
+  assert.match(lightsSrc, /uniform float uExcludeOn;/);
+  // Regional road SDF uses uniform-flow textureGrad and terrain detailed mask follows uRoadBox
+  assert.match(roadsSrc, /vec4 rf=textureGrad\(uRegionRoads,vec2\(ru\.x,1\.-ru\.y\),rdx,rdy\);/);
+  assert.match(voxelTerrainSrc, /vec4 rf = textureGrad\(uRegionRoads, vec2\(ru\.x, 1\. - ru\.y\), rdx, rdy\);/);
+  assert.match(voxelTerrainSrc, /float roadInset = boxInset\(uRoadBox, p\);/);
+  assert.match(terrainSrc, /float roadInset = boxInset\(uRoadBox,p\);/);
+});

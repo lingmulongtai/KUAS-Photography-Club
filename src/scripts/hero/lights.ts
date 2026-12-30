@@ -1,6 +1,7 @@
 import {finishSteps} from './task-yield';
 import * as THREE from 'three';
 import { ENV_GLSL, type Env } from './env';
+import type { Box } from './geo';
 import type { Heightfield } from './heightfield';
 import { LINE, type LineFeature } from './lines-data';
 import { ROAD_WIDTH as WIDTH } from './roads';
@@ -8,6 +9,37 @@ import { rng } from './util';
 import { lightSpriteGeometry, LIGHT_SPRITE_VERTEX } from './light-sprites';
 
 /* Street lamps along the real road network. */
+
+/**
+ * Filter road polylines to segments whose midpoint lies outside `box` (e.g. `BUILDINGS_BOX`),
+ * preventing duplicate streetlamp placement when lighting basin transport extensions.
+ */
+export function filterRoadLinesOutsideBox(lines: readonly LineFeature[], box: Box): LineFeature[] {
+  const [minX, minZ, maxX, maxZ] = box;
+  const out: LineFeature[] = [];
+  for (const f of lines) {
+    if (f.kind !== LINE.road) continue;
+    const rank = f.attr & 15;
+    if (rank < 1) continue;
+    const p = f.pts;
+    let run: number[] | null = null;
+    for (let i = 0; i < p.length - 2; i += 2) {
+      const ax = p[i], az = p[i + 1], bx = p[i + 2], bz = p[i + 3];
+      const mx = (ax + bx) * 0.5;
+      const mz = (az + bz) * 0.5;
+      const inside = mx >= minX && mx <= maxX && mz >= minZ && mz <= maxZ;
+      if (!inside) {
+        if (!run) run = [ax, az, bx, bz];
+        else run.push(bx, bz);
+      } else if (run) {
+        out.push({ kind: f.kind, attr: f.attr, pts: new Float32Array(run) });
+        run = null;
+      }
+    }
+    if (run) out.push({ kind: f.kind, attr: f.attr, pts: new Float32Array(run) });
+  }
+  return out;
+}
 
 const LAMP_SPRITE_FRAGMENT = /* glsl */ `
   varying vec3 vColor;
@@ -60,16 +92,27 @@ export function* buildLampsSteps(env: Env, hf: Heightfield, lines: LineFeature[]
   }
   const geo = lightSpriteGeometry(new THREE.InstancedBufferAttribute(new Float32Array(pos),3));
   geo.setAttribute('aTint', new THREE.InstancedBufferAttribute(new Float32Array(tint), 3));
+  const uExcludeBox = { value: new THREE.Vector4(0, 0, 0, 0) };
+  const uExcludeOn = { value: 0 };
   const material = new THREE.ShaderMaterial({
-    uniforms: { ...env, uScale: { value: 1 }, uDpr: { value: 1 } },
+    uniforms: { ...env, uScale: { value: 1 }, uDpr: { value: 1 }, uExcludeBox, uExcludeOn },
     vertexShader: /* glsl */ `
       ${ENV_GLSL}
       ${LIGHT_SPRITE_VERTEX}
       attribute vec3 aTint;
+      uniform vec4 uExcludeBox;
+      uniform float uExcludeOn;
       varying vec3 vColor;
       varying vec3 vCoreColor;
       void main(){
         vec3 wp = (modelMatrix * vec4(aLightPosition, 1.)).xyz;
+        if (uExcludeOn > .5 && aLightPosition.x >= uExcludeBox.x && aLightPosition.z >= uExcludeBox.y && aLightPosition.x < uExcludeBox.z && aLightPosition.z < uExcludeBox.w) {
+          vColor = vec3(0.);
+          vCoreColor = vec3(0.);
+          vLightUv = vec2(2.);
+          gl_Position = vec4(2., 2., 2., 1.);
+          return;
+        }
         vec4 mv = viewMatrix * vec4(wp, 1.);
         float dist = max(-mv.z,.01);
         // Gate streetlamp sprites cleanly to post-sunset twilight (zero bright dots during sunlit sunset at SUN 0 deg).
@@ -107,7 +150,24 @@ export function* buildLampsSteps(env: Env, hf: Heightfield, lines: LineFeature[]
   });
   const points = new THREE.Mesh(geo, material);
   points.frustumCulled = false;
-  return { points, uniforms: material.uniforms as typeof material.uniforms & { uScale: { value: number }; uDpr: { value: number } }, count: pos.length / 3 };
+  return {
+    points,
+    uniforms: material.uniforms as typeof material.uniforms & {
+      uScale: { value: number };
+      uDpr: { value: number };
+      uExcludeBox: { value: THREE.Vector4 };
+      uExcludeOn: { value: number };
+    },
+    count: pos.length / 3,
+    setExcludeBox(box: Box | null) {
+      if (box) {
+        uExcludeBox.value.set(box[0], box[1], box[2], box[3]);
+        uExcludeOn.value = 1;
+      } else {
+        uExcludeOn.value = 0;
+      }
+    },
+  };
 }
 
 export interface LampsBuffers {
@@ -154,19 +214,30 @@ export function lampsFromBuffers(env: Env, buffers: LampsBuffers, fadeStart = -1
   const geo = lightSpriteGeometry(new THREE.InstancedBufferAttribute(buffers.pos, 3));
   geo.setAttribute('aTint', new THREE.InstancedBufferAttribute(buffers.tint, 3));
   const uFadeStart = { value: fadeStart };
+  const uExcludeBox = { value: new THREE.Vector4(0, 0, 0, 0) };
+  const uExcludeOn = { value: 0 };
   const material = new THREE.ShaderMaterial({
-    uniforms: { ...env, uScale: { value: 1 }, uDpr: { value: 1 }, uFadeStart },
+    uniforms: { ...env, uScale: { value: 1 }, uDpr: { value: 1 }, uFadeStart, uExcludeBox, uExcludeOn },
     vertexShader: /* glsl */ `
       ${ENV_GLSL}
       ${LIGHT_SPRITE_VERTEX}
       attribute vec3 aTint;
       uniform float uFadeStart;
+      uniform vec4 uExcludeBox;
+      uniform float uExcludeOn;
       varying vec3 vColor;
       varying vec3 vCoreColor;
       void main(){
+        vec3 wp = (modelMatrix * vec4(aLightPosition, 1.)).xyz;
+        if (uExcludeOn > .5 && aLightPosition.x >= uExcludeBox.x && aLightPosition.z >= uExcludeBox.y && aLightPosition.x < uExcludeBox.z && aLightPosition.z < uExcludeBox.w) {
+          vColor = vec3(0.);
+          vCoreColor = vec3(0.);
+          vLightUv = vec2(2.);
+          gl_Position = vec4(2., 2., 2., 1.);
+          return;
+        }
         float fadeIn = uFadeStart < -1. ? 1. : smoothstep(0., .45, uTime - uFadeStart);
         float lampNight = smoothstep(.18, .66, uCity);
-        vec3 wp = (modelMatrix * vec4(aLightPosition, 1.)).xyz;
         vec4 mv = viewMatrix * vec4(wp, 1.);
         float dist = max(-mv.z,.01);
         float s = uScale / uDpr * 2.4 / dist;
@@ -195,9 +266,23 @@ export function lampsFromBuffers(env: Env, buffers: LampsBuffers, fadeStart = -1
   points.frustumCulled = false;
   return {
     points,
-    uniforms: material.uniforms as typeof material.uniforms & { uScale: { value: number }; uDpr: { value: number }; uFadeStart: { value: number } },
+    uniforms: material.uniforms as typeof material.uniforms & {
+      uScale: { value: number };
+      uDpr: { value: number };
+      uFadeStart: { value: number };
+      uExcludeBox: { value: THREE.Vector4 };
+      uExcludeOn: { value: number };
+    },
     count: buffers.pos.length / 3,
     setFadeStart(t: number) { uFadeStart.value = t; },
+    setExcludeBox(box: Box | null) {
+      if (box) {
+        uExcludeBox.value.set(box[0], box[1], box[2], box[3]);
+        uExcludeOn.value = 1;
+      } else {
+        uExcludeOn.value = 0;
+      }
+    },
   };
 }
 

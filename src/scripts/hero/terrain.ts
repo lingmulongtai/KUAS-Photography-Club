@@ -592,14 +592,15 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
         float nightGroundGate = smoothstep(.18, .66, uCity);
         if (nightRoadGate > .001){
           float coreInset = boxInset(uBuiltBox,p);
+          float roadInset = boxInset(uRoadBox,p);
           float core = uRoadsOn*smoothstep(-120.,280.,coreInset);
-          float detailed = max(uRoadsOn*smoothstep(-30.,0.,coreInset),
+          float detailed = max(uRoadsOn*smoothstep(-30.,0.,roadInset),
             uRegionRoadsOn*smoothstep(-30.,0.,boxInset(uRegionRoadBox,p)));
           float fpAniso = mix(min(length(dx), length(dy)), fp, .28);
           float resolved = 1. - smoothstep(26., 92., fpAniso);
           closeDetail = detailed * resolved;
           float coreResolved = core * resolved;
-          float regionalCrisp = (1. - core) * uRegionRoadsOn;
+          float regionalCrisp = (1. - core) * detailed;
           // street lighting: a dim warm wash on the side streets; on the avenues, pools of
           // light under lamps every 28 m along each kerb (their average from far away)
           float inKerb = max(-rd.avenue, 0.);
@@ -626,7 +627,11 @@ export function buildTerrain(env: Env, hf: Heightfield, center: { x: number; z: 
             float nonWoods = 1. - smoothstep(.22, .60, mappedForest);
             float overviewGain = mix(.55, 1., smoothstep(500., 2600., dist));
             float dlBase = distantLight > 1e-5 ? pow(distantLight, .82) : 0.;
-            float regDamp = mix(1., .34, detailed * resolved * (1. - core));
+            float detailedSoft = max(
+              uRoadsOn * smoothstep(-240., 80., roadInset),
+              uRegionRoadsOn * smoothstep(-240., 80., boxInset(uRegionRoadBox, p))
+            );
+            float regDamp = mix(1., .22, detailedSoft * resolved * (1. - core));
             float farCoreFill = core * smoothstep(.08, .38, dense) * smoothstep(6800., 10800., dist) * .26;
             float rawOverview = max(dlBase * overviewGain * (1. - coreResolved) * regDamp, farCoreFill) * nonWoods;
             float overview = (1. - exp(-rawOverview * 1.65)) / 1.65 * .62;
