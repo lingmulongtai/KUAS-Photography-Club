@@ -4,12 +4,14 @@ import type { BuildingColliderQuery } from './building-collider.ts';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env.ts';
 import { SURFACE_WEATHER_GLSL, VALLEY_MIST_GLSL } from './valley-mist-glsl.ts';
 import type { Box } from './geo.ts';
+import type { AutopilotStepResult } from './road-navigation.ts';
 
 const RAD = Math.PI / 180;
 const DEG = 180 / Math.PI;
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
 
 export type DriveCameraMode = 'chase' | 'hood';
+export type DriveVehicleStyle = 'car' | 'bike';
 
 export interface DriveCarState {
   x: number;
@@ -29,6 +31,18 @@ export interface DriveCarState {
   braking: boolean;
   reversing: boolean;
   cruiseOn: boolean;
+  /** True when lane-following signal-obeying Kyoto Auto-Drive is active. */
+  autopilotOn: boolean;
+  /** True when Auto-Drive is currently waiting cleanly at a red traffic signal. */
+  atRedLight: boolean;
+  /** Active vehicle chassis: 'car' (KPC Field SUV) or 'bike' (Street-Bike with handlebar cockpit). */
+  vehicleStyle: DriveVehicleStyle;
+  /** Dynamic cornering lean angle in degrees (positive = leaning right; up to ±16° on bike). */
+  leanDeg: number;
+  /** Cumulative wheel/asphalt cadence phase for subtle 1st-person rider motion. */
+  cadencePhase: number;
+  /** Decaying bell/horn animation timer (0..1) when rider rings the handlebar bell. */
+  bellRingAnim: number;
   /** User headlight override: null = auto (turns on at dusk/night), true/false = manual. */
   headlightsManual: boolean | null;
   /** Effective headlight lit state for HUD & beams. */
@@ -63,11 +77,14 @@ export interface DriveChaseCamera {
   vy: number;
   vz: number;
   fovOffset: number;
+  /** Dynamic 1st-person bike lean camera bank roll in degrees (0 for car or reducedMotion). */
+  rollDeg: number;
   orbitYawDeg: number;
   orbitPitchDeg: number;
   orbitDistScale: number;
   orbitReturning: boolean;
   lastCameraMode: DriveCameraMode;
+  lastVehicleStyle: DriveVehicleStyle;
 }
 
 export interface DriveCarRig {
@@ -78,10 +95,14 @@ export interface DriveCarRig {
 }
 
 const WHEELBASE_M = 2.65;
+const BIKE_WHEELBASE_M = 1.48;
 const WHEEL_RADIUS_M = 0.34;
+const BIKE_WHEEL_RADIUS_M = 0.33;
 const CAR_COLLIDER_RADIUS_M = 1.18;
+const BIKE_COLLIDER_RADIUS_M = 0.65;
 const MAX_STEER_RAD = 31 * RAD;
 const CHASE_BACK_M = 8.2;
+const BIKE_CHASE_BACK_M = 4.9;
 const CHASE_HEIGHT_M = 2.55;
 const SHADOW_LAYER = 1;
 
@@ -204,6 +225,12 @@ export function createInitialDriveState(
     braking: false,
     reversing: false,
     cruiseOn: false,
+    autopilotOn: false,
+    atRedLight: false,
+    vehicleStyle: 'car',
+    leanDeg: 0,
+    cadencePhase: 0,
+    bellRingAnim: 0,
     headlightsManual: null,
     headlightsLit: cityNight > 0.2,
     turnSignal: 0,
@@ -229,11 +256,13 @@ export function createDriveChaseCamera(
     vy: 0,
     vz: 0,
     fovOffset: 4,
+    rollDeg: 0,
     orbitYawDeg: 0,
     orbitPitchDeg: 0,
     orbitDistScale: 1,
     orbitReturning: false,
     lastCameraMode: state.cameraMode,
+    lastVehicleStyle: state.vehicleStyle,
   };
   stepDriveChaseCamera(chase, state, 0.016, groundAt, true, collider, scaleX, scaleZ, true);
   return chase;
@@ -261,13 +290,19 @@ export function stepDriveMode(
   const invSx = 1 / sx;
   const invSz = 1 / sz;
 
+  const isBike = state.vehicleStyle === 'bike';
+  const wheelbase = isBike ? BIKE_WHEELBASE_M : WHEELBASE_M;
+  const wheelRadius = isBike ? BIKE_WHEEL_RADIUS_M : WHEEL_RADIUS_M;
+  const colliderRadius = isBike ? BIKE_COLLIDER_RADIUS_M : CAR_COLLIDER_RADIUS_M;
+
   const mult = clamp(input.speedMult ?? 1.0, 0.5, 3.0);
-  const maxFwdSpeed = (input.boost ? 34 : 21) * Math.min(2.1, 0.6 + mult * 0.5);
-  const cruiseSpeed = 13.8 * Math.min(1.8, 0.65 + mult * 0.4); // ~50 km/h city cruise at 1.0x
-  const maxRevSpeed = 8.0;
+  const maxFwdSpeed = (input.boost ? (isBike ? 26 : 34) : (isBike ? 17.5 : 21)) * Math.min(2.1, 0.6 + mult * 0.5);
+  const cruiseSpeed = (isBike ? 8.6 : 13.8) * Math.min(1.8, 0.65 + mult * 0.4);
+  const maxRevSpeed = isBike ? 3.2 : 8.0;
 
   let throttle = clamp(Number.isFinite(input.throttle) ? input.throttle : 0, -1, 1);
   const steerIn = clamp(Number.isFinite(input.steer) ? input.steer : 0, -1, 1);
+  state.atRedLight = false;
 
   // Manual brake cancels auto-cruise
   if (input.brake || throttle < -0.15) {
@@ -319,13 +354,23 @@ export function stepDriveMode(
   state.turnSignal = Math.abs(state.steerAngleRad) > 0.16 ? (state.steerAngleRad > 0 ? 1 : -1) : 0;
 
   // Ackermann bicycle-model yaw rate: omega = (v / L) * tan(delta)
+  let omegaRad = 0;
   if (Math.abs(state.speed) > 0.05) {
-    const omegaRad = (state.speed / WHEELBASE_M) * Math.tan(state.steerAngleRad);
+    omegaRad = (state.speed / wheelbase) * Math.tan(state.steerAngleRad);
     state.yawDeg = (((state.yawDeg + omegaRad * DEG * dt) % 360) + 360) % 360;
   } else if (Math.abs(steerIn) > 0.15 && Math.abs(throttle) > 0.05) {
     // Gentle stationary steering nudge when pulling away from a tight alley
     state.yawDeg = (((state.yawDeg + steerIn * 36 * dt) % 360) + 360) % 360;
   }
+
+  // Physically derived centripetal cornering lean angle for Street-Bike mode (up to ±16°)
+  const targetLeanDeg = isBike
+    ? clamp(Math.atan((state.speed * omegaRad) / 9.81) * DEG * 1.15, -16, 16)
+    : 0;
+  state.leanDeg += (targetLeanDeg - state.leanDeg) * (1 - Math.exp(-9.5 * dt));
+  if (Math.abs(state.leanDeg) < 0.02 && targetLeanDeg === 0) state.leanDeg = 0;
+  state.bellRingAnim = Math.max(0, state.bellRingAnim - dt * 2.4);
+  state.cadencePhase = (state.cadencePhase + Math.abs(state.speed) * dt * 0.85) % (Math.PI * 200);
 
   const yawRad = state.yawDeg * RAD;
   const fwdX = Math.sin(yawRad);
@@ -351,8 +396,8 @@ export function stepDriveMode(
     const stepDistM = Math.hypot((nextX - state.x) * sx, (nextZ - state.z) * sz);
     const hit =
       stepDistM > 0.6 && typeof collider.sweepSphere === 'function'
-        ? collider.sweepSphere(scratchFrom, scratchProbe, CAR_COLLIDER_RADIUS_M)
-        : collider.resolveSphere(scratchProbe, CAR_COLLIDER_RADIUS_M);
+        ? collider.sweepSphere(scratchFrom, scratchProbe, colliderRadius)
+        : collider.resolveSphere(scratchProbe, colliderRadius);
     if (hit.hit) {
       nextX = clamp(scratchProbe.x, bounds[0] + 60, bounds[2] - 60);
       nextZ = clamp(scratchProbe.z, bounds[1] + 60, bounds[3] - 60);
@@ -379,7 +424,7 @@ export function stepDriveMode(
   state.x = nextX;
   state.z = nextZ;
   state.y = nextY;
-  state.wheelSpinRad = (state.wheelSpinRad + (state.speed * dt) / WHEEL_RADIUS_M) % (Math.PI * 200);
+  state.wheelSpinRad = (state.wheelSpinRad + (state.speed * dt) / wheelRadius) % (Math.PI * 200);
 
   // Terrain slope hugging (pitch & roll sampled across wheelbase & track width)
   const gFwd = safeGround(groundAt, nextX + fwdX * 1.6 * invSx, nextZ + fwdZ * 1.6 * invSz);
@@ -394,6 +439,136 @@ export function stepDriveMode(
 
   const nightAmt = clamp(Number.isFinite(input.cityNight) ? input.cityNight! : 0, 0, 1);
   state.headlightsLit = state.headlightsManual !== null ? state.headlightsManual : nightAmt > 0.18;
+}
+
+/**
+ * Smoothly apply a Kyoto lane-following Auto-Drive step onto `DriveCarState` (works for both
+ * Car and Street-Bike styles, smoothly gliding into the left lane with realistic lean & slope hugging).
+ */
+export function applyAutopilotStepToDriveState(
+  state: DriveCarState,
+  step: AutopilotStepResult,
+  dtRaw: number,
+  groundAt: (x: number, z: number) => number,
+  bounds: Box = [-34000, -19000, 13000, 20000],
+  scaleX = 1,
+  scaleZ = 1,
+  cityNight = 0,
+): void {
+  const dt = clamp(Number.isFinite(dtRaw) ? dtRaw : 0.016, 0.001, 0.08);
+  const invSx = 1 / Math.max(0.25, scaleX);
+  const invSz = 1 / Math.max(0.25, scaleZ);
+  const isBike = state.vehicleStyle === 'bike';
+  const wheelRadius = isBike ? BIKE_WHEEL_RADIUS_M : WHEEL_RADIUS_M;
+
+  const prevX = state.x;
+  const prevZ = state.z;
+  const prevYaw = state.yawDeg;
+
+  const posBlend = 1 - Math.exp(-11 * dt);
+  const nextX = clamp(state.x + (step.x - state.x) * posBlend, bounds[0] + 60, bounds[2] - 60);
+  const nextZ = clamp(state.z + (step.z - state.z) * posBlend, bounds[1] + 60, bounds[3] - 60);
+  const nextY = safeGround(groundAt, nextX, nextZ);
+
+  const yawDelta = ((step.yawDeg - prevYaw + 540) % 360) - 180;
+  const yawBlend = 1 - Math.exp(-9.5 * dt);
+  state.yawDeg = (((prevYaw + yawDelta * yawBlend) % 360) + 360) % 360;
+
+  state.vx = (nextX - prevX) / dt;
+  state.vz = (nextZ - prevZ) / dt;
+  state.x = nextX;
+  state.z = nextZ;
+  state.y = nextY;
+  state.speed = step.speedMps;
+  state.braking = step.braking;
+  state.reversing = false;
+  state.atRedLight = step.atRedLight;
+  state.turnSignal = step.turnSignal;
+  state.steerAngleRad += (step.steerAngleRad - state.steerAngleRad) * (1 - Math.exp(-10 * dt));
+  state.wheelSpinRad = (state.wheelSpinRad + (state.speed * dt) / wheelRadius) % (Math.PI * 200);
+  state.cadencePhase = (state.cadencePhase + Math.abs(state.speed) * dt * 0.85) % (Math.PI * 200);
+  state.bellRingAnim = Math.max(0, state.bellRingAnim - dt * 2.4);
+
+  const yawRateRad = (yawDelta * yawBlend * RAD) / dt;
+  const targetLeanDeg = isBike
+    ? clamp(Math.atan((state.speed * yawRateRad) / 9.81) * DEG * 1.15, -15, 15)
+    : 0;
+  state.leanDeg += (targetLeanDeg - state.leanDeg) * (1 - Math.exp(-8.5 * dt));
+
+  const yawRad = state.yawDeg * RAD;
+  const fwdX = Math.sin(yawRad);
+  const fwdZ = -Math.cos(yawRad);
+  const rightX = Math.cos(yawRad);
+  const rightZ = Math.sin(yawRad);
+  const gFwd = safeGround(groundAt, nextX + fwdX * 1.6 * invSx, nextZ + fwdZ * 1.6 * invSz);
+  const gBack = safeGround(groundAt, nextX - fwdX * 1.6 * invSx, nextZ - fwdZ * 1.6 * invSz);
+  const gRight = safeGround(groundAt, nextX + rightX * 0.95 * invSx, nextZ + rightZ * 0.95 * invSz);
+  const gLeft = safeGround(groundAt, nextX - rightX * 0.95 * invSx, nextZ - rightZ * 0.95 * invSz);
+  const tiltAlpha = 1 - Math.exp(-10 * dt);
+  state.pitchDeg += (clamp(Math.atan2(gFwd - gBack, 3.2) * DEG, -24, 24) - state.pitchDeg) * tiltAlpha;
+  state.rollDeg += (clamp(Math.atan2(gLeft - gRight, 1.9) * DEG, -18, 18) - state.rollDeg) * tiltAlpha;
+
+  const nightAmt = clamp(Number.isFinite(cityNight) ? cityNight : 0, 0, 1);
+  state.headlightsLit = state.headlightsManual !== null ? state.headlightsManual : nightAmt > 0.18;
+}
+
+/** Synthesize a crisp WebAudio resonant brass bicycle bell (or polite city horn for car) with 0 asset bytes. */
+let bellAudioCtx: AudioContext | null = null;
+export function playDriveBellSound(style: DriveVehicleStyle): void {
+  if (typeof window === 'undefined') return;
+  const Ctor = (window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext }).AudioContext
+    ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctor) return;
+  try {
+    bellAudioCtx ??= new Ctor();
+    if (bellAudioCtx.state === 'suspended') void bellAudioCtx.resume();
+    const t0 = bellAudioCtx.currentTime;
+    if (style === 'bike') {
+      // Twin-harmonic brass bicycle bell ("chirin-chirin!")
+      for (const offset of [0, 0.11]) {
+        const start = t0 + offset;
+        for (const [freq, gainPeak, dur] of [
+          [2280, 0.11, 0.48],
+          [4590, 0.055, 0.34],
+          [6840, 0.025, 0.22],
+        ] as const) {
+          const osc = bellAudioCtx.createOscillator();
+          const g = bellAudioCtx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, start);
+          g.gain.setValueAtTime(0.0001, start);
+          g.gain.exponentialRampToValueAtTime(gainPeak, start + 0.006);
+          g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+          osc.connect(g);
+          g.connect(bellAudioCtx.destination);
+          osc.start(start);
+          osc.stop(start + dur + 0.02);
+        }
+      }
+    } else {
+      // Soft dual-tone Japanese compact car horn (400 Hz + 500 Hz)
+      for (const freq of [400, 500]) {
+        const osc = bellAudioCtx.createOscillator();
+        const filter = bellAudioCtx.createBiquadFilter();
+        const g = bellAudioCtx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(freq, t0);
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(1150, t0);
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(0.045, t0 + 0.015);
+        g.gain.setValueAtTime(0.045, t0 + 0.18);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.26);
+        osc.connect(filter);
+        filter.connect(g);
+        g.connect(bellAudioCtx.destination);
+        osc.start(t0);
+        osc.stop(t0 + 0.28);
+      }
+    }
+  } catch {
+    // Audio playback is optional when blocked by autoplay policy.
+  }
 }
 
 export function orbitDriveChaseCamera(
@@ -449,9 +624,10 @@ export function stepDriveChaseCamera(
   const invSx = 1 / sx;
   const invSz = 1 / sz;
 
-  const modeChanged = chase.lastCameraMode !== state.cameraMode;
+  const modeChanged = chase.lastCameraMode !== state.cameraMode || chase.lastVehicleStyle !== state.vehicleStyle;
   if (modeChanged) {
     chase.lastCameraMode = state.cameraMode;
+    chase.lastVehicleStyle = state.vehicleStyle;
     chase.orbitYawDeg = 0;
     chase.orbitPitchDeg = 0;
     chase.orbitDistScale = 1;
@@ -475,9 +651,15 @@ export function stepDriveChaseCamera(
     }
   }
 
-  const speedNorm = clamp(Math.abs(state.speed) / 30, 0, 1);
-  const targetFov = reducedMotion ? 0 : (state.cameraMode === 'hood' ? 6 : 3 + speedNorm * 8.5);
+  const isBike = state.vehicleStyle === 'bike';
+  const speedNorm = clamp(Math.abs(state.speed) / (isBike ? 22 : 30), 0, 1);
+  const targetFov = reducedMotion ? 0 : (state.cameraMode === 'hood' ? (isBike ? 10 : 6) : 3 + speedNorm * 8.5);
   chase.fovOffset += (targetFov - chase.fovOffset) * (snap || modeChanged ? 1 : 1 - Math.exp(-6 * dt));
+
+  const targetCamRoll = !reducedMotion && isBike && state.cameraMode === 'hood'
+    ? clamp(state.leanDeg * 0.58, -10.5, 10.5)
+    : 0;
+  chase.rollDeg += (targetCamRoll - chase.rollDeg) * (snap || modeChanged ? 1 : 1 - Math.exp(-10 * dt));
 
   const yawRad = (state.yawDeg + chase.orbitYawDeg) * RAD;
   const carYawRad = state.yawDeg * RAD;
@@ -489,10 +671,14 @@ export function stepDriveChaseCamera(
   const prevCamZ = chase.z;
 
   if (state.cameraMode === 'hood') {
-    const eyeX = state.x + carFwdX * 1.12 * invSx;
-    const eyeZ = state.z + carFwdZ * 1.12 * invSz;
-    const eyeY = state.y + 1.48 + Math.sin(state.pitchDeg * RAD) * 0.45;
-    const lookPitchRad = clamp(state.pitchDeg * 0.65 - 2.0 + chase.orbitPitchDeg, -22, 36) * RAD;
+    const fwdOff = isBike ? -0.02 : 1.12;
+    const cadenceBob = !reducedMotion && isBike
+      ? Math.sin(state.cadencePhase * 2) * 0.008 * clamp(Math.abs(state.speed) / 8, 0, 1)
+      : 0;
+    const eyeX = state.x + carFwdX * fwdOff * invSx;
+    const eyeZ = state.z + carFwdZ * fwdOff * invSz;
+    const eyeY = state.y + (isBike ? 1.48 : 1.48) + cadenceBob + Math.sin(state.pitchDeg * RAD) * (isBike ? 0.15 : 0.45);
+    const lookPitchRad = clamp(state.pitchDeg * 0.65 - (isBike ? 4.2 : 2.0) + chase.orbitPitchDeg, -22, 36) * RAD;
     const cosP = Math.cos(lookPitchRad);
     chase.x = eyeX;
     chase.y = eyeY;
@@ -512,13 +698,13 @@ export function stepDriveChaseCamera(
     return;
   }
 
-  const dist = (CHASE_BACK_M + speedNorm * 1.2) * chase.orbitDistScale;
-  const elevRad = clamp(10.5 + chase.orbitPitchDeg, 3, 68) * RAD;
+  const dist = ((isBike ? BIKE_CHASE_BACK_M : CHASE_BACK_M) + speedNorm * (isBike ? 0.75 : 1.2)) * chase.orbitDistScale;
+  const elevRad = clamp((isBike ? 12.5 : 10.5) + chase.orbitPitchDeg, 3, 68) * RAD;
   const horizDist = Math.cos(elevRad) * dist;
   const vertOff = Math.sin(elevRad) * dist;
 
   const anchorX = state.x;
-  const anchorY = state.y + 1.10;
+  const anchorY = state.y + (isBike ? 1.22 : 1.10);
   const anchorZ = state.z;
 
   let desiredX = anchorX - Math.sin(yawRad) * horizDist * invSx;
@@ -738,6 +924,10 @@ export function createDriveCarRig(env: Env): DriveCarRig {
   const tiltNode = new THREE.Group();
   group.add(tiltNode);
 
+  const carRoot = new THREE.Group();
+  carRoot.name = 'kpc-car-root';
+  tiltNode.add(carRoot);
+
   // Linear sRGB palette matching KUAS Photography Club Triton Teal livery
   const BODY_WHITE: readonly [number, number, number] = [0.76, 0.80, 0.82];
   const TEAL_DEEP: readonly [number, number, number] = [0.024, 0.068, 0.082];
@@ -747,6 +937,9 @@ export function createDriveCarRig(env: Env): DriveCarRig {
   const RACK_METAL: readonly [number, number, number] = [0.18, 0.20, 0.22];
   const TIRE_BLACK: readonly [number, number, number] = [0.032, 0.034, 0.038];
   const RIM_ALLOY: readonly [number, number, number] = [0.48, 0.52, 0.55];
+  const BRASS_BELL: readonly [number, number, number] = [0.76, 0.56, 0.14];
+  const JACKET_NAVY: readonly [number, number, number] = [0.055, 0.085, 0.13];
+  const HELMET_CREAM: readonly [number, number, number] = [0.78, 0.76, 0.70];
 
   const bodyParts: THREE.BufferGeometry[] = [];
   const addBox = (
@@ -799,7 +992,7 @@ export function createDriveCarRig(env: Env): DriveCarRig {
   const bodyMesh = new THREE.Mesh(mergedBody, bodyMat);
   bodyMesh.name = 'kpc-car-body';
   bodyMesh.layers.enable(SHADOW_LAYER);
-  tiltNode.add(bodyMesh);
+  carRoot.add(bodyMesh);
 
   // Soft elliptical contact shadow disc beneath chassis so the car sits grounded on daylight roads
   const shadowDiscGeo = new THREE.PlaneGeometry(2.35, 4.75);
@@ -829,7 +1022,7 @@ export function createDriveCarRig(env: Env): DriveCarRig {
   const shadowDiscMesh = new THREE.Mesh(shadowDiscGeo, shadowDiscMat);
   shadowDiscMesh.position.set(0, 0.04, 0.02);
   shadowDiscMesh.renderOrder = 1;
-  tiltNode.add(shadowDiscMesh);
+  carRoot.add(shadowDiscMesh);
 
   // 4 Wheels (front pair steer via pivot; all 4 roll smoothly)
   const wheelTireGeo = new THREE.CylinderGeometry(WHEEL_RADIUS_M, WHEEL_RADIUS_M, 0.24, 16);
@@ -860,7 +1053,7 @@ export function createDriveCarRig(env: Env): DriveCarRig {
     const wMesh = new THREE.Mesh(mergedWheel, bodyMat);
     wMesh.layers.enable(SHADOW_LAYER);
     pivot.add(wMesh);
-    tiltNode.add(pivot);
+    carRoot.add(pivot);
     wheelSpinMeshes.push(wMesh);
     if (isFront) frontPivots.push(pivot);
   }
@@ -872,7 +1065,7 @@ export function createDriveCarRig(env: Env): DriveCarRig {
   hlLeft.position.set(-0.66, 0.78, -2.04);
   const hlRight = new THREE.Mesh(lampGeo, headLamp.material);
   hlRight.position.set(0.66, 0.78, -2.04);
-  tiltNode.add(hlLeft, hlRight);
+  carRoot.add(hlLeft, hlRight);
 
   const beamGeo = new THREE.PlaneGeometry(3.4, 22.0);
   beamGeo.rotateX(-Math.PI * 0.5);
@@ -885,7 +1078,7 @@ export function createDriveCarRig(env: Env): DriveCarRig {
   beamRight.position.set(0.78, 0.30, -12.6);
   beamRight.rotation.y = -0.06;
   beamRight.renderOrder = 2;
-  tiltNode.add(beamLeft, beamRight);
+  carRoot.add(beamLeft, beamRight);
 
   // Rear red tail / brake lights
   const tailLamp = createEmissiveLampMaterial(env, new THREE.Color(1.0, 0.08, 0.04), 0.4);
@@ -893,7 +1086,7 @@ export function createDriveCarRig(env: Env): DriveCarRig {
   tlLeft.position.set(-0.68, 0.82, 2.06);
   const tlRight = new THREE.Mesh(lampGeo, tailLamp.material);
   tlRight.position.set(0.68, 0.82, 2.06);
-  tiltNode.add(tlLeft, tlRight);
+  carRoot.add(tlLeft, tlRight);
 
   // Corner amber turn indicators (left & right)
   const signalGeo = new THREE.BoxGeometry(0.14, 0.12, 0.10);
@@ -907,7 +1100,228 @@ export function createDriveCarRig(env: Env): DriveCarRig {
   srFront.position.set(0.84, 0.78, -2.02);
   const srRear = new THREE.Mesh(signalGeo, sigRight.material);
   srRear.position.set(0.84, 0.82, 2.04);
-  tiltNode.add(slFront, slRear, srFront, srRear);
+  carRoot.add(slFront, slRear, srFront, srRear);
+
+  /* ---- Sculpted KUAS Street-Bike + zurich-live 1st-Person Handlebar Cockpit ---- */
+  const bikeRoot = new THREE.Group();
+  bikeRoot.name = 'kpc-street-bike-root';
+  bikeRoot.visible = false;
+  tiltNode.add(bikeRoot);
+
+  const bikeFrameParts: THREE.BufferGeometry[] = [];
+  const addBikeBox = (
+    target: THREE.BufferGeometry[],
+    w: number,
+    h: number,
+    d: number,
+    rgb: readonly [number, number, number],
+    tx = 0,
+    ty = 0,
+    tz = 0,
+    rx = 0,
+    ry = 0,
+    rz = 0,
+  ) => {
+    const g = new THREE.BoxGeometry(w, h, d);
+    target.push(paintPart(g, rgb, tx, ty, tz, rx, ry, rz));
+    g.dispose();
+  };
+  const addBikeCyl = (
+    target: THREE.BufferGeometry[],
+    rt: number,
+    rb: number,
+    h: number,
+    segs: number,
+    rgb: readonly [number, number, number],
+    tx = 0,
+    ty = 0,
+    tz = 0,
+    rx = 0,
+    ry = 0,
+    rz = 0,
+  ) => {
+    const g = new THREE.CylinderGeometry(rt, rb, h, segs);
+    target.push(paintPart(g, rgb, tx, ty, tz, rx, ry, rz));
+    g.dispose();
+  };
+
+  // Sculpted Triton Teal urban street-bike chassis (faces local -Z; wheelbase 1.48 m)
+  addBikeBox(bikeFrameParts, 0.24, 0.28, 0.76, TEAL_STRIPE, 0, 0.82, -0.22, -0.14, 0, 0); // teardrop tank
+  addBikeBox(bikeFrameParts, 0.26, 0.16, 0.62, TEAL_DEEP, 0, 0.77, 0.34, 0.05, 0, 0); // saddle
+  addBikeBox(bikeFrameParts, 0.16, 0.36, 0.56, BUMPER_DARK, 0, 0.48, -0.04); // compact e-drive / engine block
+  addBikeBox(bikeFrameParts, 0.08, 0.08, 0.72, RACK_METAL, -0.09, 0.38, 0.38); // left swingarm
+  addBikeBox(bikeFrameParts, 0.08, 0.08, 0.72, RACK_METAL, 0.09, 0.38, 0.38); // right swingarm
+  addBikeBox(bikeFrameParts, 0.14, 0.06, 0.48, TEAL_DEEP, 0, 0.68, 0.66, 0.22, 0, 0); // rear fender
+  addBikeBox(bikeFrameParts, 0.18, 0.14, 0.26, TEAL_DEEP, 0.20, 0.64, 0.48); // camera sling saddlebag!
+
+  const mergedBikeBody = mergeGeometries(bikeFrameParts, false);
+  for (const p of bikeFrameParts) p.dispose();
+  const bikeBodyMesh = new THREE.Mesh(mergedBikeBody, bodyMat);
+  bikeBodyMesh.name = 'kpc-bike-body';
+  bikeBodyMesh.layers.enable(SHADOW_LAYER);
+  bikeRoot.add(bikeBodyMesh);
+
+  // Rider silhouette (visible in 3rd-person chase, hidden in 1st-person hood view)
+  const riderParts: THREE.BufferGeometry[] = [];
+  addBikeBox(riderParts, 0.38, 0.52, 0.24, JACKET_NAVY, 0, 1.16, 0.16, 0.24, 0, 0); // rider torso leaning slightly forward
+  addBikeBox(riderParts, 0.28, 0.16, 0.28, TEAL_DEEP, 0, 0.88, 0.24); // seated hips
+  addBikeBox(riderParts, 0.11, 0.42, 0.13, BUMPER_DARK, -0.14, 0.66, 0.12, -0.45, 0, 0); // left leg
+  addBikeBox(riderParts, 0.11, 0.42, 0.13, BUMPER_DARK, 0.14, 0.66, 0.12, -0.45, 0, 0); // right leg
+  addBikeBox(riderParts, 0.09, 0.46, 0.09, JACKET_NAVY, -0.22, 1.18, -0.18, 1.05, 0.18, 0); // left arm reaching handlebar
+  addBikeBox(riderParts, 0.09, 0.46, 0.09, JACKET_NAVY, 0.22, 1.18, -0.18, 1.05, -0.18, 0); // right arm reaching handlebar
+  addBikeCyl(riderParts, 0.125, 0.13, 0.22, 12, HELMET_CREAM, 0, 1.54, 0.04, 0.12, 0, 0); // retro open-face helmet
+  addBikeBox(riderParts, 0.22, 0.07, 0.10, GLASS_DARK, 0, 1.53, -0.06); // helmet visor
+  const mergedRider = mergeGeometries(riderParts, false);
+  for (const p of riderParts) p.dispose();
+  const bikeRiderMesh = new THREE.Mesh(mergedRider, bodyMat);
+  bikeRiderMesh.name = 'kpc-bike-rider';
+  bikeRiderMesh.layers.enable(SHADOW_LAYER);
+  bikeRoot.add(bikeRiderMesh);
+
+  // Bike slender wheels (front steers with fork; both spin smoothly)
+  const bTireGeo = new THREE.CylinderGeometry(BIKE_WHEEL_RADIUS_M, BIKE_WHEEL_RADIUS_M, 0.12, 18);
+  const bRimGeo = new THREE.CylinderGeometry(BIKE_WHEEL_RADIUS_M * 0.66, BIKE_WHEEL_RADIUS_M * 0.66, 0.13, 12);
+  const bSpokeGeo = new THREE.BoxGeometry(0.05, 0.14, 0.50);
+  const bWheelParts = [
+    paintPart(bTireGeo, TIRE_BLACK, 0, 0, 0, 0, 0, Math.PI * 0.5),
+    paintPart(bRimGeo, RIM_ALLOY, 0, 0, 0, 0, 0, Math.PI * 0.5),
+    paintPart(bSpokeGeo, TEAL_STRIPE, 0, 0, 0, 0, 0, Math.PI * 0.5),
+  ];
+  bTireGeo.dispose();
+  bRimGeo.dispose();
+  bSpokeGeo.dispose();
+  const mergedBikeWheel = mergeGeometries(bWheelParts, false);
+  for (const p of bWheelParts) p.dispose();
+
+  const bikeRearWheel = new THREE.Mesh(mergedBikeWheel, bodyMat);
+  bikeRearWheel.position.set(0, BIKE_WHEEL_RADIUS_M, 0.72);
+  bikeRearWheel.layers.enable(SHADOW_LAYER);
+  bikeRoot.add(bikeRearWheel);
+
+  // Steering head pivot: holds front fork, front wheel, handlebars, mirrors, brass bell & live speedo!
+  const bikeSteerPivot = new THREE.Group();
+  bikeSteerPivot.position.set(0, 1.18, -0.56);
+  bikeRoot.add(bikeSteerPivot);
+
+  const forkParts: THREE.BufferGeometry[] = [];
+  // Fork legs down to front axle (relative to pivot at y=1.18, z=-0.56 -> axle at y=0.33, z=-0.76 -> dy=-0.85, dz=-0.20)
+  addBikeCyl(forkParts, 0.024, 0.022, 0.88, 8, RIM_ALLOY, -0.09, -0.42, -0.10, 0.22, 0, 0);
+  addBikeCyl(forkParts, 0.024, 0.022, 0.88, 8, RIM_ALLOY, 0.09, -0.42, -0.10, 0.22, 0, 0);
+  // Chrome stem & swept urban handlebar (positioned right at lower edge of 1st-person rider view!)
+  addBikeCyl(forkParts, 0.022, 0.026, 0.14, 10, RIM_ALLOY, 0, -0.02, 0.02, 0.18, 0, 0);
+  addBikeCyl(forkParts, 0.015, 0.015, 0.64, 10, BUMPER_DARK, 0, 0.04, 0.0, 0, 0, Math.PI * 0.5); // main crossbar
+  // Cushioned Triton-accent grips + brake levers
+  addBikeCyl(forkParts, 0.021, 0.021, 0.13, 10, TEAL_DEEP, -0.27, 0.04, 0.01, 0, 0.12, Math.PI * 0.5);
+  addBikeCyl(forkParts, 0.021, 0.021, 0.13, 10, TEAL_DEEP, 0.27, 0.04, 0.01, 0, -0.12, Math.PI * 0.5);
+  addBikeBox(forkParts, 0.09, 0.012, 0.022, RIM_ALLOY, -0.21, 0.028, -0.045, 0, 0.22, 0);
+  addBikeBox(forkParts, 0.09, 0.012, 0.022, RIM_ALLOY, 0.21, 0.028, -0.045, 0, -0.22, 0);
+  // Compact left & right round chrome mirrors
+  addBikeCyl(forkParts, 0.008, 0.008, 0.09, 6, RIM_ALLOY, -0.22, 0.085, -0.02, 0, 0, 0.25);
+  addBikeCyl(forkParts, 0.008, 0.008, 0.09, 6, RIM_ALLOY, 0.22, 0.085, -0.02, 0, 0, -0.25);
+  addBikeCyl(forkParts, 0.042, 0.042, 0.012, 12, RIM_ALLOY, -0.24, 0.13, -0.025, Math.PI * 0.5, 0.25, 0);
+  addBikeCyl(forkParts, 0.042, 0.042, 0.012, 12, RIM_ALLOY, 0.24, 0.13, -0.025, Math.PI * 0.5, -0.25, 0);
+  // Bar-computer matte housing bezel
+  addBikeBox(forkParts, 0.152, 0.082, 0.022, BUMPER_DARK, 0, 0.068, -0.022, -0.52, 0, 0);
+  // Round retro headlight housing on front fork
+  addBikeCyl(forkParts, 0.075, 0.065, 0.10, 12, BUMPER_DARK, 0, -0.22, -0.14, Math.PI * 0.5, 0, 0);
+
+  const mergedBikeFork = mergeGeometries(forkParts, false);
+  for (const p of forkParts) p.dispose();
+  const bikeForkMesh = new THREE.Mesh(mergedBikeFork, bodyMat);
+  bikeForkMesh.name = 'kpc-bike-handlebar';
+  bikeForkMesh.layers.enable(SHADOW_LAYER);
+  bikeSteerPivot.add(bikeForkMesh);
+
+  // Brass handlebar bell (independent tiny mesh so it physically jiggles when rung!)
+  const bellDomeGeo = new THREE.CylinderGeometry(0.024, 0.028, 0.022, 12);
+  const bikeBellGeo = paintPart(bellDomeGeo, BRASS_BELL, 0, 0, 0);
+  bellDomeGeo.dispose();
+  const bikeBellMesh = new THREE.Mesh(bikeBellGeo, bodyMat);
+  bikeBellMesh.name = 'kpc-bike-bell';
+  bikeBellMesh.position.set(-0.135, 0.068, 0.0);
+  bikeSteerPivot.add(bikeBellMesh);
+
+  // Live digital bar-computer display (128x64 canvas updated ONLY when km/h or status changes; bloom-safe!)
+  const speedoCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+  let speedoCtx: CanvasRenderingContext2D | null = null;
+  if (speedoCanvas) {
+    speedoCanvas.width = 128;
+    speedoCanvas.height = 64;
+    speedoCtx = speedoCanvas.getContext('2d');
+  }
+  const speedoTex = speedoCanvas ? new THREE.CanvasTexture(speedoCanvas) : null;
+  if (speedoTex) {
+    speedoTex.minFilter = THREE.LinearFilter;
+    speedoTex.magFilter = THREE.LinearFilter;
+    speedoTex.colorSpace = THREE.SRGBColorSpace;
+  }
+  const speedoScreenGeo = new THREE.PlaneGeometry(0.136, 0.068);
+  const speedoScreenMat = new THREE.MeshBasicMaterial({
+    map: speedoTex ?? undefined,
+    color: new THREE.Color(0.76, 0.80, 0.82), // strictly below bloom threshold (even under AgX)
+  });
+  const speedoScreenMesh = new THREE.Mesh(speedoScreenGeo, speedoScreenMat);
+  speedoScreenMesh.name = 'kpc-bike-speedo';
+  speedoScreenMesh.position.set(0, 0.070, -0.008);
+  speedoScreenMesh.rotation.x = -0.52;
+  bikeSteerPivot.add(speedoScreenMesh);
+
+  let lastSpeedoKey = '';
+  const updateSpeedoCanvas = (kmh: number, autopilot: boolean, redLight: boolean) => {
+    if (!speedoCtx || !speedoTex) return;
+    const key = `${kmh}:${autopilot ? 1 : 0}:${redLight ? 1 : 0}`;
+    if (key === lastSpeedoKey) return;
+    lastSpeedoKey = key;
+    speedoCtx.fillStyle = '#0c181e';
+    speedoCtx.fillRect(0, 0, 128, 64);
+    speedoCtx.strokeStyle = autopilot ? '#5cc4cf' : '#2a4a54';
+    speedoCtx.lineWidth = 3;
+    speedoCtx.strokeRect(2, 2, 124, 60);
+    speedoCtx.fillStyle = '#f1f7f8';
+    speedoCtx.font = 'bold 30px system-ui, -apple-system, sans-serif';
+    speedoCtx.textAlign = 'right';
+    speedoCtx.textBaseline = 'middle';
+    speedoCtx.fillText(String(kmh), 78, 34);
+    speedoCtx.fillStyle = '#7ec8d0';
+    speedoCtx.font = 'bold 12px system-ui, -apple-system, sans-serif';
+    speedoCtx.textAlign = 'left';
+    speedoCtx.fillText('km/h', 82, 39);
+    speedoCtx.fillStyle = redLight ? '#f87171' : autopilot ? '#5eead4' : '#94a3b8';
+    speedoCtx.font = 'bold 10px system-ui, -apple-system, sans-serif';
+    speedoCtx.textAlign = 'left';
+    speedoCtx.fillText(redLight ? 'STOP · SIGNAL' : autopilot ? 'AUTO · KYOTO' : 'BIKE · FREE', 10, 14);
+    speedoTex.needsUpdate = true;
+  };
+  updateSpeedoCanvas(0, false, false);
+
+  const bikeFrontWheel = new THREE.Mesh(mergedBikeWheel, bodyMat);
+  bikeFrontWheel.position.set(0, BIKE_WHEEL_RADIUS_M - 1.18, -0.20);
+  bikeFrontWheel.layers.enable(SHADOW_LAYER);
+  bikeSteerPivot.add(bikeFrontWheel);
+
+  const bikeHeadLensGeo = new THREE.CylinderGeometry(0.058, 0.058, 0.02, 12);
+  bikeHeadLensGeo.rotateX(Math.PI * 0.5);
+  const bikeHeadLens = new THREE.Mesh(bikeHeadLensGeo, headLamp.material);
+  bikeHeadLens.position.set(0, -0.22, -0.195);
+  bikeSteerPivot.add(bikeHeadLens);
+
+  const bikeTailLensGeo = new THREE.BoxGeometry(0.10, 0.06, 0.04);
+  const bikeTailLens = new THREE.Mesh(bikeTailLensGeo, tailLamp.material);
+  bikeTailLens.position.set(0, 0.72, 0.88);
+  bikeRoot.add(bikeTailLens);
+
+  const bikeBeamMesh = new THREE.Mesh(beamGeo, beamMat.material);
+  bikeBeamMesh.position.set(0, 0.24, -10.8);
+  bikeBeamMesh.scale.set(0.55, 1, 0.78);
+  bikeBeamMesh.renderOrder = 2;
+  bikeRoot.add(bikeBeamMesh);
+
+  const bikeShadowGeo = new THREE.PlaneGeometry(0.95, 2.35);
+  bikeShadowGeo.rotateX(-Math.PI * 0.5);
+  const bikeShadowMesh = new THREE.Mesh(bikeShadowGeo, shadowDiscMat);
+  bikeShadowMesh.position.set(0, 0.035, 0.02);
+  bikeShadowMesh.renderOrder = 1;
+  bikeRoot.add(bikeShadowMesh);
 
   let blinkClock = 0;
 
@@ -920,18 +1334,38 @@ export function createDriveCarRig(env: Env): DriveCarRig {
       // Group sits directly in true-metric render space (matching catRig): keep uniform (1,1,1) scale!
       group.scale.set(1, 1, 1);
 
+      const isBike = state.vehicleStyle === 'bike';
+      carRoot.visible = !isBike;
+      bikeRoot.visible = isBike;
+
       // Rotate vehicle to yawDeg (local -Z forward -> rotation.y = -yawDeg * RAD)
-      // Negate Z rotation so +rollDeg (left higher than right) tilts left wheels UP to hug slopes
+      // Combine terrain roll (-rollDeg) with Street-Bike dynamic cornering lean (-leanDeg -> +lean leans right!)
       group.rotation.set(0, -state.yawDeg * RAD, 0);
-      tiltNode.rotation.set(state.pitchDeg * RAD, 0, -state.rollDeg * RAD);
+      const totalRollDeg = state.rollDeg + (isBike ? state.leanDeg : 0);
+      tiltNode.rotation.set(state.pitchDeg * RAD, 0, -totalRollDeg * RAD);
 
-      bodyMesh.visible = true;
-
-      for (let i = 0; i < frontPivots.length; i++) {
-        frontPivots[i].rotation.y = -state.steerAngleRad;
-      }
-      for (let i = 0; i < wheelSpinMeshes.length; i++) {
-        wheelSpinMeshes[i].rotation.x = -state.wheelSpinRad;
+      if (isBike) {
+        bikeRiderMesh.visible = state.cameraMode !== 'hood';
+        bikeSteerPivot.rotation.y = -state.steerAngleRad * 0.92;
+        bikeFrontWheel.rotation.x = -state.wheelSpinRad;
+        bikeRearWheel.rotation.x = -state.wheelSpinRad;
+        const bellJiggle = !reducedMotion && state.bellRingAnim > 0.01
+          ? Math.sin(state.bellRingAnim * Math.PI * 10) * 0.24 * state.bellRingAnim
+          : 0;
+        bikeBellMesh.rotation.z = bellJiggle;
+        const kmh = Math.round(Math.abs(state.speed) * 3.6);
+        updateSpeedoCanvas(kmh, state.autopilotOn, state.atRedLight);
+        // Scale display brightness below night bloom threshold when dark
+        const dispBright = 0.78 - 0.56 * clamp(env.uCity.value, 0, 1);
+        speedoScreenMat.color.setRGB(dispBright, dispBright * 1.03, dispBright * 1.05);
+      } else {
+        bodyMesh.visible = true;
+        for (let i = 0; i < frontPivots.length; i++) {
+          frontPivots[i].rotation.y = -state.steerAngleRad;
+        }
+        for (let i = 0; i < wheelSpinMeshes.length; i++) {
+          wheelSpinMeshes[i].rotation.x = -state.wheelSpinRad;
+        }
       }
 
       // Dynamic headlights & street beam intensity
@@ -939,8 +1373,9 @@ export function createDriveCarRig(env: Env): DriveCarRig {
       headLamp.uLampGain.value = lit ? 2.4 : 0.3;
       const nightAmt = clamp(env.uCity.value, 0, 1);
       const showBeam = lit && nightAmt > 0.08;
-      beamLeft.visible = showBeam;
-      beamRight.visible = showBeam;
+      beamLeft.visible = !isBike && showBeam;
+      beamRight.visible = !isBike && showBeam;
+      bikeBeamMesh.visible = isBike && showBeam;
       beamMat.uBeamAlpha.value = showBeam ? 0.38 * (0.4 + 0.6 * nightAmt) : 0;
 
       // Tail / brake lights brighten crisply on braking or reversing
@@ -956,6 +1391,21 @@ export function createDriveCarRig(env: Env): DriveCarRig {
       group.removeFromParent();
       mergedBody.dispose();
       mergedWheel.dispose();
+      mergedBikeBody.dispose();
+      mergedRider.dispose();
+      mergedBikeWheel.dispose();
+      mergedBikeFork.dispose();
+      bikeBellGeo.dispose();
+      speedoScreenGeo.dispose();
+      speedoScreenMat.dispose();
+      speedoTex?.dispose();
+      if (speedoCanvas) {
+        speedoCanvas.width = 0;
+        speedoCanvas.height = 0;
+      }
+      bikeHeadLensGeo.dispose();
+      bikeTailLensGeo.dispose();
+      bikeShadowGeo.dispose();
       shadowDiscGeo.dispose();
       lampGeo.dispose();
       beamGeo.dispose();
