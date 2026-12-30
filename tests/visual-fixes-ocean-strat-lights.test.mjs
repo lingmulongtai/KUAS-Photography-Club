@@ -198,7 +198,8 @@ test('unified view-driven streaming, 2-stage regional mount, middle-band 3D lamp
   assert.match(sceneSrc, /planViewStreaming\(/);
   assert.match(sceneSrc, /promoteViewStreaming\?\.\(destination, destCenter\)/);
   assert.match(sceneSrc, /reprioritizePostOpenUpgrade\(/);
-  assert.match(sceneSrc, /desktopMinRoad = coarse \|\| lite \? 0 : \(adaptiveQuality\.tier >= 2 \? 4096 : 2048\)/);
+  assert.match(sceneSrc, /desktopMinRoad = coarse \|\| lite \|\| adaptiveQuality\.tier === 0 \? 0 : \(adaptiveQuality\.tier >= 2 \? 4096 : 2048\)/);
+  assert.match(sceneSrc, /if \(basinLampsMesh\) basinLampsMesh\.visible = kyotoLampsVis;/);
   // Middle-band 3D streetlamps built from lines-basin-transport.bin outside BUILDINGS_BOX with active-region clipping
   assert.match(sceneSrc, /filterRoadLinesOutsideBox\(nextTransport, BUILDINGS_BOX\)/);
   assert.match(sceneSrc, /basinLamps\.setExcludeBox\(region\?\.box \?\? null\)/);

@@ -910,9 +910,13 @@ function buildMosaicFragmentShader(
           float overviewGain = mix(.55, 1., smoothstep(500., 2600., dist));
           float dlBase = distantLight > 1e-5 ? pow(distantLight, .82) : 0.;
           // Keep zones with real OSM roads + 3D buildings + 3D streetlamps (including basinTransport
-          // mid-band and active regional cities) crisp dark slate so procedural ground noise recedes
-          // strictly to genuine far-horizon suburbs beyond real road coverage.
-          float regDamp = mix(1., .22, detailed * resolved * (1. - core));
+          // mid-band and active regional cities) crisp dark slate with a wide 320 m soft feather
+          // at the southern road edge so procedural ground noise recedes smoothly to the far horizon.
+          float detailedSoft = max(
+            uRoadsOn * smoothstep(-240., 80., roadInset),
+            uRegionRoadsOn * smoothstep(-240., 80., boxInset(uRegionRoadBox, p))
+          );
+          float regDamp = mix(1., .22, detailedSoft * resolved * (1. - core));
           float farCoreFill = core * smoothstep(.08, .38, dense) * smoothstep(6800., 10800., dist) * .26;
           float rawOverview = max(dlBase * overviewGain * (1. - coreResolved) * regDamp, farCoreFill) * nonWoods;
           float overview = (1. - exp(-rawOverview * (1.65 + 1.0 * inTamba))) / 1.65 * (.62 + .34 * inTamba);

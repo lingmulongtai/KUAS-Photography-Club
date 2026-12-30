@@ -992,6 +992,7 @@ export function createHero(
   let kyotoDetailVisible=true;
   let kyotoCity: NonNullable<Awaited<ReturnType<VoxelWorldRuntime['buildCityAsync']>>> | undefined;
   let kyotoLamps:THREE.Object3D|undefined;
+  let basinLampsMesh:THREE.Object3D|undefined;
   let bonfirePoints: THREE.Points | undefined;
   let ensureRegionalGround:(()=>Promise<void>)|undefined;
   let isPointInKyotoTerrain = (_x: number, _z: number) => false;
@@ -1711,12 +1712,14 @@ export function createHero(
     let changed = false;
     for (const item of postOpenUpgrades) {
       if (item.streamKey !== streamKey) continue;
-      if (priority < item.priority) {
+      if (item.priority !== priority) {
+        if (priority < item.priority) item.order = upgradeOrder++;
         item.priority = priority;
         changed = true;
       }
-      if (essential && !item.essential) {
-        item.essential = true;
+      const nextEssential = Boolean(essential);
+      if (item.essential !== nextEssential) {
+        item.essential = nextEssential;
         changed = true;
       }
     }
@@ -3621,8 +3624,8 @@ export function createHero(
       await step();
       const bakeRegionRoads=(force=true)=>{
         const budgetRoad = heroOpened ? getEffectBudget().roadFieldSize : Math.min(2048, getEffectBudget().roadFieldSize);
-        // Match central Kyoto road sharpness (~3.5 m/texel) on desktop GPUs so regional avenues never smear.
-        const desktopMinRoad = coarse || lite ? 0 : (adaptiveQuality.tier >= 2 ? 4096 : 2048);
+        // Match central Kyoto road sharpness (~3.5 m/texel) on desktop Tier >= 2 while respecting Tier 0 budget.
+        const desktopMinRoad = coarse || lite || adaptiveQuality.tier === 0 ? 0 : (adaptiveQuality.tier >= 2 ? 4096 : 2048);
         const nextSize=Math.min(renderer.capabilities.maxTextureSize,Math.max(budgetRoad,desktopMinRoad));
         if(!force && road && regionRoadFieldSize===nextSize)return;
         road?.dispose();
@@ -3649,7 +3652,7 @@ export function createHero(
         throw error;
       }
       releasePrevious();
-      const oldRegional=terrain.getRegionalNormal();
+      let oldRegional: ReturnType<typeof terrain.getRegionalNormal> | null = null;
       let forestMaskChanged=false,released=false;
       const release=(releaseData=true)=>{
         released=true;
@@ -3678,7 +3681,7 @@ export function createHero(
         if(rebuildRegionRoads===rebuildThisRegionRoads)rebuildRegionRoads=null;
         if(resizeRegionRoads===resizeThisRegionRoads)resizeRegionRoads=null;
         road.dispose();built.dispose();if(releaseData)data.dispose();shadow.invalidate();
-        if(campusNormal){terrain.setRegionalNormal(oldRegional.normal,oldRegional.box,oldRegional.on);campusNormal.dispose();}
+        if(campusNormal && oldRegional){terrain.setRegionalNormal(oldRegional.normal,oldRegional.box,oldRegional.on);campusNormal.dispose();}
       };
       try {
       rebuildRegionRoads=rebuildThisRegionRoads;
@@ -3723,7 +3726,9 @@ export function createHero(
 
       // Stage 2 (Seamless Enrichment): stream water, islands, sacred architecture, Kameoka campus,
       // moving traffic, forest masks, and colliders into the already-visible regional city.
-      const stage2Alive = () => !released && !pageHidden && current();
+      // Guard on `!released && !pageHidden` (NOT `current()`) so an aborted/failed switch to another
+      // region never permanently amputates Stage 2 from the still-mounted active region.
+      const stage2Alive = () => !released && !pageHidden;
       const stage2Step = async () => {
         if (loading.canDraw) await yieldFrameWork(0);
         else await yieldToBrowser();
@@ -3802,6 +3807,8 @@ export function createHero(
               sacredLods.add(nextSacred);
               shadow.invalidate(false);
               mustPaint = true;
+            } else {
+              nextSacred.dispose();
             }
           }
 
@@ -3814,6 +3821,10 @@ export function createHero(
             regionKameokaClearing = kameokaClearing;
             const campusRaw = buildKameokaCampus(env, hf);
             const campus = (await voxel.voxelizeObjectInPlaceAsync(campusRaw, env, 1.25, { name: 'voxel-kameoka-campus' })).object;
+            if (!stage2Alive()) {
+              disposeGroup(campus);
+              return;
+            }
             await prepare(campus);
             if (!stage2Alive()) {
               disposeGroup(campus);
@@ -3830,6 +3841,7 @@ export function createHero(
                 nextNormal.dispose();
                 return;
               }
+              oldRegional = terrain.getRegionalNormal();
               campusNormal = nextNormal;
               terrain.setRegionalNormal(campusNormal, meta.kameokaCampus.box, 1);
             }
@@ -3841,6 +3853,10 @@ export function createHero(
             await voxel.buildCarsStepsAsync(env, hf, data.lines, lite ? .25 : .45, roadHeight),
             stage2Step,
           );
+          if (!stage2Alive()) {
+            disposeGroup(nextTraffic.group);
+            return;
+          }
           await prepare(nextTraffic.group);
           if (!stage2Alive()) {
             disposeGroup(nextTraffic.group);
@@ -3848,6 +3864,7 @@ export function createHero(
           }
           traffic = nextTraffic;
           group.add(nextTraffic.group);
+          freezeStaticObject(nextTraffic.group);
           regionalDrive = nextTraffic.update;
           pointLayers.push(nextTraffic.uniforms);
           updatePointScale();
@@ -4139,24 +4156,34 @@ export function createHero(
         return null;
       });
     };
+    let basinTransportDone = !meta.basinTransport;
+    let releaseCoreLinesHook: () => void = () => {};
     let basinTransportPromise: Promise<void> | undefined;
     const ensureBasinTransport = () => {
       if (!meta.basinTransport) {
         basinTransportDone = true;
-        maybeReleaseCoreLines();
+        releaseCoreLinesHook();
         return Promise.resolve();
       }
+      // Check Tier 0 BEFORE memoizing so raising quality later still loads basinTransport & 3D lamps.
+      if (adaptiveQuality.tier === 0) return Promise.resolve();
       return basinTransportPromise ??= (async () => {
         try {
-          if (adaptiveQuality.tier === 0) return;
           const nextTransport = await loadLines(undefined, meta.basinTransport!.file, meta.basinTransport!.box, meta.basinTransport!.q, 'high')
             .catch(error => { console.warn('Basin street network unavailable', error); return []; });
-          if (!nextTransport.length || pageHidden) return;
-          transportLines = nextTransport;
-          roadBox[3] = meta.basinTransport!.box[3];
+          if (!nextTransport.length || pageHidden) {
+            basinTransportPromise = undefined;
+            return;
+          }
           const baseLines = lines.length > 0
             ? lines
             : await withoutTunnels(loadLines(waterFiles, undefined, undefined, undefined, 'low')).catch(() => []);
+          if (!baseLines.length || pageHidden) {
+            basinTransportPromise = undefined;
+            return;
+          }
+          transportLines = nextTransport;
+          roadBox[3] = meta.basinTransport!.box[3];
           coreRoadLines = baseLines.concat(transportLines);
           bakeCoreRoads(coreRoadLines);
           terrain.uniforms.uRoadBox.value.set(...roadBox);
@@ -4168,12 +4195,18 @@ export function createHero(
               buildLampsSteps(env, hf, outerRoadLines, lite ? .4 : .7),
               residentYield,
             );
+            if (pageHidden) {
+              disposeGroup(basinLamps.points);
+              return;
+            }
             releaseObjectGeometriesOnUpload(basinLamps.points, { keep: ['position', 'uv', 'index'], skipBounds: true });
             await prepare(basinLamps.points);
             if (!pageHidden) {
               basinLamps.setExcludeBox(detailRegion?.box ?? null);
               overviews.push((region) => basinLamps.setExcludeBox(region?.box ?? null));
               pointLayers.push(basinLamps.uniforms);
+              basinLampsMesh = basinLamps.points;
+              basinLampsMesh.visible = renderOrigin.inKansai && env.uCity.value > 0.16 && camera.position.lengthSq() < 65000 * 65000;
               addFrozen(kansaiRoot, basinLamps.points);
               updatePointScale();
             } else {
@@ -4183,7 +4216,7 @@ export function createHero(
           mustPaint = true;
         } finally {
           basinTransportDone = true;
-          maybeReleaseCoreLines();
+          releaseCoreLinesHook();
         }
       })();
     };
@@ -4191,11 +4224,21 @@ export function createHero(
     // Opening and view switches both rank surveys + basinTransport strictly by forward frustum and distance.
     const scheduledSurveyKeys = new Set<StreamSurveyKey>();
     const runStreamSurveyKey = async (key: StreamSurveyKey): Promise<void> => {
-      if (pageHidden) return;
+      if (pageHidden) {
+        scheduledSurveyKeys.delete(key);
+        return;
+      }
       const skipHeavy = adaptiveQuality.tier === 0 || coarse;
-      const farFromKyoto = Math.hypot(camera.position.x, camera.position.z) > 24000;
+      const camDist = Math.hypot(camera.position.x, camera.position.z);
+      const viewDist = Math.hypot(VIEW.eye.x, VIEW.eye.z);
+      const farFromKyoto = Math.min(camDist, viewDist) > 24000;
       if (key === 'basinTransport') {
+        if (adaptiveQuality.tier === 0 || farFromKyoto) {
+          scheduledSurveyKeys.delete(key);
+          return;
+        }
         await ensureBasinTransport();
+        if (!basinTransportPromise) scheduledSurveyKeys.delete(key);
         return;
       }
       if (key === 'biwa') {
@@ -4203,7 +4246,11 @@ export function createHero(
         await openingLake;
         return;
       }
-      if (skipHeavy || farFromKyoto) return;
+      if (skipHeavy || farFromKyoto) {
+        // Release from scheduled set so returning to Kyoto or raising quality tier later can load it.
+        scheduledSurveyKeys.delete(key);
+        return;
+      }
       if (key === 'south') await ensureResidentSouth('low');
       else if (key === 'otokuni') await ensureResidentWest('otokuni', 'low');
       else if (key === 'otokuniTennozan') await ensureResidentWest('otokuni-tennozan', 'low');
@@ -4217,28 +4264,36 @@ export function createHero(
         return;
       }
       scheduledSurveyKeys.add(key);
-      const onCancel = key === 'basinTransport'
-        ? () => { basinTransportDone = true; maybeReleaseCoreLines(); }
-        : undefined;
+      const onCancel = () => {
+        scheduledSurveyKeys.delete(key);
+        if (key === 'basinTransport') {
+          basinTransportDone = true;
+          releaseCoreLinesHook();
+        }
+      };
       schedulePostOpenUpgrade(async () => {
         await runStreamSurveyKey(key);
       }, priority, essential, onCancel, key);
     };
     promoteViewStreaming = (viewDef, targetCenter) => {
+      // Skip Kyoto-basin survey promotion for distant Kansai viewpoints (> 24 km away, e.g. Osaka/Nara/KIX).
+      if (Math.hypot(viewDef.eye.x, viewDef.eye.z) > 24000) return;
       const activeRegionId = targetCenter
         ? (resolveCityRegion(targetCenter)?.id ?? null)
         : (detailRegion?.id ?? lastAreaRequest?.id ?? null);
       const plan = planViewStreaming(viewDef, activeRegionId);
       for (const entry of plan) {
-        if (entry.tier === 'onInteract' && entry.key !== 'basinTransport') continue;
+        if (entry.tier === 'onInteract' && entry.key !== 'basinTransport') {
+          // Demote any previously queued now-off-cone surveys so the new viewpoint's midground runs first.
+          if (scheduledSurveyKeys.has(entry.key)) reprioritizePostOpenUpgrade(entry.key, entry.priority, false);
+          continue;
+        }
         scheduleStreamSurvey(entry.key, entry.priority, entry.priority < 0);
       }
     };
-    let warmDeferredEnqueued = false;
     const warmDeferredSurveys = () => {
-      if (warmDeferredEnqueued) return;
       if (adaptiveQuality.tier === 0 || coarse) return;
-      warmDeferredEnqueued = true;
+      if (Math.hypot(VIEW.eye.x, VIEW.eye.z) > 24000 && Math.hypot(camera.position.x, camera.position.z) > 24000) return;
       // Route remaining off-cone surveys through the unified queue at lowest priority (5)
       // so they NEVER starve the active foreground region (-3), basinTransport (-2), or midground (-1).
       const plan = planViewStreaming(VIEW, detailRegion?.id ?? lastAreaRequest?.id ?? null);
@@ -4463,7 +4518,6 @@ export function createHero(
     let streetlifeDone = false;
     let carsDone = false;
     let lampsDone = openingLampsMounted;
-    let basinTransportDone = !meta.basinTransport;
     let railwaysDone = false;
     const maybeReleaseCoreLines = () => {
       if (vRoadsLoading || streetlifeLoading) return;
@@ -4474,6 +4528,7 @@ export function createHero(
       transportLines = [];
       coreRoadLines = [];
     };
+    releaseCoreLinesHook = maybeReleaseCoreLines;
     const ensureVoxelRoads = () => {
       if (vRoadsLoaded || vRoadsLoading || adaptiveQuality.tier === 0 || (coarse && adaptiveQuality.preset !== 'ultra') || pageHidden) return;
       vRoadsLoading = true;
@@ -8763,6 +8818,7 @@ export function createHero(
     if (to === 'campus') ensureCampusModel?.();
     else {
       prefetchCityRegion?.(destCenter, nextView);
+      promoteViewStreaming?.(destination, destCenter);
       regionReady = ensureCityRegion?.(destCenter) ?? Promise.resolve();
     }
     let regionalPhotoReady: Promise<unknown> = Promise.resolve();
@@ -12810,9 +12866,9 @@ export function createHero(
           }
         }
       }
-      if (kyotoLamps) {
-        kyotoLamps.visible = renderOrigin.inKansai && env.uCity.value > 0.16 && camera.position.lengthSq() < 65000 * 65000;
-      }
+      const kyotoLampsVis = renderOrigin.inKansai && env.uCity.value > 0.16 && camera.position.lengthSq() < 65000 * 65000;
+      if (kyotoLamps) kyotoLamps.visible = kyotoLampsVis;
+      if (basinLampsMesh) basinLampsMesh.visible = kyotoLampsVis;
       if (bonfirePoints) {
         bonfirePoints.visible = renderOrigin.inKansai && env.uCity.value > 0.01;
       }

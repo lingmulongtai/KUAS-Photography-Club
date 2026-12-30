@@ -106,9 +106,10 @@ export function* buildLampsSteps(env: Env, hf: Heightfield, lines: LineFeature[]
       varying vec3 vCoreColor;
       void main(){
         vec3 wp = (modelMatrix * vec4(aLightPosition, 1.)).xyz;
-        if (uExcludeOn > .5 && wp.x >= uExcludeBox.x && wp.z >= uExcludeBox.y && wp.x < uExcludeBox.z && wp.z < uExcludeBox.w) {
+        if (uExcludeOn > .5 && aLightPosition.x >= uExcludeBox.x && aLightPosition.z >= uExcludeBox.y && aLightPosition.x < uExcludeBox.z && aLightPosition.z < uExcludeBox.w) {
           vColor = vec3(0.);
           vCoreColor = vec3(0.);
+          vLightUv = vec2(2.);
           gl_Position = vec4(2., 2., 2., 1.);
           return;
         }
@@ -228,9 +229,10 @@ export function lampsFromBuffers(env: Env, buffers: LampsBuffers, fadeStart = -1
       varying vec3 vCoreColor;
       void main(){
         vec3 wp = (modelMatrix * vec4(aLightPosition, 1.)).xyz;
-        if (uExcludeOn > .5 && wp.x >= uExcludeBox.x && wp.z >= uExcludeBox.y && wp.x < uExcludeBox.z && wp.z < uExcludeBox.w) {
+        if (uExcludeOn > .5 && aLightPosition.x >= uExcludeBox.x && aLightPosition.z >= uExcludeBox.y && aLightPosition.x < uExcludeBox.z && aLightPosition.z < uExcludeBox.w) {
           vColor = vec3(0.);
           vCoreColor = vec3(0.);
+          vLightUv = vec2(2.);
           gl_Position = vec4(2., 2., 2., 1.);
           return;
         }
