@@ -384,7 +384,8 @@ const fragmentShader = `
     float dK2=length(max(max(vec2(-2376.,-168.)-k2p,k2p-vec2(2540.,k2MaxCSea)),vec2(0.)));
     vec2 ukd=vGeo-vec2(-48893.,41148.);
     vec2 ukp=vec2(dot(ukd,vec2(.996,-.094)),dot(ukd,vec2(.094,.996)));
-    float dUk=length(max(max(vec2(-1352.,-585.)-ukp,ukp-vec2(1352.,160.)),vec2(0.)));
+    float ukMinCSea=max(mix(-915.,-310.,clamp((-905.-ukp.x)/447.,0.,1.)),mix(-915.,-140.,clamp((ukp.x-1210.)/230.,0.,1.)));
+    float dUk=length(max(max(vec2(-1352.,ukMinCSea)-ukp,ukp-vec2(1440.,165.)),vec2(0.)));
     float dIsland=min(dK1,min(dK2,dUk));
     float nearSeawall=1.-smoothstep(0.,110.,dIsland);
 
@@ -485,7 +486,8 @@ const fragmentShader = `
     vec2 ukbD = vGeo - vec2(-48893., 41148.);
     float ukbAlong = dot(ukbD, vec2(.996, -.094));
     float ukbAcross = dot(ukbD, vec2(.094, .996));
-    bool onKobeIsland = ukbAlong > -1440. && ukbAlong < 1470. && ukbAcross > -585. && ukbAcross < 185.;
+    float ukbMinC = max(mix(-915., -310., clamp((-905. - ukbAlong) / 447., 0., 1.)), mix(-915., -140., clamp((ukbAlong - 1210.) / 230., 0., 1.)));
+    bool onKobeIsland = ukbAlong > -1440. && ukbAlong < 1490. && ukbAcross > ukbMinC - 40. && ukbAcross < 190.;
     vec2 kix1D = vGeo - vec2(-47055., 63937.);
     float kix1Along = dot(kix1D, vec2(.775, -.632));
     float kix1Across = dot(kix1D, vec2(.632, .775));
@@ -571,7 +573,7 @@ const fragmentShader = `
       float k2MaxC=mix(462.,1090.,smoothstep(-500.,-200.,kix2Along));
       float eK1=min(min(kix1Along+2116.,2232.-kix1Along),min(kix1Across+996.,k1MaxC-kix1Across));
       float eK2=min(min(kix2Along+2376.,2540.-kix2Along),min(kix2Across+168.,k2MaxC-kix2Across));
-      float eUk=min(min(ukbAlong+1352.,1352.-ukbAlong),min(ukbAcross+585.,160.-ukbAcross));
+      float eUk=min(min(ukbAlong+1352.,1440.-ukbAlong),min(ukbAcross-ukbMinC,165.-ukbAcross));
       float inEdge=onKix1?eK1:(onKix2?eK2:eUk);
       float outerBand=1.-smoothstep(14.,24.,inEdge);
       float copingBand=(1.-smoothstep(24.,38.,inEdge))*(1.-outerBand);
@@ -595,13 +597,18 @@ const fragmentShader = `
       vec3 geoPos=vec3(vGeo.x,vWorld.y,vGeo.y);
       snowCover=snowCoverAt(n,geoPos,vCurvature);
       if(onKix1||onKix2||onKobeIsland){
-        // Crisp winter snow blanket across sea-level offshore airport infields & grass verges
-        // while keeping dark plowed runways/aprons and black perimeter seawalls starkly contrasted!
+        // Crisp winter snow blanket across grassy runway shoulders & unpaved infields while keeping
+        // plowed concrete aprons, cargo yards, perimeter roads & black basalt seawalls starkly contrasted!
         float effS=uSnow*uSnowLatScale;
         float islandLuma=dot(photo.rgb,vec3(.2126,.7152,.0722));
-        float darkTarmac=1.-smoothstep(.12,.28,islandLuma);
+        float greenTurf=smoothstep(-.008,.025,photo.g-max(photo.r,photo.b*.94));
+        float darkTarmac=1.-smoothstep(.10,.26,islandLuma);
+        float kix1Turf=(onKix1 && kix1Across>-295. && kix1Across<148.) ? 1. : 0.;
+        float kix2Turf=(onKix2 && kix2Across>-148. && kix2Across<295.) ? 1. : 0.;
+        float ukbTurf=(onKobeIsland && ukbAcross>-225. && ukbAcross<148.) ? 1. : 0.;
+        float unpavedTurf=clamp(max(greenTurf,max(kix1Turf,max(kix2Turf,ukbTurf))*(1.-darkTarmac*.85)),0.,1.);
         float driftMottle=.84+.16*vnoise(vGeo*.025+3.7);
-        float kixSnow=clamp(effS*(.88-.42*darkTarmac)*driftMottle,0.,.94)*(1.-islandSeawall*.92);
+        float kixSnow=clamp(effS*mix(.14,.88,unpavedTurf)*(1.-darkTarmac*.62)*driftMottle,0.,.92)*(1.-islandSeawall*.95);
         snowCover=max(snowCover,kixSnow);
       }
       snowCover*=mix(1.,mix(.28,.11,max(evgF,0.)),farForest);

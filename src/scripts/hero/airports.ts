@@ -24,6 +24,18 @@ import {
   type RunwaySpec,
   type TouchdownRubberLayout,
 } from './airports-data';
+import {
+  KANSAI_OFFSHORE_SEAWALLS,
+  buildKansaiTetrapodReefMesh,
+  pushArmoredSeawallEmbankment,
+} from './airport-seawall';
+import {
+  pushItami3DProps,
+  pushKix3DArchitecture,
+  pushKobe3DProps,
+  pushRinkuGateTowerAndWaterfront,
+  type AirportPropEmitters,
+} from './airport-3d-props';
 import { releaseGeometryOnUpload } from './geometry-memory';
 import { finishSteps, yieldFrameWork } from './task-yield';
 import {
@@ -121,7 +133,7 @@ export interface NationwideAirportsController {
   dispose(): void;
 }
 
-type RGB = [number, number, number];
+type RGB = readonly [number, number, number];
 type GroundFn = (x: number, z: number) => number;
 
 /** Surface texture class encoded per vertex for procedural shader detailing. */
@@ -745,21 +757,36 @@ function pushRunway(
     if (opts?.overWater) {
       const pierGray: RGB = [0.34, 0.37, 0.41];
       const pierDark: RGB = [0.16, 0.19, 0.23];
+      const pierConcrete: RGB = [0.30, 0.32, 0.35];
+      const railCol: RGB = [0.60, 0.63, 0.67];
       const gantryRed: RGB = [0.84, 0.16, 0.12];
       const gantryWhite: RGB = [0.90, 0.92, 0.94];
       // Elevated twin-stringer steel catwalk deck standing cleanly above Osaka Bay swells
       pushBox(b, f, dir * (halfL + approachLen * 0.5 + 26), 0, y + 0.6, approachLen, 7.6, 1.8, pierDark, { topRgb: pierGray, surf: SURF.concrete });
-      // Periodic twin marine steel/concrete pilings + bold high-contrast transverse light-bar gantry trusses
+      // Twin safety catwalk handrails along both edges of the offshore approach trestle
+      for (const rs of [-1, 1] as const) {
+        pushBox(b, f, dir * (halfL + approachLen * 0.5 + 26), rs * 3.55, y + 2.4, approachLen, 0.35, 1.15, railCol);
+      }
+      // Periodic twin marine steel/concrete pilings, sea-level concrete pile-cap collars, cross-bracing bents & gantry trusses
       for (let pd = 50; pd <= approachLen; pd += 45) {
         const isDecisionBar = Math.abs(pd - 280) < 28;
         const barWidth = isDecisionBar ? 54 : pd <= 275 ? 40 : 20;
         const barCol = isDecisionBar ? gantryRed : (pd % 90 === 50 ? gantryWhite : pierGray);
+        const alongPd = dir * (halfL + pd);
         // Transverse steel light-bar gantry truss sitting cleanly atop the pier deck
-        pushBox(b, f, dir * (halfL + pd), 0, y + 2.2, 2.8, barWidth, 1.45, barCol, { surf: SURF.solid });
-        // Vertical dark marine pilings & cross-bents descending cleanly below sea level
+        pushBox(b, f, alongPd, 0, y + 2.2, 2.8, barWidth, 1.45, barCol, { surf: SURF.solid });
+        // Vertical dark marine pilings, sea-level weathered concrete pile caps & horizontal cross-bent tie beam
         const pileSpan = isDecisionBar ? 20 : pd <= 275 ? 11.5 : 7.2;
+        pushBox(b, f, alongPd, 0, y - 0.9, 1.5, pileSpan * 2.05, 1.25, pierDark, { skipBottom: true });
         for (const ps of [-1, 1] as const) {
-          pushBox(b, f, dir * (halfL + pd), ps * pileSpan, y - 5.6, 3.0, 3.0, 8.2, pierDark, { surf: SURF.concrete, skipBottom: true });
+          pushBox(b, f, alongPd, ps * pileSpan, y - 5.6, 2.6, 2.6, 8.2, pierDark, { surf: SURF.concrete, skipBottom: true });
+          // Weathered marine concrete pile-cap collar right at Osaka Bay waterline
+          pushBox(b, f, alongPd, ps * pileSpan, y - 2.4, 4.4, 4.4, 2.8, pierConcrete, { surf: SURF.seawall, skipBottom: true });
+        }
+        // Crisp lamp fixture pods along each transverse light bar for close-up short-final realism
+        const lampPods = isDecisionBar ? 5 : pd <= 275 ? 3 : 1;
+        for (let lp = -lampPods; lp <= lampPods; lp++) {
+          pushBox(b, f, alongPd, lp * 4.5, y + 3.65, 1.0, 1.0, 0.55, gantryWhite);
         }
       }
     }
@@ -1012,6 +1039,23 @@ function pushAccessBridge(
     pushBox(b, frame, 0, 0, ym - 2.4, segLen, width, 2.6, deckCol, { topRgb: deckCol, topSurf: SURF.asphalt });
     if (truss) {
       pushBox(b, frame, 0, 0, ym - 7.8, segLen, width * 0.72, 5.4, trussCol, { skipBottom: true });
+      // Iconic double-deck Sky Gate Bridge R main navigation channel overhead steel Warren truss arches (central 32% span)
+      if (tm >= 0.34 && tm <= 0.66) {
+        const archT = Math.sin(((tm - 0.34) / 0.32) * Math.PI);
+        const trussTopH = 12.0 + 13.5 * archT;
+        const steelLight: RGB = [0.44, 0.49, 0.56];
+        for (const side of [-1, 1] as const) {
+          // Upper continuous steel chord + tall vertical truss web columns along both bridge flanks
+          pushBox(b, frame, 0, side * (width * 0.47), ym + trussTopH, segLen + 1.5, 1.9, 2.1, steelLight);
+          pushBox(b, frame, -segBaseLen * 0.25, side * (width * 0.47), ym + 0.2, 2.1, 1.9, trussTopH, trussCol, { skipBottom: true });
+          pushBox(b, frame, segBaseLen * 0.25, side * (width * 0.47), ym + 0.2, 2.1, 1.9, trussTopH, trussCol, { skipBottom: true });
+        }
+        // Overhead transverse portal wind-bracing beams linking left & right truss arches
+        pushBox(b, frame, 0, 0, ym + trussTopH - 0.6, 2.4, width * 0.96, 2.0, steelLight);
+        if (Math.abs(tm - 0.5) < 0.04) {
+          addLight(b, toWorldFixedY(frame, 0, 0, baseY + ym + trussTopH + 2.8), [1.0, 0.14, 0.08], 4.8, 1.0);
+        }
+      }
     }
     for (const side of [-1, 1]) {
       pushBox(b, frame, 0, side * (width * 0.5 - 0.7), ym + 0.2, segLen, 1.2, 1.4, [0.66, 0.68, 0.70]);
@@ -1031,6 +1075,8 @@ function pushAccessBridge(
     frame.cz = pm.z;
     const ym = yAt(t);
     pushBox(b, frame, 0, 0, -4, 7.5, width * 0.55, ym + (truss ? -3.5 : 1.8), pierCol);
+    // Heavy sea-level concrete ship-collision caisson pedestal under each bridge pier
+    pushBox(b, frame, 0, 0, -4.5, 13.5, width * 0.78, 7.4, [0.24, 0.26, 0.29], { surf: SURF.seawall, skipBottom: true });
   }
 }
 
@@ -1084,6 +1130,27 @@ function pushHelipad(b: MeshBuilder, lat: number, lon: number, ground: GroundFn,
 export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator<void, THREE.Group, void> {
   const b = createBuilder();
   const islandGround: GroundFn = (x, z) => Math.max(0.5, ground(x, z));
+  const propEm: AirportPropEmitters = {
+    pushBox: (f, along, across, yBottom, len, wid, h, rgb, opts) => pushBox(b, f, along, across, yBottom, len, wid, h, rgb, opts),
+    pushQuad: (p0, p1, p2, p3, n, rgb, em, gl, sf) => pushQuad(b, p0, p1, p2, p3, n, rgb, em, gl, sf),
+    addLight: (pos, rgb, size, phase) => addLight(b, pos, rgb, size, phase),
+    toWorld: (f, along, across, up) => toWorld(f, along, across, up),
+    surf: {
+      solid: SURF.solid,
+      asphalt: SURF.asphalt,
+      concrete: SURF.concrete,
+      seawall: SURF.seawall,
+      terminalGlass: SURF.terminalGlass,
+      hangar: SURF.hangarMetal,
+    },
+  };
+
+  // =========================================================================
+  // 0. 3D Armored Offshore Island Seawalls (KIX 1, KIX 2, Kobe Airport)
+  // =========================================================================
+  for (const seawallSpec of KANSAI_OFFSHORE_SEAWALLS) {
+    pushArmoredSeawallEmbankment(propEm.pushQuad, seawallSpec, SURF.seawall, SURF.concrete, SURF.solid, islandGround, SURF.asphalt);
+  }
 
   // =========================================================================
   // 1. 関西国際空港 (Kansai International Airport — KIX)
@@ -1147,6 +1214,12 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
     // KIX Terminal 2 LCC airside apron gate stands (7 stands) + ramp GSE
     pushKansaiApronGateRow(b, fB, -320, 640, 7, 438, 364, 1, 207);
 
+    // 3D KIX Architectural Relief: Renzo Piano 1.66 km arched T1 roof, 22 glazed jetbridges, parked widebody/LCC jets,
+    // Aeroplaza/Station skywalk, SW/NE cargo hangars, twin cross-channel taxiway bridges, fuel farms & ASR radar domes!
+    pushKix3DArchitecture(propEm, { ...fA, cy: 0.02 }, { ...fB, cy: 0.02 });
+    // 256 m SiS Rinku Gate Tower Building + Rinku Town waterfront skyline at mainland landing of Sky Gate Bridge R
+    pushRinkuGateTowerAndWaterfront(propEm, ground);
+
     // 3.75 km Sky Gate Bridge R (関西国際空港連絡橋) — aligned to exact GSI RailCL / orthophoto span
     pushAccessBridge(b, [34.4376, 135.2636], [34.4138, 135.2948], 0, 30, 29, 28, true);
   }
@@ -1184,6 +1257,7 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
     pushApronGlow(b, f32R, 40, 290, 1180, 260, [0.46, 0.42, 0.34], 0.6);
     // Itami (ITM) Terminal airside gate stands (9 stands) + ramp GSE fleets cleanly between taxilane (+135) & PLATEAU terminal (+275+)
     pushKansaiApronGateRow(b, f32R, -420, 460, 9, 248, 162, 1, 313);
+    pushItami3DProps(propEm, { ...f32R, cy: 0.02 });
   }
   yield;
 
@@ -1212,6 +1286,7 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
     pushApronGlow(b, fK, 320, -320, 880, 220, [0.44, 0.44, 0.38], 0.6);
     // Kobe Airport (UKB) airside gate stands (6 stands) + ramp GSE fleets between taxilane (-250) & terminal (-345+)
     pushKansaiApronGateRow(b, fK, 60, 560, 6, -318, -268, -1, 419);
+    pushKobe3DProps(propEm, { ...fK, cy: 0.02 });
 
     // 1.2 km Kobe Sky Bridge (神戸スカイブリッジ) — curved cleanly along the real Port Island -> Airport span
     pushAccessBridge(b, [34.6396, 135.2328], [34.6514, 135.2279], 0, 24, 24, 14, false, [34.6458, 135.2320]);
@@ -1301,6 +1376,9 @@ export function* buildKansaiAirportsSteps(env: Env, ground: GroundFn): Generator
   const lights = new THREE.Points(lightGeo, lightMat);
   lights.name = 'kansai-airports-lights';
   group.add(lights);
+
+  // Thousands of 3D 4-legged concrete Tetrapods ringing KIX 1, KIX 2 & Kobe Airport seawalls (2 culled InstancedMeshes sharing 1 material)
+  group.add(buildKansaiTetrapodReefMesh(env, islandGround));
 
   return group;
 }
@@ -1417,6 +1495,10 @@ function createAirportSolidMaterial(env: Env): THREE.ShaderMaterial {
             // Concrete aprons: cleared gate stands with subtle slush clinging along 12 m slab seams
             snowAmt = rawSnow * (.15 + .24 * slabSeam);
             plowedWet = smoothstep(.10, .60, effSnow) * .55 * (1. - snowAmt);
+          } else if (sf == 4.) {
+            // Armored seawall riprap: keep dark wet tidal zone bare & dust only the dry upper rock slope with winter snow
+            snowAmt = rawSnow * smoothstep(1.35, 2.35, vWorld.y) * smoothstep(.35, .85, n.y) * .42;
+            plowedWet = (1. - smoothstep(.35, 1.65, vWorld.y)) * .65;
           } else {
             // Markings, jetbridges, roofs & signs keep painted numbers and yellow lines cleanly readable
             snowAmt = rawSnow * (n.y > .85 ? .16 : .06);
