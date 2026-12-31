@@ -1340,31 +1340,61 @@ function createNationwideBuildingMaterial(
           lit = applySurfaceRainWeather(lit, albedo, n, vWorld, sh, snowCov);
         }
 
-        // View-dependent Fresnel sky & sunlit cloud reflections + crisp solar/lunar glints on glass towers
+        // View-dependent Fresnel sky & live cloud reflections, per-pane wobble, opposite-skyline mirror & solar/lunar glints
         if (glassSpecMask > .001) {
-          vec3 viewW = normalize(vWorld - cameraPosition);
-          float ndotv = clamp(dot(-viewW, n), 0., 1.);
+          vec3 vDeltaN = vWorld - cameraPosition;
+          vec3 viewW = vDeltaN / max(length(vDeltaN), 1e-4);
+          float nwCurtain = (packed >= 2.0 && fract(packed) < .58) ? 1.0 : smoothstep(.85, 1.35, glassSpecMask) * .65;
+          vec3 nRefl = n;
+          float wobbleFade = (1. - smoothstep(260., 960., camDist)) * (1. - abs(n.y));
+          if (wobbleFade > .01) {
+            vec2 paneCell = floor(vMeta.xy / vec2(nwCurtain > .5 ? 1.85 : 2.65, nwCurtain > .5 ? 3.60 : 3.20));
+            float pHash = hash12(paneCell + vec2(fract(packed) * 37.1, 9.3));
+            vec2 wtN = vec2(-n.z, n.x);
+            float wtNLen = length(wtN);
+            vec3 tanN = wtNLen > 1e-4 ? vec3(wtN.x, 0., wtN.y) / wtNLen : vec3(1., 0., 0.);
+            float tiltU = (fract(pHash * 17.3) - .5) * mix(.024, .048, nwCurtain) * wobbleFade;
+            float tiltV = (fract(pHash * 31.7) - .5) * mix(.018, .036, nwCurtain) * wobbleFade;
+            nRefl = normalize(n + tanN * tiltU + vec3(0., tiltV, 0.));
+          }
+          float ndotv = clamp(dot(-viewW, nRefl), 0., 1.);
           float omv = 1. - ndotv;
           float omv2 = omv * omv;
-          float fres = .12 + .70 * (omv2 * omv2 * omv);
-          vec3 reflDir = reflect(viewW, n);
+          float omv5 = omv2 * omv2 * omv;
+          float f0 = mix(.06, .18, nwCurtain);
+          float fres = f0 + (mix(.56, .92, nwCurtain) - f0) * omv5;
+          vec3 reflDir = reflect(viewW, nRefl);
           float reflElev = reflDir.y;
-          reflDir.y = clamp(reflDir.y + .06, .01, 1.);
           vec3 rNorm = normalize(reflDir);
-          vec3 skyRefl = skyColor(rNorm);
+          vec3 skyDir = normalize(vec3(reflDir.x, clamp(reflElev + .025, .004, 1.), reflDir.z));
+          vec3 skyRefl = reflectSkyAndClouds(skyDir, vWorld, mix(.22, .06, nwCurtain));
           float dayBoost = 1. - uCity;
-          // Crisp reflected cloud bands (skipped at deep night to save mobile ALU) & urban horizon bounce
-          if (dayBoost > .05 && uCloudShadowCover > .01) {
-            vec2 cUv = rNorm.xz / max(rNorm.y + .18, .18) * 2.15 + vec2(uTime * .0025, 0.);
-            float cBand = smoothstep(.42, .78, vnoise(cUv) * .62 + vnoise(cUv * 2.4 + 5.7) * .38)
-                        * smoothstep(.03, .30, rNorm.y);
-            float cloudReflAmt = mix(.16, .48, clamp(uCloudShadowCover, 0., 1.));
-            skyRefl = mix(skyRefl, mix(uCloudLight * .96 + uHorizon * .24, uHorizon * .42, uCity), cBand * cloudReflAmt);
+          if (reflElev < .18) {
+            vec2 rxz = length(rNorm.xz) > 1e-4 ? rNorm.xz : vec2(1., 0.);
+            float azRefl = atan(rxz.y, rxz.x);
+            float cityCol1 = floor(azRefl * 18.0 + 3.1);
+            float cityCol2 = floor(azRefl * 42.0 + 11.7);
+            float skyLineH = -0.02 + 0.11 * hash12(vec2(cityCol1, 4.7)) * step(0.28, hash12(vec2(cityCol1, 9.2)))
+                                   + 0.06 * hash12(vec2(cityCol2, 2.3));
+            float inOppTower = 1.0 - smoothstep(skyLineH - 0.02, skyLineH + 0.02, reflElev);
+            vec2 sunXz = length(uSunDir.xz) > 1e-4 ? normalize(uSunDir.xz) : vec2(1., 0.);
+            float oppSunSide = clamp(dot(normalize(rxz), sunXz) * 0.5 + 0.5, 0.0, 1.0);
+            float goldenRefl = smoothstep(-0.06, 0.04, uSunDir.y) * (1.0 - smoothstep(0.16, 0.44, uSunDir.y));
+            vec3 oppBase = mix(uZenith * 0.18 + vec3(0.018, 0.022, 0.030), uHorizon * 0.42 + uSunLight * (0.14 + 0.12 * goldenRefl), oppSunSide * 0.72 * dayBoost);
+            float oppBand = smoothstep(0.35, 0.75, fract(reflElev * 52.0 + hash12(vec2(cityCol2, 7.1))));
+            float oppWin = step(0.55, hash12(vec2(cityCol2, floor(reflElev * 52.0))));
+            vec3 oppBounce = uSunLight * vec3(1.08, 0.84, 0.54) * oppBand * oppWin * oppSunSide * 0.16 * goldenRefl * dayBoost;
+            vec3 oppNight = vec3(0.95, 0.62, 0.28) * oppBand * oppWin * 0.34 * uCity;
+            float oppDepth = mix(0.66, 1.0, smoothstep(-0.40, -0.02, reflElev));
+            vec3 oppCol = oppBase * (0.72 + 0.28 * oppBand) * oppDepth + oppBounce + oppNight;
+            skyRefl = mix(skyRefl, oppCol, inOppTower * 0.88);
           }
-          skyRefl = mix(skyRefl, uHorizon * .46 + vec3(.032, .038, .046), (1. - smoothstep(-.06, .06, reflElev)) * .58);
-          float sunGlint = dayBoost > .01 ? pow(max(dot(rNorm, uSunDir), 0.), 46.) * .76 * sh * dayBoost : 0.;
-          float moonGlint = uCity > .01 ? pow(max(dot(rNorm, uMoonDir), 0.), 60.) * 1.35 * uCity : 0.;
-          lit += (skyRefl * fres * mix(.28, .72, dayBoost) + uSunLight * sunGlint + uMoonLight * moonGlint) * glassSpecMask;
+          float sunDot = clamp(dot(rNorm, uSunDir), 0., 1.);
+          float sunCore = pow(sunDot, 160.) * (.42 + 1.18 * nwCurtain);
+          float sunSheen = pow(sunDot, 28.) * (.12 + .32 * nwCurtain);
+          vec3 sunGlint = dayBoost > .01 ? uSunLight * (sunCore + sunSheen) * sh * dayBoost : vec3(0.);
+          float moonGlint = uCity > .01 ? pow(clamp(dot(rNorm, uMoonDir), 0., 1.), 60.) * (1.1 + 1.2 * nwCurtain) * uCity : 0.;
+          lit += (skyRefl * fres * mix(.34, .82, dayBoost) + sunGlint + uMoonLight * moonGlint) * glassSpecMask;
         }
 
         gl_FragColor = vec4(applyValleyMistEmit(applyHaze(lit, emit, vWorld), emit, vWorld), 1.);

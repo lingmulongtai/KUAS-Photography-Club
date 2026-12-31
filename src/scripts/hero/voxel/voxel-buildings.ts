@@ -2032,43 +2032,61 @@ ${allowDiscard ? `
       vec3 vDeltaG = vWorld - cameraPosition;
       float vDistG = length(vDeltaG);
       vec3 viewW = vDeltaG / max(vDistG, 1e-4);
-      // Subtle per-pane glass normal wobble (~0.8-1.5 deg) breaks flat mirror slabs into architectural curtain-wall panes
+      // Subtle per-pane glass normal wobble (~0.8-1.6 deg) breaks flat mirror slabs into architectural curtain-wall panes
       vec3 nRefl = n;
-      float wobbleFade = 1. - smoothstep(140., 460., vDistG);
-      if (wobbleFade > .01 && paneWobbleSeed > .0001) {
+      float wobbleFade = (1. - smoothstep(260., 960., vDistG)) * (1. - abs(n.y));
+      float wSeed = paneWobbleSeed > .0001 ? paneWobbleSeed : (!isMachiya ? hash12(floor(vWall / vec2(2.6, 3.2)) + seed * 19.3) : 0.);
+      if (wobbleFade > .01 && wSeed > .0001) {
         vec2 wtG = vec2(-n.z, n.x);
         float wtGLen = length(wtG);
         vec3 tanG = wtGLen > 1e-4 ? vec3(wtG.x, 0., wtG.y) / wtGLen : vec3(1., 0., 0.);
-        float tiltU = (fract(paneWobbleSeed * 17.3) - .5) * mix(.028, .048, curtain) * wobbleFade;
-        float tiltV = (fract(paneWobbleSeed * 31.7) - .5) * mix(.020, .036, curtain) * wobbleFade;
+        float tiltU = (fract(wSeed * 17.3) - .5) * mix(.026, .048, curtain) * wobbleFade;
+        float tiltV = (fract(wSeed * 31.7) - .5) * mix(.020, .036, curtain) * wobbleFade;
         nRefl = normalize(n + tanG * tiltU + vec3(0., tiltV, 0.));
       }
       float ndotv = clamp(dot(-viewW, nRefl), 0., 1.);
       float omv = 1. - ndotv;
       float omv2 = omv * omv;
-      float fres = .085 + .46 * (omv2 * omv2 * omv) + .09 * curtain;
+      float omv5 = omv2 * omv2 * omv;
+      float f0 = mix(.06, .18, curtain);
+      float fres = f0 + (mix(.54, .92, curtain) - f0) * omv5;
       vec3 reflDir = reflect(viewW, nRefl);
       float reflElev = reflDir.y;
-      reflDir.y = clamp(reflDir.y + .06, .01, 1.);
       vec3 rNorm = normalize(reflDir);
-      vec3 skyRefl = skyColor(rNorm);
+      vec3 skyDir = normalize(vec3(reflDir.x, clamp(reflElev + .025, .004, 1.), reflDir.z));
+      vec3 skyRefl = reflectSkyAndClouds(skyDir, vWorld, mix(.22, .06, curtain));
       float dayKeep = 1. - uCity;
-      // Fast 1-octave reflected cloud band (skipped at full night to keep mobile ALU lean) & lower horizon bounce
-      if (dayKeep > .05 && uCloudShadowCover > .01) {
-        float cMask = smoothstep(.46, .78, vnoise(rNorm.xz / max(rNorm.y + .22, .22) * 1.9 + vec2(uTime * .002, 0.)))
-                    * smoothstep(.04, .30, rNorm.y);
-        skyRefl = mix(skyRefl, mix(uCloudLight * .92 + uHorizon * .24, uHorizon * .42, uCity), cMask * mix(.22, .48, clamp(uCloudShadowCover, 0., 1.)));
+      // Procedural opposite-skyline silhouettes, warm sunset glass-to-glass bounce & night window glints below horizon
+      if (reflElev < .18) {
+        vec2 rxz = length(rNorm.xz) > 1e-4 ? rNorm.xz : vec2(1., 0.);
+        float azRefl = atan(rxz.y, rxz.x);
+        float cityCol1 = floor(azRefl * 18.0 + 3.1);
+        float cityCol2 = floor(azRefl * 42.0 + 11.7);
+        float skyLineH = -0.02 + 0.11 * hash12(vec2(cityCol1, 4.7)) * step(0.28, hash12(vec2(cityCol1, 9.2)))
+                               + 0.06 * hash12(vec2(cityCol2, 2.3));
+        float inOppTower = 1.0 - smoothstep(skyLineH - 0.02, skyLineH + 0.02, reflElev);
+        vec2 sunXz = length(uSunDir.xz) > 1e-4 ? normalize(uSunDir.xz) : vec2(1., 0.);
+        float oppSunSide = clamp(dot(normalize(rxz), sunXz) * 0.5 + 0.5, 0.0, 1.0);
+        float goldenRefl = smoothstep(-0.06, 0.04, uSunDir.y) * (1.0 - smoothstep(0.16, 0.44, uSunDir.y));
+        vec3 oppBase = mix(uZenith * 0.18 + vec3(0.018, 0.022, 0.030), uHorizon * 0.42 + uSunLight * (0.14 + 0.12 * goldenRefl), oppSunSide * 0.72 * dayKeep);
+        float oppBand = smoothstep(0.35, 0.75, fract(reflElev * 52.0 + hash12(vec2(cityCol2, 7.1))));
+        float oppWin = step(0.55, hash12(vec2(cityCol2, floor(reflElev * 52.0))));
+        vec3 oppBounce = uSunLight * vec3(1.08, 0.84, 0.54) * oppBand * oppWin * oppSunSide * 0.16 * goldenRefl * dayKeep;
+        vec3 oppNight = vec3(0.95, 0.62, 0.28) * oppBand * oppWin * 0.34 * uCity;
+        float oppDepth = mix(0.66, 1.0, smoothstep(-0.40, -0.02, reflElev));
+        vec3 oppCol = oppBase * (0.72 + 0.28 * oppBand) * oppDepth + oppBounce + oppNight;
+        skyRefl = mix(skyRefl, oppCol, inOppTower * 0.88);
       }
-      skyRefl = mix(skyRefl, uHorizon * .40 + vec3(.024, .030, .040), (1. - smoothstep(-.06, .05, reflElev)) * .56);
-      float sunGlint = dayKeep > .01
-                     ? pow(clamp(dot(rNorm, uSunDir), 0., 1.), mix(68., 44., curtain)) * (.52 + .42 * curtain) * sh * dayKeep
-                     : 0.;
+      float sunDot = clamp(dot(rNorm, uSunDir), 0., 1.);
+      float sunCore = pow(sunDot, 160.) * (.45 + 1.25 * curtain);
+      float sunSheen = pow(sunDot, 28.) * (.12 + .34 * curtain);
+      vec3 sunGlint = dayKeep > .01 ? uSunLight * (sunCore + sunSheen) * sh * dayKeep : vec3(0.);
       float moonGlint = uCity > .01
-                      ? pow(clamp(dot(rNorm, uMoonDir), 0., 1.), 56.) * (.90 + .70 * curtain) * uCity
+                      ? pow(clamp(dot(rNorm, uMoonDir), 0., 1.), 60.) * (.95 + 1.15 * curtain) * uCity
                       : 0.;
       float tr = hazeTransmittance(vWorld) * valleyMistTransmittance(vWorld);
-      float reflGain = mix(.12, .24, dayKeep) * mix(.76, 1.24, curtain);
-      col += (skyRefl * fres * reflGain + uSunLight * sunGlint + uMoonLight * moonGlint) * glassSpecMask * tr;
+      float reflGain = mix(.12, .24, dayKeep) * mix(.85, 2.35, curtain);
+      col += (skyRefl * fres * reflGain + sunGlint + uMoonLight * moonGlint) * glassSpecMask * tr;
     }
     gl_FragColor = vec4(col, 1.);
   }

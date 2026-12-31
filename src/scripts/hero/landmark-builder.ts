@@ -404,13 +404,61 @@ export function finalizeLandmarkClusters(
 
         vec3 lit = shade(seasonalSurface(col, n, vWorld), n, vWorld, sh);
         if (vGlass > .05) {
-          vec3 v = normalize(vWorld - cameraPosition);
-          vec3 r = reflect(v, n);
-          r.y = clamp(r.y + .06, -.05, 1.);
-          vec3 rn = normalize(r);
-          float fres = .06 + .36 * pow(1. - clamp(dot(-v, n), 0., 1.), 3.2);
-          lit += skyColor(rn) * fres * vGlass * win;
-          lit += uSunLight * sh * pow(max(dot(rn, uSunDir), 0.), 64.) * .48 * vGlass * win;
+          vec3 vDeltaL = vWorld - cameraPosition;
+          float vDistL = length(vDeltaL);
+          vec3 v = vDeltaL / max(vDistL, 1e-4);
+          float glassCurtain = clamp(vGlass * (st == 1. ? 1. : .65), 0., 1.);
+          vec3 nRefl = n;
+          float wobbleFade = (1. - smoothstep(260., 960., vDistL)) * (1. - abs(n.y));
+          if (wobbleFade > .01) {
+            float alongL = abs(n.x) > abs(n.z) ? vWorld.z : vWorld.x;
+            vec2 paneCell = vec2(floor(alongL / 2.8), floor(vWorld.y / 4.0));
+            float pHash = hash12(paneCell + vec2(17.3, 5.9));
+            vec2 wtL = vec2(-n.z, n.x);
+            float wtLLen = length(wtL);
+            vec3 tanL = wtLLen > 1e-4 ? vec3(wtL.x, 0., wtL.y) / wtLLen : vec3(1., 0., 0.);
+            float tiltU = (fract(pHash * 17.3) - .5) * mix(.024, .048, glassCurtain) * wobbleFade;
+            float tiltV = (fract(pHash * 31.7) - .5) * mix(.018, .036, glassCurtain) * wobbleFade;
+            nRefl = normalize(n + tanL * tiltU + vec3(0., tiltV, 0.));
+          }
+          float ndotv = clamp(dot(-v, nRefl), 0., 1.);
+          float omv = 1. - ndotv;
+          float omv2 = omv * omv;
+          float omv5 = omv2 * omv2 * omv;
+          float f0 = mix(.06, .18, glassCurtain);
+          float fres = f0 + (mix(.54, .92, glassCurtain) - f0) * omv5;
+          vec3 reflDir = reflect(v, nRefl);
+          float reflElev = reflDir.y;
+          vec3 rn = normalize(reflDir);
+          vec3 skyDir = normalize(vec3(reflDir.x, clamp(reflElev + .025, .004, 1.), reflDir.z));
+          vec3 skyRefl = reflectSkyAndClouds(skyDir, vWorld, mix(.22, .06, glassCurtain));
+          float dayKeep = 1. - uCity;
+          if (reflElev < .18) {
+            vec2 rxz = length(rn.xz) > 1e-4 ? rn.xz : vec2(1., 0.);
+            float azRefl = atan(rxz.y, rxz.x);
+            float cityCol1 = floor(azRefl * 18.0 + 3.1);
+            float cityCol2 = floor(azRefl * 42.0 + 11.7);
+            float skyLineH = -0.02 + 0.11 * hash12(vec2(cityCol1, 4.7)) * step(0.28, hash12(vec2(cityCol1, 9.2)))
+                                   + 0.06 * hash12(vec2(cityCol2, 2.3));
+            float inOppTower = 1.0 - smoothstep(skyLineH - 0.02, skyLineH + 0.02, reflElev);
+            vec2 sunXz = length(uSunDir.xz) > 1e-4 ? normalize(uSunDir.xz) : vec2(1., 0.);
+            float oppSunSide = clamp(dot(normalize(rxz), sunXz) * 0.5 + 0.5, 0.0, 1.0);
+            float goldenRefl = smoothstep(-0.06, 0.04, uSunDir.y) * (1.0 - smoothstep(0.16, 0.44, uSunDir.y));
+            vec3 oppBase = mix(uZenith * 0.18 + vec3(0.018, 0.022, 0.030), uHorizon * 0.42 + uSunLight * (0.14 + 0.12 * goldenRefl), oppSunSide * 0.72 * dayKeep);
+            float oppBand = smoothstep(0.35, 0.75, fract(reflElev * 52.0 + hash12(vec2(cityCol2, 7.1))));
+            float oppWin = step(0.55, hash12(vec2(cityCol2, floor(reflElev * 52.0))));
+            vec3 oppBounce = uSunLight * vec3(1.08, 0.84, 0.54) * oppBand * oppWin * oppSunSide * 0.16 * goldenRefl * dayKeep;
+            vec3 oppNight = vec3(0.95, 0.62, 0.28) * oppBand * oppWin * 0.34 * uCity;
+            float oppDepth = mix(0.66, 1.0, smoothstep(-0.40, -0.02, reflElev));
+            vec3 oppCol = oppBase * (0.72 + 0.28 * oppBand) * oppDepth + oppBounce + oppNight;
+            skyRefl = mix(skyRefl, oppCol, inOppTower * 0.88);
+          }
+          float sunDot = clamp(dot(rn, uSunDir), 0., 1.);
+          float sunCore = pow(sunDot, 160.) * (.55 + 1.15 * glassCurtain);
+          float sunSheen = pow(sunDot, 28.) * (.14 + .32 * glassCurtain);
+          vec3 sunGlint = dayKeep > .01 ? uSunLight * sh * (sunCore + sunSheen) * dayKeep : vec3(0.);
+          vec3 moonGlint = uCity > .01 ? uMoonLight * pow(clamp(dot(rn, uMoonDir), 0., 1.), 60.) * (1.0 + 1.2 * glassCurtain) * uCity : vec3(0.);
+          lit += (skyRefl * fres * mix(.52, .94, glassCurtain) * mix(.45, 1., dayKeep) + sunGlint + moonGlint) * vGlass * win;
         }
         vec3 emitTint = st == 3. ? pow(vColor, vec3(1.5)) * .62
                       // Warm-toned glazing reads as lamplit rooms, cool-toned as glass atria and observatories.
