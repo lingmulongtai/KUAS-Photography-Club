@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { capDprForPixels, type Demo } from '../gl/stage';
 export { MAX_RENDER_PIXELS, capDprForPixels } from '../gl/stage';
-import { computeSnowLatitudeParams, createEnv } from './env';
+import { computeSnowLatitudeParams, createEnv, EMPTY_CITY_HEIGHT, EMPTY_SIGN_TEX } from './env';
 import { createWetnessState, stepWetnessAndRainbow } from './wet-road-glsl';
 import {
   computeValleyMistColor,
@@ -138,7 +138,8 @@ import { EXTRA_LANDMARKS, NATIONWIDE_LANDMARKS, PANORAMA_VIEWS, VIEWS, KANSAI_BO
 import type { ViewShareState } from './view-share';
 import { isViewInCore, NEAR_FOREST_BOX, openingPriorities, openingStartupPlan, planViewStreaming, type DemSlot, type StreamSurveyKey } from './opening-priority';
 export type { HeroView, HeroDestination } from './views';
-import { buildOcclusion, occlusionFile, occlusionTexture } from './building-occlusion';
+import { buildCityHeightmap, buildOcclusion, CITY_HEIGHT_MAX_M, cityHeightmapTexture, occlusionFile, occlusionTexture } from './building-occlusion';
+import { createFacadeSignageTexture } from './facade-signage';
 import { buildIslands } from './islands';
 import { islandMask } from './island-mask';
 import { LINE, loadLines } from './lines-data';
@@ -1727,6 +1728,22 @@ export function createHero(
   };
   const landscapeCenter = (v: ViewDef) => v.orbit?.center ?? v.eye;
   const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const facadeSignTex = createFacadeSignageTexture(aniso);
+  env.uSignTex.value = facadeSignTex;
+  env.uSignTexOn.value = 1;
+  let coreCityHeightTex: THREE.DataTexture | null = null;
+  let activeRegionCityHeight: THREE.DataTexture | null = null;
+  const setCityHeightUniforms = (tex: THREE.DataTexture | null, box?: Box | null, maxH = CITY_HEIGHT_MAX_M) => {
+    if (tex && box && !pageHidden) {
+      env.uCityHeight.value = tex;
+      env.uCityHeightBox.value.set(...box);
+      env.uCityHeightMaxH.value = maxH;
+      env.uCityHeightOn.value = 1;
+    } else {
+      env.uCityHeight.value = EMPTY_CITY_HEIGHT;
+      env.uCityHeightOn.value = 0;
+    }
+  };
   let heroOpened = false;
   let birdFlying = false;
   let airlinerLoadingItami = false;
@@ -2800,6 +2817,14 @@ export function createHero(
     };
     preuploadTexture(coreBuilt);
     setBuiltUniforms(coreBuilt, null);
+    if (!pageHidden) {
+      const cityHeightRaw = buildCityHeightmap(buildings, BUILDINGS_BOX, 512, CITY_HEIGHT_MAX_M, {
+        sanitizeWoodenSpikes: true,
+      });
+      coreCityHeightTex = cityHeightmapTexture(cityHeightRaw, 512);
+      preuploadTexture(coreCityHeightTex);
+      setCityHeightUniforms(coreCityHeightTex, BUILDINGS_BOX, CITY_HEIGHT_MAX_M);
+    }
     const buildingsMask = await createBuildingMaskAsync(buildings.boxes, buildings.polys);
     const exactBuildingFootprint = createExactBuildingFootprintFromCsr(buildingsMask.toCsr(), 0.25);
     loading.step(3);
@@ -3651,7 +3676,7 @@ export function createHero(
       const step=async()=>{
         if(loading.canDraw)await yieldFrameWork(0);
         else await yieldToBrowser();
-        if(!current())throw new Error('Region superseded');
+        if(!current() || pageHidden)throw new Error('Region superseded');
       };
       let campusNormal:THREE.Texture|null=null;
       let regionKameokaClearing:((u:number,v:number)=>boolean)|null=null;
@@ -3659,6 +3684,7 @@ export function createHero(
       let regionRoadFieldSize=0;
       let road!:ReturnType<typeof buildRoadField>,built!:THREE.Texture;
       let rebuildThisRegionRoads!:()=>void,resizeThisRegionRoads!:()=>void;
+      let regionCityHeight: THREE.DataTexture | null = null;
       let city:ActiveCityController,lamps:ReturnType<typeof buildLamps>;
       let traffic:VoxelTrafficHandle|null=null;
       let regionStreetKit: import('./japanese-street-kit').JapaneseStreetKitResult | null = null;
@@ -3729,7 +3755,7 @@ export function createHero(
         undefined,
         { disableDetailStore: lite || adaptiveQuality.tier <= 1, deferFadeUntilEnabled: true },
       );
-      if (!builtCity || !current()) throw new Error('Region superseded');
+      if (!builtCity || !current() || pageHidden) throw new Error('Region superseded');
       city = builtCity;
       group.add(city.group);
       await step();
@@ -3757,14 +3783,22 @@ export function createHero(
       await step();
       const programs=prepare(group);
       built=data.coverage?occlusionTexture(data.coverage,data.coverageSize,coreBuilt):buildOcclusion(data.buildings,r.box,data.coverageSize,coreBuilt);
+      regionCityHeight=cityHeightmapTexture(
+        buildCityHeightmap(data.buildings,r.box,512,CITY_HEIGHT_MAX_M,{sanitizeWoodenSpikes:true}),
+        512,
+      );
       await programs;
-      await uploadLiveTexture(data.photo, current);
-      if(!current())throw new Error('Region superseded');
-      await uploadModel(group,current);
+      await uploadLiveTexture(data.photo, () => current() && !pageHidden);
+      if(!current() || pageHidden)throw new Error('Region superseded');
+      await uploadModel(group, () => current() && !pageHidden);
       await step();
       } catch(error) {
-        disposeGroup(group);road?.dispose();built?.dispose();
+        disposeGroup(group);road?.dispose();built?.dispose();regionCityHeight?.dispose();regionCityHeight=null;
         throw error;
+      }
+      if (!current() || pageHidden) {
+        disposeGroup(group);road?.dispose();built?.dispose();regionCityHeight?.dispose();regionCityHeight=null;
+        throw new Error('Region superseded');
       }
       releasePrevious();
       let oldRegional: ReturnType<typeof terrain.getRegionalNormal> | null = null;
@@ -3805,6 +3839,8 @@ export function createHero(
         activeRegionPhoto=null;
         syncSlot0();
         setBuiltUniforms(coreBuilt, null);
+        if (activeRegionCityHeight === regionCityHeight) activeRegionCityHeight = null;
+        setCityHeightUniforms(coreCityHeightTex, coreCityHeightTex ? BUILDINGS_BOX : null, CITY_HEIGHT_MAX_M);
         outerExcluded=()=>false;
         buildingCollider?.unregisterSource(regionColliderId);
         buildingCollider?.unregisterSource(regionSacredColliderId);
@@ -3812,7 +3848,7 @@ export function createHero(
         if(forestMaskChanged)refreshForest(r.box);
         if(rebuildRegionRoads===rebuildThisRegionRoads)rebuildRegionRoads=null;
         if(resizeRegionRoads===resizeThisRegionRoads)resizeRegionRoads=null;
-        road.dispose();built.dispose();if(releaseData)data.dispose();shadow.invalidate();
+        road.dispose();built.dispose();regionCityHeight?.dispose();regionCityHeight=null;if(releaseData)data.dispose();shadow.invalidate();
         if(campusNormal && oldRegional){terrain.setRegionalNormal(oldRegional.normal,oldRegional.box,oldRegional.on);campusNormal.dispose();}
       };
       try {
@@ -3849,6 +3885,19 @@ export function createHero(
       }
       terrain.uniforms.uRegionClose.value=(detailedCampus||r.id==='uji-detail')?1:0;
       setBuiltUniforms(built, r.box);
+      if (regionCityHeight) {
+        if (!current() || pageHidden) {
+          regionCityHeight.dispose();
+          regionCityHeight = null;
+          setCityHeightUniforms(null);
+        } else {
+          if (activeRegionCityHeight && activeRegionCityHeight !== regionCityHeight) {
+            activeRegionCityHeight.dispose();
+          }
+          activeRegionCityHeight = regionCityHeight;
+          setCityHeightUniforms(regionCityHeight, r.box, CITY_HEIGHT_MAX_M);
+        }
+      }
       reflectThisRegionStreetKit = (active: boolean) => {
         if (active === regionStreetKitInReflect) return;
         regionStreetKitInReflect = active;
@@ -7943,6 +7992,19 @@ export function createHero(
     stratEarthPromise = null;
     sharedShaderWarmup.dispose();
     heroAudio.dispose();
+    env.uSignTexOn.value = 0;
+    env.uSignTex.value = EMPTY_SIGN_TEX;
+    facadeSignTex.dispose();
+    env.uCityHeightOn.value = 0;
+    env.uCityHeight.value = EMPTY_CITY_HEIGHT;
+    if (activeRegionCityHeight) {
+      activeRegionCityHeight.dispose();
+      activeRegionCityHeight = null;
+    }
+    if (coreCityHeightTex) {
+      coreCityHeightTex.dispose();
+      coreCityHeightTex = null;
+    }
     flushPendingCaptures(null);
     navlib.destroy();
     spaceMouse.destroy();

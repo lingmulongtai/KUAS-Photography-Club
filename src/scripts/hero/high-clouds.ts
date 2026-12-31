@@ -207,13 +207,18 @@ export const HIGH_CLOUD_V2_GLSL = /* glsl */ `
     if (a < .002) return vec4(0.);
     float mu = dot(rd, uSunDir);
     float aboveLayer = smoothstep(0., 350., ro.y - y);
-    // High clouds stay lit warm coral-amber after ground sunset while still illuminated from below the horizon
-    float afterglow = smoothstep(-.10, -.01, uSunDir.y) * (1. - smoothstep(.04, .22, uSunDir.y)) * (1. - uCity * .45);
-    vec3 sunsetTint = mix(vec3(1.0), vec3(1.18, .66, .52), afterglow * (cirrus ? .68 : .52));
-    // Subtle forward ice-crystal solar aureole when thin cirrus crosses the daytime sun
-    float iceGlint = cirrus ? pow(clamp(mu, 0., 1.), 10.0) * smoothstep(.02, .22, uSunDir.y) * .36 : 0.;
-    vec3 sun = uCloudLight * sunsetTint * ((.75 + .25 * hg(mu, .5) + iceGlint) * selfShade * (cirrus ? 1.15 : 1.) * mix(1.0, 1.14, aboveLayer));
-    vec3 amb = mix(uHorizon, uZenith, mix(.6, .75, aboveLayer)) * mix(.82, .98, clamp(selfShade, .5, 1.)) + vec3(.012, .007, .003) * uCity;
+    // High clouds stay lit luminous salmon-gold at golden hour & after ground sunset while illuminated from below
+    float afterglow = smoothstep(-.10, -.01, uSunDir.y) * (1. - smoothstep(.05, .24, uSunDir.y)) * (1. - uCity * .38);
+    float sunDirWarm = mix(.68, 1.32, clamp(mu * .5 + .5, 0., 1.));
+    vec3 sunsetTint = mix(vec3(1.0), vec3(1.26, .70, .44), afterglow * (cirrus ? .78 : .64));
+    float sunsetLumaBoost = 1.0 + afterglow * (cirrus ? .36 : .28) * sunDirWarm;
+    // Forward ice-crystal solar aureole when thin cirrus or high alto crosses the sun (stronger & warmer at golden hour)
+    float muPos = clamp(mu, 0., 1.);
+    float icePhase = muPos > 1e-4 ? pow(muPos, cirrus ? 8.0 : 12.0) : 0.;
+    float iceGlint = icePhase * smoothstep(-.01, .18, uSunDir.y) * mix(cirrus ? .42 : .14, cirrus ? .76 : .34, afterglow);
+    vec3 sun = uCloudLight * sunsetTint * ((.75 + .25 * hg(mu, .5) + iceGlint) * selfShade * sunsetLumaBoost * (cirrus ? 1.15 : 1.) * mix(1.0, 1.14, aboveLayer));
+    vec3 coolShadowAmb = mix(vec3(1.0), vec3(.78, .84, 1.10), afterglow * (1. - clamp(mu * .5 + .5, 0., 1.)) * .55);
+    vec3 amb = mix(uHorizon, uZenith, mix(.6, .75, aboveLayer)) * coolShadowAmb * mix(.82, .98, clamp(selfShade, .5, 1.)) + vec3(.012, .007, .003) * uCity;
     vec3 col = sun + amb;
     col = mix(col, hazeColor(rd), smoothstep(12000., 60000., dist) * .7);
     return vec4(col * a, a);

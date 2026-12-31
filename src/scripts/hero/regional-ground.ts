@@ -593,6 +593,40 @@ const fragmentShader = `
       float curvClamp=clamp(-vCurvature*2.4,-1.,1.);
       albedo*=1.+curvClamp*.095*ridgeReliefMask;
     }
+    // Photorealistic botanical park lawn & grass turf micro-detail (Grand Green Osaka, Nara Park, riverbanks)
+    float lawnChroma=max(photo.r,max(photo.g,photo.b))-min(photo.r,min(photo.g,photo.b));
+    float lawnPhotoGreen=smoothstep(.010,.085,photo.g-max(photo.r*1.02,photo.b*1.08))
+                        *smoothstep(.022,.095,lawnChroma)
+                        *(1.-smoothstep(.22,.42,dot(photo.rgb,vec3(.333))));
+    float lawnGreen=max(lawnPhotoGreen,mappedForest*.55);
+    float parkLawnMask=(onKobeIsland||onKix1||onKix2)?0.
+      :smoothstep(.05,.72,lawnGreen)
+      *smoothstep(.80,.94,n.y)
+      *(1.-farForest*.75)
+      *(1.-smoothstep(450.,1800.,distCam));
+    if(parkLawnMask>.005){
+      float grassMacro=vnoise(vGeo*.045+vec2(3.7,9.1));
+      float grassSwath=vnoise(vGeo*.017+vec2(14.3,-5.2));
+      float turfPatch=grassMacro*.64+grassSwath*.36;
+      vec3 mossOlive=vec3(.88,.96,.85);
+      vec3 sunlitEmerald=vec3(.96,1.07,.88);
+      vec3 cloverEarth=vec3(1.03,.99,.89);
+      vec3 lawnTint=turfPatch<.55
+        ?mix(mossOlive,sunlitEmerald,turfPatch/.55)
+        :mix(sunlitEmerald,cloverEarth,(turfPatch-.55)/.45);
+      float turfFineVis=1.-smoothstep(.18,.85,groundFp);
+      float turfMicroVis=1.-smoothstep(.07,.36,groundFp);
+      float tuft1=turfFineVis>.005?vnoise(vGeo*1.65+vec2(2.3,5.7)):.5;
+      float tuft2=turfMicroVis>.005?vnoise(vGeo*4.2+vec2(11.9,3.1)):.5;
+      float tuft1X=turfFineVis>.005?vnoise(vGeo*1.65+vec2(2.65,5.7)):tuft1;
+      float tuft1Z=turfFineVis>.005?vnoise(vGeo*1.65+vec2(2.3,6.05)):tuft1;
+      float tuftGrain=mix(1.,.86+.20*tuft1+.10*tuft2,turfFineVis*.85);
+      float dryLawnMask=parkLawnMask*(1.-uSnow*uSnowLatScale*.78);
+      albedo*=mix(vec3(1.),lawnTint*tuftGrain,dryLawnMask);
+      vec2 turfSlope=vec2(tuft1-tuft1X,tuft1-tuft1Z)*(1.15*turfFineVis)
+                    +vec2(tuft2-.5,grassMacro-.5)*(.32*turfMicroVis);
+      n=normalize(n+vec3(turfSlope.x,0.,turfSlope.y)*(dryLawnMask*.42));
+    }
     if(uSnow>.001){
       vec3 geoPos=vec3(vGeo.x,vWorld.y,vGeo.y);
       snowCover=snowCoverAt(n,geoPos,vCurvature);
@@ -616,6 +650,19 @@ const fragmentShader = `
       albedo=snowMixAlbedo(albedo,geoPos,snowCover);
     }
     lit=shade(albedo,n,vWorld,sh);
+    if(parkLawnMask>.005 && uSunDir.y>-.02 && uCity<.85){
+      vec3 turfViewDelta=cameraPosition-vWorld;
+      vec3 viewDir=turfViewDelta/max(length(turfViewDelta),1e-4);
+      float g=clamp(1.0-max(dot(viewDir,n),0.0),0.0,1.0);
+      float g3=g*g*g;
+      float sDot=max(dot(-viewDir,uSunDir),0.0);
+      float sDot3=sDot*sDot*sDot;
+      float grassGrazing=g3*sDot3;
+      float goldenLow=smoothstep(-.02,.08,uSunDir.y)*(1.-smoothstep(.18,.58,uSunDir.y));
+      float sheenVis=parkLawnMask*(.28+.72*sh)*(1.-snowCover*.92)*(1.-uCity*.85);
+      vec3 turfSheenCol=vec3(.82,.78,.42)*min(albedo.g*2.5,.45);
+      lit+=uSunLight*turfSheenCol*grassGrazing*sheenVis*0.14*(.58+.42*goldenLow);
+    }
     if(uSnow>.001)lit=applySnowShading(lit,n,vWorld,sh,snowSheenCover);
     if(uWetness>.004)lit=applySurfaceRainWeather(lit,albedo,n,vWorld,sh,snowCover);
     float nightGround=smoothstep(.18,.66,uCity);

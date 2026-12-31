@@ -760,30 +760,37 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
         // Gentle highlight shoulder preserves vivid color saturation and prevents overlapping lamps from turning white
         vec3 outRgb = scaledCity / (1.0 + scaledCity * 0.28);
 
-        // 2. Full-resolution analytical f/16 photographic Sunstar (太陽の光芒 — 8 bold primary + 8 delicate secondary rays)
+        // 2. Full-resolution wide-aperture cinema solar veiling glare + aperture-linked f/16 Sunstar
         if (uSunActive > 0.001 && uSunDir.y > -0.02) {
           vec4 probe = textureLod(tSunVis, vec2(0.5), 0.0);
           float vis = clamp(probe.a, 0.0, 1.0);
           if (vis > 0.004) {
             vec2 d = (vUv - uSunUv) * vec2(uAspect, 1.0);
             float r = length(d);
-            if (r < 0.78) {
-              float ang = atan(d.y, d.x) - uSunRot;
+            if (r < 0.92) {
+              float ang = (r > 1e-5 ? atan(d.y, d.x) : 0.0) - uSunRot;
               float golden = 1.0 - smoothstep(0.06, 0.34, uSunDir.y);
+              float outerFade = 1.0 - smoothstep(0.68, 0.92, r);
 
-              // 8 primary diffraction spikes (4 axes -> 8 crisp rays) + 8 subtle intermediate spikes
+              // Crisp golden solar orb + molten amber edge-wrap bloom + tightened lens veiling glare (0 extra samplers)
+              float coreGlow = exp(-r * 28.0) * mix(0.42, 0.72, golden);
+              float edgeHalo = exp(-r * 7.8) * mix(0.18, 0.42, golden);
+              float veilGlare = exp(-r * 3.8) * mix(0.035, 0.11, golden) * outerFade;
+
+              // Restrained 8-point aperture diffraction spikes: whisper-subtle at default open aperture,
+              // expanding smoothly to crisp f/16 sunstars when stopped down in Pro Viewfinder
+              float spikeGain = mix(0.08, 1.0, smoothstep(1.12, 2.25, uSunIntensity));
               float c4 = abs(cos(ang * 4.0));
               float c4Sub = abs(cos((ang + 0.39269908) * 4.0));
-              // Razor-sharp tapering spikes that widen gracefully near the core and sharpen to fine needles outward
               float sharpMain = mix(42.0, 290.0, smoothstep(0.0, 0.20, r));
               float sharpSub = mix(52.0, 320.0, smoothstep(0.0, 0.15, r));
-              float mainRay = pow(c4, sharpMain);
-              float subRay = pow(c4Sub, sharpSub);
+              float mainRay = c4 > 1e-4 ? pow(max(c4, 1e-4), sharpMain) : 0.0;
+              float subRay = c4Sub > 1e-4 ? pow(max(c4Sub, 1e-4), sharpSub) : 0.0;
 
-              float lenMain = mix(0.45, 0.58, golden);
-              float lenSub = mix(0.22, 0.31, golden);
-              float fallMain = (1.0 - smoothstep(0.0, lenMain, r)) / (1.0 + r * 14.0 + r * r * 46.0);
-              float fallSub = (1.0 - smoothstep(0.0, lenSub, r)) / (1.0 + r * 18.0 + r * r * 64.0);
+              float lenMain = mix(0.18, 0.52, spikeGain);
+              float lenSub = mix(0.10, 0.28, spikeGain);
+              float fallMain = (1.0 - smoothstep(0.0, lenMain, r)) / (1.0 + r * 16.0 + r * r * 54.0);
+              float fallSub = (1.0 - smoothstep(0.0, lenSub, r)) / (1.0 + r * 20.0 + r * r * 72.0);
 
               // Subtle optical chromatic dispersion along primary diffraction rays (authentic lens prism!)
               float prismWave = sin(r * 46.0 - 1.2);
@@ -793,18 +800,20 @@ export function createStarburst(env: Env, camera: THREE.Camera, quality = 1) {
                 1.0 - 0.20 * prismWave * smoothstep(0.03, 0.16, r)
               );
 
-              // Crisp central glare core tying the rays seamlessly to the sun disc
-              float core = exp(-r * 36.0) * 0.52 + exp(-r * 12.0) * 0.12;
-              float rayEnergy = mainRay * fallMain * 2.65 + subRay * fallSub * 0.90;
+              float rayEnergy = (mainRay * fallMain * 2.25 + subRay * fallSub * 0.75) * spikeGain;
 
               vec3 baseHue = mix(
                 max(probe.rgb, vec3(0.85, 0.80, 0.72)),
-                vec3(1.0, 0.80, 0.52),
-                golden * 0.45
+                vec3(1.0, 0.78, 0.44),
+                golden * 0.62
               );
-              float intensity = vis * mix(1.08, 1.42, golden) * uSunIntensity;
-              vec3 sunStar = baseHue * (rayEnergy * prismTint + core) * intensity;
-              outRgb += clamp(sunStar, 0.0, 14.0);
+              vec3 coreCol = mix(baseHue, vec3(1.0, 0.95, 0.84), 0.52);
+              vec3 veilCol = mix(baseHue, vec3(1.0, 0.66, 0.28), golden * 0.65);
+              float glareScale = clamp(0.78 + 0.22 * uSunIntensity, 0.85, 1.22);
+              vec3 opticalGlare = (coreCol * coreGlow + veilCol * (edgeHalo + veilGlare))
+                * (vis * mix(0.95, 1.24, golden) * glareScale);
+              vec3 sunSpikes = baseHue * (rayEnergy * prismTint) * (vis * mix(1.02, 1.32, golden) * uSunIntensity);
+              outRgb += clamp(opticalGlare + sunSpikes, 0.0, 14.0);
             }
           }
         }

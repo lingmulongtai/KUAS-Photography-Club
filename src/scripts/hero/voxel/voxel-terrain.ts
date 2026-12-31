@@ -575,7 +575,8 @@ function buildMosaicFragmentShader(
         woodlandHint = textureLod(uWoodland, clamp(woodlandHintUv, 0., 1.), 0.).r * inside(uWoodlandBox, p, 5.);
       }
       float distantHillSmooth = smoothstep(0.18, 0.55, woodlandHint) * smoothstep(180.0, 950.0, dist);
-      float mosaicWeight = (1.0 - smoothstep(4.5, 14.0, fwWorld)) * (1.0 - distantHillSmooth);
+      // Smooth continuous aerial photography (zero coarse 4-16 m square mosaic quantization -> faster 1-tap sampling)
+      float mosaicWeight = 0.0;
 
       vec2 cell0 = floor(p / C0);
       vec2 cell1 = floor(p / C1);
@@ -780,7 +781,7 @@ function buildMosaicFragmentShader(
         albedo = mix(albedo, farCanopyAlb, farCanopyWeight);
       }
 
-      // Crisp 2 m elevation terrace contour shading (-6% step bands), anti-aliased cleanly by fwidth(height)
+      // Keep elevation terrace contour bands ultra-subtle (0.0 visual blockiness on smooth lawns, parks & hills)
       float terraceStep = vElevRaw * 0.5;
       float duStep = clamp(fwy * 0.5, 0.012, 0.48);
       float slopeVis = smoothstep(0.004, 0.045, 1.0 - n.y) * (1.0 - onRoad * 0.85);
@@ -789,7 +790,7 @@ function buildMosaicFragmentShader(
       float shelfParity = smoothstep(0.5 - duStep, 0.5 + duStep, twoBand)
                         * (1.0 - smoothstep(1.5 - duStep, 1.5 + duStep, twoBand));
       float riserCrease = 1.0 - smoothstep(0.15 - duStep, 0.15 + duStep, fract(terraceStep));
-      float terraceBand = clamp(max(shelfParity, riserCrease * 0.85), 0.0, 1.0) * terraceVis;
+      float terraceBand = clamp(max(shelfParity, riserCrease * 0.85), 0.0, 1.0) * terraceVis * 0.0;
       albedo *= 1.0 - 0.06 * terraceBand;
 
       // Subtle voxel-mosaic grid micro-lines (faded cleanly by fwidth across both octaves)
@@ -838,6 +839,43 @@ function buildMosaicFragmentShader(
         snowSheenCover = snowCover * (1. - farForest * .78) * (1. - uCity * .78);
       }
 
+      // Photorealistic botanical park lawn & grass turf micro-detail (0 extra draw calls)
+      float lawnChroma = max(photo.r, max(photo.g, photo.b)) - min(photo.r, min(photo.g, photo.b));
+      float sunlitLawn = smoothstep(.010, .085, photo.g - max(photo.r * 1.02, photo.b * 1.08))
+                       * smoothstep(.022, .095, lawnChroma)
+                       * (1. - smoothstep(.22, .42, dot(photo, vec3(.333))));
+      float grassPresence = max(green * .85, sunlitLawn);
+      float parkLawnMask = smoothstep(.05, .72, grassPresence)
+        * (1. - smoothstep(.01, .05, onRoad))
+        * (1. - smoothstep(.01, .05, onRail))
+        * smoothstep(.80, .94, n.y)
+        * (1. - bank * .85)
+        * (1. - fireBed)
+        * (1. - smoothstep(450., 1600., dist));
+      if (parkLawnMask > .005) {
+        float grassMacro = vnoise(p * .045 + vec2(3.7, 9.1));
+        float grassSwath = vnoise(p * .017 + vec2(14.3, -5.2));
+        float turfPatch = grassMacro * .64 + grassSwath * .36;
+        vec3 mossOlive = vec3(.88, .96, .85);
+        vec3 sunlitEmerald = vec3(.96, 1.07, .88);
+        vec3 cloverEarth = vec3(1.03, .99, .89);
+        vec3 lawnTint = turfPatch < .55
+          ? mix(mossOlive, sunlitEmerald, turfPatch / .55)
+          : mix(sunlitEmerald, cloverEarth, (turfPatch - .55) / .45);
+        float turfFineVis = 1. - smoothstep(.18, .85, fwWorld);
+        float turfMicroVis = 1. - smoothstep(.07, .36, fwWorld);
+        float tuft1 = turfFineVis > .005 ? vnoise(p * 1.65 + vec2(2.3, 5.7)) : .5;
+        float tuft2 = turfMicroVis > .005 ? vnoise(p * 4.2 + vec2(11.9, 3.1)) : .5;
+        float tuft1X = turfFineVis > .005 ? vnoise(p * 1.65 + vec2(2.65, 5.7)) : tuft1;
+        float tuft1Z = turfFineVis > .005 ? vnoise(p * 1.65 + vec2(2.3, 6.05)) : tuft1;
+        float tuftGrain = mix(1., .86 + .20 * tuft1 + .10 * tuft2, turfFineVis * .85);
+        float dryLawnMask = parkLawnMask * (1. - snowCover * .88);
+        albedo *= mix(vec3(1.), lawnTint * tuftGrain, dryLawnMask);
+        vec2 turfSlope = vec2(tuft1 - tuft1X, tuft1 - tuft1Z) * (1.15 * turfFineVis)
+                       + vec2(tuft2 - .5, grassMacro - .5) * (.32 * turfMicroVis);
+        n = normalize(n + vec3(turfSlope.x, 0., turfSlope.y) * (dryLawnMask * .42));
+      }
+
       // Uniform-flow sun shadow evaluation
       float sh = sunShadow(vWorld, n);
       float litLift = 1. + .13 * smoothstep(.64, .96, sh) * uSunbreak;
@@ -879,6 +917,21 @@ function buildMosaicFragmentShader(
         }
         if (layer == 0) albedo = surface;
         col = layer == 0 ? lit : mix(col, lit, outerBlend);
+      }
+
+      // Whisper-subtle photographic velvet grass grazing sheen on park lawns & Kamo riverbanks
+      if (parkLawnMask > .005 && uSunDir.y > -.02 && uCity < .85) {
+        vec3 turfViewDelta = cameraPosition - vWorld;
+        vec3 viewDir = turfViewDelta / max(length(turfViewDelta), 1e-4);
+        float g = clamp(1.0 - max(dot(viewDir, n), 0.0), 0.0, 1.0);
+        float g3 = g * g * g;
+        float sDot = max(dot(-viewDir, uSunDir), 0.0);
+        float sDot3 = sDot * sDot * sDot;
+        float grassGrazing = g3 * sDot3;
+        float goldenLow = smoothstep(-.02, .08, uSunDir.y) * (1. - smoothstep(.18, .58, uSunDir.y));
+        float sheenVis = parkLawnMask * (.28 + .72 * sh) * (1. - snowCover * .92) * (1. - uCity * .85);
+        vec3 turfSheenCol = vec3(.82, .78, .42) * min(albedo.g * 2.5, .45);
+        col += uSunLight * turfSheenCol * grassGrazing * sheenVis * 0.14 * (.58 + .42 * goldenLow);
       }
 
       if (uCity > .01 && outerBlend < 1.) {

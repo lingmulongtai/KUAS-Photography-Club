@@ -19,6 +19,27 @@ export const EMPTY_PLANAR_TEX = (() => {
   return tex;
 })();
 
+/** 1x1 zero R8 texture bound before city building heightfield is baked so uCityHeight is always complete. */
+export const EMPTY_CITY_HEIGHT = (() => {
+  const tex = new THREE.DataTexture(new Uint8Array([0]), 1, 1, THREE.RedFormat, THREE.UnsignedByteType);
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return tex;
+})();
+
+/** 1x1 neutral sRGB texture bound before procedural Japanese shopfront atlas initializes so uSignTex is always complete. */
+export const EMPTY_SIGN_TEX = (() => {
+  const tex = new THREE.DataTexture(new Uint8Array([215, 208, 196, 255]), 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return tex;
+})();
+
 /**
  * Uniforms shared by every material in the hero scene.
  * Materials reference these same objects, so updating a value here updates the whole scene.
@@ -77,6 +98,14 @@ export function createEnv() {
     uBuiltTexel: { value: 8 },
     uRegionBuiltBox: { value: new THREE.Vector4() },
     uRegionBuiltTexel: { value: 0 },
+    /** Baked mipmapped R8 city building heightfield (0..uCityHeightMaxH m) for urban-canyon AO & shadow sweep. */
+    uCityHeight: { value: EMPTY_CITY_HEIGHT as THREE.Texture },
+    uCityHeightBox: { value: new THREE.Vector4(0, 0, 1, 1) },
+    uCityHeightOn: { value: 0 },
+    uCityHeightMaxH: { value: 180 },
+    /** Procedural 512x512 Japanese 1F shopfront & signage atlas (see facade-signage.ts). */
+    uSignTex: { value: EMPTY_SIGN_TEX as THREE.Texture },
+    uSignTexOn: { value: 0 },
     /** Volumetric cloud shadow projection across terrain, buildings, trees and water. */
     uCloudShadowColumns: { value: EMPTY_CLOUD_COLUMNS as THREE.Texture },
     uCloudShadowAnchor: { value: new THREE.Vector2() },

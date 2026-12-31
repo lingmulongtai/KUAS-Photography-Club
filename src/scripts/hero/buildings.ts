@@ -8,7 +8,7 @@ import { hash1 } from './util';
 import { inCampus, type Box } from './geo';
 import { panoramaHouses, type PlacedHouse } from './panorama-blocks';
 import { isDetailed } from './campus';
-import { BUILT_GLSL } from './building-occlusion';
+import { BUILT_GLSL, CITY_HEIGHT_GLSL } from './building-occlusion';
 import { DetailList, WALL_GLSL, boxDetails, detailMaterial, detailMesh, polyDetails } from './building-details';
 import { releaseAttributeOnUpload, releaseGeometryOnUpload } from './geometry-memory.ts';
 import type { QualityTier } from './adaptive-quality.ts';
@@ -386,6 +386,9 @@ export const BUILDING_FS = /* glsl */ `
   ${VALLEY_MIST_GLSL}
   ${SURFACE_WEATHER_GLSL}
   ${BUILT_GLSL}
+  ${CITY_HEIGHT_GLSL}
+  uniform sampler2D uSignTex;
+  uniform float uSignTexOn;
   varying vec3 vWorld;
   varying vec3 vNormal;
   varying vec2 vWall;
@@ -639,35 +642,118 @@ export const BUILDING_FS = /* glsl */ `
       albedo = mix(wall, glass, paneCoverage);
       albedo = mix(albedo, wall * (.42 + .2 * max(n.y, 0.)), reveal * (1. - curtain * .7));
 
-      bool commercialFront = urban && (use == 3. || use == 5. || (use == 0. && H >= 12. && fract(seed * 11.37) > .42));
+      bool commercialFront = urban && (use == 3. || use == 4. || use == 5. || (use == 0. && H >= 12. && fract(seed * 11.37) > .42));
+      vec3 signFasciaCol = vec3(0.);
+      float signFasciaMask = 0.;
       if (commercialFront) {
-        float fascia = smoothstep(2.65 - fwWall.y, 2.78 + fwWall.y, vWall.y)
-                     * (1. - smoothstep(3.27 - fwWall.y, 3.39 + fwWall.y, vWall.y)) * (1. - tinyY);
-        albedo = mix(albedo, fasciaColor(seed), fascia);
-        paneCoverage *= 1. - fascia;
+        // 1F Japanese commercial storefront: high-res uSignTex fascia (y = 2.46..3.42 m) + striped awning overhang
+        float fasciaX = smoothstep(.06 - fw.x, .08 + fw.x, f.x) * (1. - smoothstep(.92 - fw.x, .94 + fw.x, f.x));
+        float fascia = fasciaX
+                     * smoothstep(2.46 - fwWall.y, 2.50 + fwWall.y, vWall.y)
+                     * (1. - smoothstep(3.38 - fwWall.y, 3.42 + fwWall.y, vWall.y)) * (1. - tinyY);
+        float awningX = smoothstep(.04 - fw.x, .06 + fw.x, f.x) * (1. - smoothstep(.94 - fw.x, .96 + fw.x, f.x));
+        float awningMask = awningX
+                         * smoothstep(2.14 - fwWall.y, 2.18 + fwWall.y, vWall.y)
+                         * (1. - smoothstep(2.44 - fwWall.y, 2.48 + fwWall.y, vWall.y)) * (1. - tinyY);
+        float awnUnderSh = awningX
+                         * smoothstep(1.74 - fwWall.y, 2.12 + fwWall.y, vWall.y)
+                         * (1. - smoothstep(2.12, 2.18 + fwWall.y, vWall.y)) * (1. - tinyY);
+        albedo *= 1. - .32 * awnUnderSh;
+        if (awningMask > .005) {
+          float awnSeed = fract(seed * 29.3 + id.x * .17);
+          vec3 awnBase =
+            awnSeed < .22 ? vec3(.068, .122, .235) :
+            awnSeed < .44 ? vec3(.315, .072, .080) :
+            awnSeed < .66 ? vec3(.064, .185, .108) :
+            awnSeed < .84 ? vec3(.385, .185, .072) :
+                            vec3(.110, .112, .120);
+          bool stripedAwn = fract(seed * 53.7 + id.x * .23) < .58;
+          float stripeF = fract(vWall.x / .24);
+          float stripeFade = 1. - smoothstep(.06, .20, fwWall.x);
+          float stripe = stripedAwn ? smoothstep(.42, .52 + fwWall.x * 3.5, stripeF) * stripeFade : 0.;
+          vec3 awnCol = mix(awnBase, vec3(.60, .57, .50), stripe * .72);
+          float hem = 1. - smoothstep(2.14, 2.22 + fwWall.y, vWall.y);
+          albedo = mix(albedo, awnCol * (1. - .18 * hem), awningMask);
+        }
+        if (fascia > .005) {
+          vec3 signCol = fasciaColor(seed);
+          float camDistSign = length(vWorld - cameraPosition);
+          float signFade = uSignTexOn
+                         * (1. - smoothstep(140., 265., camDistSign))
+                         * (1. - smoothstep(.10, .28, max(fw.x, fw.y)));
+          if (signFade > .01) {
+            float tileIdx = floor(fract(seed * 23.7 + id.x * .37) * 8.0);
+            float colIdx = mod(tileIdx, 4.0);
+            float rowIdx = floor(tileIdx / 4.0);
+            vec2 locUv = vec2(
+              clamp((f.x - .07) / .86, .04, .96),
+              clamp((vWall.y - 2.46) / .96, .05, .95)
+            );
+            vec2 atlasUv = vec2((colIdx + locUv.x) * .25, 1.0 - (rowIdx + (1.0 - locUv.y)) * .25);
+            float signMip = clamp(log2(max(max(fwWall.x, fwWall.y) * 28.0, 1.0)), 0.0, 3.0);
+            vec3 texSign = textureLod(uSignTex, atlasUv, signMip).rgb;
+            signCol = mix(signCol, texSign, signFade * .94);
+          }
+          albedo = mix(albedo, signCol, fascia);
+          signFasciaCol = signCol;
+          signFasciaMask = fascia;
+        }
+        paneCoverage *= (1. - fascia) * (1. - awningMask);
       }
 
-      // Glass reflection: mirror sky, clouds, horizon glow & solar/lunar specular glints on modern towers.
+      // Glass reflection: per-pane micro-tilt wobble, Schlick grazing Fresnel, live clouds, opposite skyline & solar/lunar glints.
       if (paneCoverage > .001) {
-        float ndotv = clamp(dot(-v, n), 0., 1.);
-        float fresnel = pow(1. - ndotv, 3.4);
-        vec3 reflDir = reflect(v, n);
-        reflDir.y = clamp(reflDir.y + .06, -.1, 1.);
+        float camDistG = length(vWorld - cameraPosition);
+        vec3 nRefl = n;
+        float wobbleFade = (1. - smoothstep(260., 960., camDistG)) * (wooden ? 0. : 1.) * (1. - abs(n.y));
+        if (wobbleFade > .01) {
+          float tiltU = (fract(roomHash * 17.3) - .5) * mix(.024, .048, modernGlass) * wobbleFade;
+          float tiltV = (fract(roomHash * 31.7) - .5) * mix(.018, .036, modernGlass) * wobbleFade;
+          nRefl = normalize(n + across * tiltU + vec3(0., tiltV, 0.));
+        }
+        float ndotv = clamp(dot(-v, nRefl), 0., 1.);
+        float omv = 1. - ndotv;
+        float omv2 = omv * omv;
+        float omv5 = omv2 * omv2 * omv;
+        float f0 = mix(.05, .18, modernGlass);
+        float fresnel = f0 + (mix(.48, .92, modernGlass) - f0) * omv5;
+        vec3 reflDir = reflect(v, nRefl);
+        float reflElev = reflDir.y;
         vec3 rNorm = normalize(reflDir);
-        vec3 skyRefl = skyColor(rNorm);
-        // Subtle reflected clouds & lower city horizon tone on vertical glass panes.
-        if (rNorm.y > .04) {
-          vec2 cUv = vWorld.xz * .000045 + rNorm.xz / max(rNorm.y + .22, .24) * .65 + vec2(uTime * .0014, 0.);
-          float cBand = smoothstep(.46, .78, fbm(cUv * 2.1)) * smoothstep(.04, .32, rNorm.y);
-          skyRefl = mix(skyRefl, mix(uCloudLight * .88 + uHorizon * .24, uHorizon * .45, uCity), cBand * .38);
-        } else {
-          skyRefl = mix(skyRefl, uHorizon * .42 + vec3(.03, .035, .04), (1. - smoothstep(-.08, .04, rNorm.y)) * .65);
+        vec3 skyDir = normalize(vec3(reflDir.x, clamp(reflElev + .025, .004, 1.), reflDir.z));
+        vec3 skyRefl = reflectSkyAndClouds(skyDir, vWorld, mix(.22, .06, modernGlass));
+        float dayKeep = 1. - uCity;
+        // Procedural opposite-skyline silhouettes, warm sunset glass-to-glass bounce & night city window glints below horizon.
+        if (reflElev < .18) {
+          vec2 rxz = length(rNorm.xz) > 1e-4 ? rNorm.xz : vec2(1., 0.);
+          float azRefl = atan(rxz.y, rxz.x);
+          float cityCol1 = floor(azRefl * 18.0 + 3.1);
+          float cityCol2 = floor(azRefl * 42.0 + 11.7);
+          float skyLineH = -0.02 + 0.11 * hash12(vec2(cityCol1, 4.7)) * step(0.28, hash12(vec2(cityCol1, 9.2)))
+                                 + 0.06 * hash12(vec2(cityCol2, 2.3));
+          float inOppTower = 1.0 - smoothstep(skyLineH - 0.02, skyLineH + 0.02, reflElev);
+          vec2 sunXz = length(uSunDir.xz) > 1e-4 ? normalize(uSunDir.xz) : vec2(1., 0.);
+          float oppSunSide = clamp(dot(normalize(rxz), sunXz) * 0.5 + 0.5, 0.0, 1.0);
+          float goldenRefl = smoothstep(-0.06, 0.04, uSunDir.y) * (1.0 - smoothstep(0.16, 0.44, uSunDir.y));
+          vec3 oppBase = mix(uZenith * 0.18 + vec3(0.018, 0.022, 0.030), uHorizon * 0.42 + uSunLight * (0.14 + 0.12 * goldenRefl), oppSunSide * 0.72 * dayKeep);
+          float oppBand = smoothstep(0.35, 0.75, fract(reflElev * 52.0 + hash12(vec2(cityCol2, 7.1))));
+          float oppWin = step(0.55, hash12(vec2(cityCol2, floor(reflElev * 52.0))));
+          vec3 oppBounce = uSunLight * vec3(1.08, 0.84, 0.54) * oppBand * oppWin * oppSunSide * 0.16 * goldenRefl * dayKeep;
+          vec3 oppNight = vec3(0.95, 0.62, 0.28) * oppBand * oppWin * 0.34 * uCity;
+          float oppDepth = mix(0.66, 1.0, smoothstep(-0.40, -0.02, reflElev));
+          vec3 oppCol = oppBase * (0.72 + 0.28 * oppBand) * oppDepth + oppBounce + oppNight;
+          skyRefl = mix(skyRefl, oppCol, inOppTower * 0.88);
         }
         // Direct specular reflection added after diffuse shading so curtain-wall & mid-rise windows genuinely mirror the sky & sun.
-        float skyscraperBoost = 1. + .38 * smoothstep(46., 110., H) * modernGlass;
-        float reflAmt = mix(.06 + .24 * fresnel, .20 + .66 * fresnel, modernGlass) * paneCoverage * (1. - mullion * .7) * (1. - .32 * inBlind) * skyscraperBoost;
-        float sunGlint = uCity < .99 ? pow(max(dot(rNorm, uSunDir), 0.), mix(86., 38., modernGlass)) * (.18 + .60 * modernGlass) * skyscraperBoost * (1. - uCity) : 0.;
-        float moonGlint = uCity > .01 ? pow(max(dot(rNorm, uMoonDir), 0.), 60.) * (1.1 + 1.8 * modernGlass) * uCity : 0.;
+        float skyscraperBoost = 1. + .34 * smoothstep(46., 110., H) * modernGlass;
+        float reflAmt = fresnel * mix(.52, .94, modernGlass) * paneCoverage * (1. - mullion * .7) * (1. - .32 * inBlind) * skyscraperBoost;
+        float sunDotRaw = clamp(dot(rNorm, uSunDir), 0., 1.);
+        float sunDot = max(sunDotRaw, 1e-4);
+        float sunCore = (sunDotRaw > 1e-4 ? pow(sunDot, 160.) : 0.) * (.36 + 1.24 * modernGlass);
+        float sunSheen = (sunDotRaw > 1e-4 ? pow(sunDot, 28.) : 0.) * (.10 + .34 * modernGlass);
+        float sunGlint = dayKeep > .01 ? (sunCore + sunSheen) * skyscraperBoost * dayKeep : 0.;
+        float moonDot = clamp(dot(rNorm, uMoonDir), 0., 1.);
+        float moonGlint = (uCity > .01 && moonDot > 1e-4) ? pow(max(moonDot, 1e-4), 60.) * (1.1 + 1.8 * modernGlass) * uCity : 0.;
         specRefl = skyRefl * reflAmt * paneVar * mix(1., .86, tiny)
                  + (uSunLight * sunGlint + uMoonLight * moonGlint) * paneCoverage * (1. - mullion * .7) * sh;
       }
@@ -700,6 +786,13 @@ export const BUILDING_FS = /* glsl */ `
         if (commercialFront) {
           float shopFade = mix(.42, .09, smoothstep(.2, 1.6, cells));
           emit += WARM_WINDOW * groundFloor * mix(smoothstep(.1, .5, f.y), .75, tinyY) * step(0., vWall.y) * shopFade * uCity;
+          if (signFasciaMask > .01) {
+            float signLit = step(.24, fract(seed * 19.1 + id.x * .31));
+            vec3 signEmit = signFasciaCol * vec3(1.06, .98, .88) * (signFasciaMask * signLit * smoothstep(.12, .52, uCity) * .95);
+            float sPeak = max(max(signEmit.r, signEmit.g), signEmit.b);
+            if (sPeak > 1.42) signEmit *= 1.42 / sPeak;
+            emit += signEmit;
+          }
         }
         // Select tall skyscrapers (>=52 m) get subtle architectural parapet/crown accent uplighting at night.
         if (!wooden && H >= 52. && fract(seed * 17.31) > .56) {
@@ -725,7 +818,10 @@ export const BUILDING_FS = /* glsl */ `
 
     float snowCov = uSnow > .001 && uSnowLatScale > .001 ? snowCoverAt(n, vWorld, 0.) : 0.;
     vec3 surfAlbedo = snowCov > .01 ? snowMixAlbedo(albedo, vWorld, snowCov) : albedo;
-    vec3 col = shade(surfAlbedo, n, vWorld, sh) + specRefl;
+    float cityAglY = roof ? H : max(vWall.y, 0.);
+    float cityAo = cityHeightAO(vec3(vWorld.x, cityAglY, vWorld.z));
+    sh *= cityHeightShadow(vec3(vWorld.x + n.x * 3.0, cityAglY, vWorld.z + n.z * 3.0), uSunDir);
+    vec3 col = shade(surfAlbedo * cityAo, n, vWorld, sh) + specRefl;
     if (snowCov > .01) col = applySnowShading(col, n, vWorld, sh, snowCov);
     if (uWetness > .004) col = applySurfaceRainWeather(col, albedo, n, vWorld, sh, snowCov);
     gl_FragColor = vec4(applyValleyMistEmit(applyHaze(col, emit, vWorld), emit, vWorld), 1.);

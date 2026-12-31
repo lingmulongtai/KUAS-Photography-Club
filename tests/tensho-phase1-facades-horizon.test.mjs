@@ -31,7 +31,7 @@ import { createNationwideCity } from '../src/scripts/hero/nationwide-city.ts';
 
 test('facade-signage atlas exports 16 horizontal/vertical Japanese tiles and safe Node DataTexture fallback', () => {
   assert.equal(FACADE_SIGNAGE_GRID, 4);
-  assert.equal(FACADE_SIGNAGE_SIZE, 256);
+  assert.equal(FACADE_SIGNAGE_SIZE, 512);
   assert.equal(FACADE_SIGNAGE_TILES.length, 16);
   const horiz = FACADE_SIGNAGE_TILES.filter((t) => !t.vertical);
   const vert = FACADE_SIGNAGE_TILES.filter((t) => t.vertical);

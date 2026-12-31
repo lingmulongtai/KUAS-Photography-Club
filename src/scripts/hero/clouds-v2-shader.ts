@@ -441,10 +441,10 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
           float goldenAmt = smoothstep(-.03, .04, uSunDir.y) * (1. - smoothstep(.11, .26, uSunDir.y)) * (1. - storm * .75);
           float duskRoseAmt = smoothstep(-.06, .005, uSunDir.y) * (1. - smoothstep(.02, .11, uSunDir.y)) * (1. - storm * .75);
           vec3 crestSunsetTint = mix(vec3(1.0), vec3(1.02, 1.01, .99), dayAiry);
-          crestSunsetTint = mix(crestSunsetTint, vec3(1.05, .89, .78), goldenAmt * .58);
-          crestSunsetTint = mix(crestSunsetTint, vec3(1.06, .73, .76), duskRoseAmt * .64);
+          crestSunsetTint = mix(crestSunsetTint, vec3(1.12, .86, .66), goldenAmt * .68);
+          crestSunsetTint = mix(crestSunsetTint, vec3(1.14, .74, .62), duskRoseAmt * .72);
           vec3 shadowSunsetTint = mix(vec3(1.0), vec3(.86, .93, 1.07), dayAiry);
-          shadowSunsetTint = mix(shadowSunsetTint, vec3(.84, .82, 1.08), max(goldenAmt * .45, duskRoseAmt * .72));
+          shadowSunsetTint = mix(shadowSunsetTint, vec3(.66, .74, 1.14), max(goldenAmt * .62, duskRoseAmt * .82));
           // Cloud Lab frontal relief shoulder keeps cauliflower billow contrast crisp even with sun behind camera
           float frontRel = smoothstep(.05, .90, -mu);
           // Above-cloud-sea detection: camera flying over the deck looking down onto sunlit cloud tops.
@@ -453,9 +453,11 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
           float silverPhase = pow(clamp(mu * .5 + .5, 0., 1.), 3.0);
           vec3 aboveTroughCol = uZenith * .72 + vec3(.03, .06, .12) * dayAiry;
           // Hoisted backlit silver-lining rim phase & golden-hour/dusk warm underside earth-bounce (0 extra march steps)
-          float backlitRimPhase = pow(clamp(mu, 0., 1.), 8.0) * smoothstep(.00, .18, uSunDir.y) * (1. - storm * .78);
-          float duskBounceAmt = max(goldenAmt * .68, duskRoseAmt * .92) * (1. - storm * .70);
-          vec3 horizonBounceCol = mix(vec3(.96, .58, .34), vec3(.92, .42, .46), duskRoseAmt) * (uCloudLight * .36);
+          float backlitRimPhase = pow(clamp(mu, 0., 1.), 8.0) * smoothstep(-.01, .16, uSunDir.y) * (1. - storm * .78);
+          float rimGain = mix(.62, .92, max(goldenAmt, duskRoseAmt));
+          float sunFaceWarmth = mix(0.62, 1.38, clamp(mu * 0.5 + 0.5, 0.0, 1.0));
+          float duskBounceAmt = max(goldenAmt * .82, duskRoseAmt * 1.05) * (1. - storm * .70);
+          vec3 horizonBounceCol = mix(vec3(1.14, .64, .34), vec3(1.18, .50, .40), duskRoseAmt) * (uCloudLight * .54 * sunFaceWarmth);
 
           float emptyStride = useCeilings ? 2.6 : 3.2;
           #if DETAIL > 1
@@ -591,7 +593,7 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
             // Universal optical-depth-gated backlit silver-lining rim on thin cumulus fringes (pure ALU, 0 extra samples)
             if (backlitRimPhase > .005) {
               float rimEdge = exp(-od * 1.12) * (1. - exp(-d * 3.4));
-              sun += uCloudLight * crestSunsetTint * (rimEdge * backlitRimPhase * .62);
+              sun += uCloudLight * crestSunsetTint * (rimEdge * backlitRimPhase * rimGain);
             }
 
             // Ambient sky illumination: luminous cotton-white crowns and clean cool powder-blue bellies (zero muddy grey!);
@@ -623,8 +625,8 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
               below = cityGlow * (1. - h) * (1. - h) * 1.65 + moon * exp(-od * .55);
             }
             if (duskBounceAmt > .005) {
-              // Warm golden-coral horizon bounce softly illuminating thin cumulus undersides at sunset/twilight
-              below += horizonBounceCol * (1. - smoothstep(.05, .62, hn)) * exp(-od * .42) * duskBounceAmt;
+              // Warm salmon-apricot-gold horizon bounce illuminating sun-facing cumulus undersides at sunset/twilight
+              below += horizonBounceCol * (1. - smoothstep(.05, .64, hn)) * exp(-od * .38) * duskBounceAmt;
             }
             vec3 flashGlow = uStormFlash > .001
               ? vec3(.72, .84, 1.18) * uStormFlash * (.42 + .95 * exp(-od * .30)) * mix(.55, 1.25, smoothstep(.08, .72, hn))

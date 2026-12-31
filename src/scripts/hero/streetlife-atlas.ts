@@ -1150,12 +1150,27 @@ export function createStreetlifeAtlasTexture(): THREE.Texture {
       ctx.fillStyle = cell.bg;
       ctx.fillRect(x0, y0, cw, ch);
 
+      // Subtle vertical acrylic diffuser sheen inside the cabinet frame
+      const grad = ctx.createLinearGradient(x0 + 16, y0 + 16, x0 + cw - 16, y0 + ch - 16);
+      grad.addColorStop(0, 'rgba(255, 250, 240, 0.12)');
+      grad.addColorStop(0.55, 'rgba(255, 250, 240, 0.0)');
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0.14)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(x0 + 16, y0 + 16, cw - 32, ch - 32);
+
       ctx.strokeStyle = cell.border;
       ctx.lineWidth = 9;
       ctx.strokeRect(x0 + 16, y0 + 16, cw - 32, ch - 32);
       ctx.strokeStyle = cell.accent;
       ctx.lineWidth = 3;
       ctx.strokeRect(x0 + 26, y0 + 26, cw - 52, ch - 52);
+
+      // Corner bracket accents for crisp architectural framing
+      ctx.fillStyle = cell.accent;
+      ctx.fillRect(x0 + 24, y0 + 24, 14, 4);
+      ctx.fillRect(x0 + cw - 38, y0 + 24, 14, 4);
+      ctx.fillRect(x0 + 24, y0 + ch - 28, 14, 4);
+      ctx.fillRect(x0 + cw - 38, y0 + ch - 28, 14, 4);
 
       ctx.fillStyle = cell.accent;
       ctx.beginPath();
@@ -1166,22 +1181,28 @@ export function createStreetlifeAtlasTexture(): THREE.Texture {
       ctx.arc(x0 + cw * 0.5, y0 + 54, 6.5, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = cell.text;
-      ctx.font = '800 54px "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", sans-serif';
+      ctx.font = '800 56px "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       const chars = Array.from(cell.jpMain);
       if (chars.length >= 2) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+        ctx.fillText(chars[0], x0 + cw * 0.5 + 2, y0 + 110);
+        ctx.fillText(chars[1], x0 + cw * 0.5 + 2, y0 + 166);
+        ctx.fillStyle = cell.text;
         ctx.fillText(chars[0], x0 + cw * 0.5, y0 + 108);
         ctx.fillText(chars[1], x0 + cw * 0.5, y0 + 164);
       } else {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+        ctx.fillText(cell.jpMain, x0 + cw * 0.5 + 2, y0 + 138);
+        ctx.fillStyle = cell.text;
         ctx.fillText(cell.jpMain, x0 + cw * 0.5, y0 + 136);
       }
 
       ctx.fillStyle = cell.accent;
-      ctx.fillRect(x0 + 38, y0 + 200, cw - 76, 22);
+      ctx.fillRect(x0 + 36, y0 + 199, cw - 72, 24);
       ctx.fillStyle = cell.bg;
-      ctx.font = '700 14px sans-serif';
+      ctx.font = '800 14px sans-serif';
       ctx.fillText(cell.sub, x0 + cw * 0.5, y0 + 212);
     }
 
@@ -1195,7 +1216,7 @@ export function createStreetlifeAtlasTexture(): THREE.Texture {
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
-  tex.anisotropy = 2;
+  tex.anisotropy = 4;
   tex.needsUpdate = true;
   return tex;
 }

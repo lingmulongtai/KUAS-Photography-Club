@@ -1961,6 +1961,7 @@ export function createVoxelForest(
     attribute float aLocalY;
     uniform float uTime;
     uniform float uSpring;
+    uniform float uTreeFarness;
     uniform vec2 uForestEye;
     uniform float uInnerSq;
     uniform float uOuterSq;
@@ -2003,6 +2004,32 @@ export function createVoxelForest(
       float q = floor(z * 6. + .5) / 6.;
       return vec2(mix(.92, 1.08, q), mix(1.08, .92, q));
     }
+    vec3 organicCanopyLobe(vec3 posLocal, float localY, float part, float seed, float farness){
+      if (part >= .5) return vec3(0.);
+      float canopyMask = smoothstep(.15, .85, localY);
+      float nearW = 1. - farness * .7;
+      float ph = seed * 6.283185;
+      // Watertight 3D billowing lobes + outer cube-corner rounding (pure function of posLocal -> zero cracks)
+      vec3 q = posLocal * 1.15 + vec3(ph, ph * .73, ph * 1.31);
+      float wX = sin(q.y * 1.35 + q.z * 1.10) * .58 + sin(q.z * 2.15 - q.x * 1.65) * .42;
+      float wY = sin(q.x * 1.25 - q.z * 1.30) * .55 + sin(q.x * 2.05 + q.y * 1.55) * .45;
+      float wZ = sin(q.x * 1.30 + q.y * 1.15) * .58 + sin(q.y * 2.10 + q.z * 1.60) * .42;
+      vec2 absXZ = abs(posLocal.xz);
+      float rMax = max(absXZ.x, absXZ.y);
+      float rLen = length(posLocal.xz);
+      float cornerness = rMax > .05 ? clamp((rLen / rMax - 1.) * 2.414, 0., 1.) : 0.;
+      vec2 radialDir = rLen > 1e-4 ? (posLocal.xz / rLen) : vec2(0.);
+      vec3 lobe = vec3(wX * .24, wY * .20, wZ * .24) - vec3(radialDir.x, -.06, radialDir.y) * (cornerness * .26);
+      return lobe * (canopyMask * nearW);
+    }
+    vec3 organicLeafFlutter(vec3 posLocal, float localY, float part, vec2 instXZ, float farness, float swayAmp){
+      if (part >= .5) return vec3(0.);
+      float flutterMask = smoothstep(.15, .85, localY) * (1. - farness * .7);
+      float tW = mod(uTime, 6283.1853);
+      float fl1 = sin(tW * 2.4 + instXZ.x * .13 + instXZ.y * .11 + posLocal.x * 1.4 + posLocal.y * .9);
+      float fl2 = sin(tW * 3.7 - instXZ.y * .17 + posLocal.z * 1.7 - posLocal.y * 1.2);
+      return vec3(fl1 * .055, fl2 * .026, (fl1 * .5 - fl2 * .5) * .048) * (swayAmp / .06) * flutterMask;
+    }
   `;
 
   const colorVertexShader = /* glsl */ `
@@ -2011,6 +2038,7 @@ export function createVoxelForest(
     varying vec3 vWorld;
     varying vec3 vNormalW;
     varying vec3 vNormalL;
+    varying vec3 vCrownDir;
     varying vec3 vColor;
     varying vec4 vVoxel;
     varying vec3 vCell;
@@ -2040,16 +2068,24 @@ export function createVoxelForest(
       sc.y *= grow;
       vec2 xzAspect = aspectScaleXZ(iShape.z);
       vec3 p = vec3(position.x * sc.x * xzAspect.x, position.y * sc.y, position.z * sc.x * xzAspect.y);
+      vec3 lobeScale = vec3(clamp(sc.x, .65, 1.45), clamp(sc.y, .65, 1.45), clamp(sc.x, .65, 1.45)) * grow;
+      p += organicCanopyLobe(position, aLocalY, aPart, iShape.y, uTreeFarness) * lobeScale;
       p.xz = rot90XZ(p.xz, iShape.x);
 
-      // Gentle canopy breath of wind (zero on grounded base, footing skirt, and fallen petals).
+      // Gentle canopy breath of wind + multi-frequency leaf flutter (zero on grounded base, footing skirt, and fallen petals).
       float swayMask = smoothstep(.6, 8., p.y) * step(aPart, 1.5);
-      p.x += sin(uTime * 1.35 + iPos.x * .07 + iShape.y * 6.283) * uTreeSway * swayMask;
+      p.x += sin(mod(uTime, 6283.1853) * 1.35 + iPos.x * .07 + iShape.y * 6.283) * uTreeSway * swayMask;
+      p += organicLeafFlutter(position, aLocalY, aPart, iPos.xz, uTreeFarness, uTreeSway) * grow;
 
       vec3 wp = iPos + p;
       // Strict cardinal axis-aligned normals are preserved under positive axis-aligned scaling + exact 90-deg rotation.
       vec3 wn = vec3(normal.x, normal.y, normal.z);
       wn.xz = rot90XZ(wn.xz, iShape.x);
+      // Metric-balanced outward domed canopy direction (position is in metres, aLocalY in [0..1])
+      vec3 crownRaw = vec3(position.x, (aLocalY - .48) * 3.4, position.z);
+      float crownLen = length(crownRaw);
+      vec3 crownDir = crownLen > 1e-4 ? crownRaw / crownLen : vec3(0., 1., 0.);
+      crownDir.xz = rot90XZ(crownDir.xz, iShape.x);
 
       // Spatially coherent hillside autumn hue band blended with per-tree variation.
       float groveBand = sin(iPos.x * .0042 + sin(iPos.z * .0031) * 1.9) * .25
@@ -2060,6 +2096,7 @@ export function createVoxelForest(
       vWorld = wpR.xyz;
       vNormalW = wn;
       vNormalL = normal;
+      vCrownDir = crownDir;
       vColor = aColor;
       vVoxel = aVoxel;
       vCell = aCell;
@@ -2180,6 +2217,7 @@ export function createVoxelForest(
       varying vec3 vWorld;
       varying vec3 vNormalW;
       varying vec3 vNormalL;
+      varying vec3 vCrownDir;
       varying vec3 vColor;
       varying vec4 vVoxel;
       varying vec3 vCell;
@@ -2192,6 +2230,7 @@ export function createVoxelForest(
         // Zero fragment discard in all steady-state color shaders -> full GPU Early-Z / Hi-Z.
         vec2 fwv = fwidth(vVoxel.xy);
         float fw = max(fwv.x, fwv.y);
+        float worldFp = max(length(dFdx(vWorld)), length(dFdy(vWorld)));
         vec3 n = normalize(vNormalW);
         vec3 nLoc = normalize(vNormalL);
         float sh = sunShadow(vWorld, n);
@@ -2204,6 +2243,39 @@ export function createVoxelForest(
         vec3 alb = vColor;
         ${seasonalBlock}
 
+        // Organic domed canopy normal + 2-octave Nyquist-faded 3D botanical leaf-cluster micro-detail
+        vec3 leafN = n;
+        if (vPart < .5) {
+          vec3 crownN = length(vCrownDir) > 1e-4 ? normalize(vCrownDir) : n;
+          float leafFade1 = (1. - smoothstep(.16, .52, fw)) * (1. - smoothstep(.28, .95, worldFp));
+          float leafFade2 = (1. - smoothstep(.08, .30, fw)) * (1. - smoothstep(.12, .45, worldFp));
+          float lf1a = leafFade1 > .005 ? vnoise(vWorld.xz * 2.2 + vWorld.y * 1.8) : .5;
+          float lf1b = leafFade1 > .005 ? vnoise(vWorld.zy * 2.2 - vWorld.x * 1.8 + 7.3) : .5;
+          float lf2a = leafFade2 > .005 ? vnoise(vWorld.zy * 5.2 - vWorld.x * 4.4) : .5;
+          float lf2b = leafFade2 > .005 ? vnoise(vWorld.xz * 5.2 + vWorld.y * 4.4 + 13.7) : .5;
+          vec3 leafPerturb = vec3(
+            (lf1a - .5) * .68 * leafFade1 + (lf2a - .5) * .36 * leafFade2,
+            ((lf1a + lf1b) * .5 - .5) * .42 * leafFade1 + (lf2b - .5) * .22 * leafFade2,
+            (lf1b - .5) * .68 * leafFade1 + (lf2b - .5) * .36 * leafFade2
+          );
+          vec3 baseLeafN = mix(n, crownN, .78);
+          baseLeafN = dot(baseLeafN, baseLeafN) > 1e-4 ? normalize(baseLeafN) : crownN;
+          // |leafPerturb * .82| <= 0.66 < 1.0 while |baseLeafN| == 1.0 => strictly non-zero, 100% NaN-proof
+          leafN = normalize(baseLeafN + leafPerturb * .82);
+
+          // Dappled canopy leaf-pocket occlusion (cool-olive pockets -> sunlit warm tips)
+          float leafCluster = mix(.5, lf1a * .65 + lf1b * .35, leafFade1);
+          float leafMicro = mix(.5, lf2a * .60 + lf2b * .40, leafFade2);
+          float leafDensity = leafCluster * .72 + leafMicro * .28;
+          float pocketShade = mix(.68, 1.16, clamp(leafDensity * .74 + vLocalY * .34 - .06, 0., 1.));
+          alb *= mix(1., pocketShade, 1. - uTreeFarness * .45);
+          vec3 coolPocketTint = vec3(.86, .98, .92);
+          vec3 warmTipTint = ${mode === 'sakura'
+            ? 'mix(vec3(1.10, 1.06, .84), vec3(1.06, 1.00, 1.02), smoothstep(.05, .75, uSpring))'
+            : 'vec3(1.10, 1.06, .84)'};
+          alb *= mix(coolPocketTint, warmTipTint, smoothstep(.38, .88, leafDensity * .60 + vLocalY * .55));
+        }
+
         // Vertical canopy self-occlusion gives stacked forest hills rich 3D depth separation.
         float vertOcc = vPart < .5
           ? mix(.56, 1., smoothstep(0., .95, vLocalY))
@@ -2214,38 +2286,40 @@ export function createVoxelForest(
         float treeSnowCov = 0.;
         if (uSnow > .001 && vPart < .5 && uVoxelSnowEnable < .5) {
           float mottle = vnoise(vWorld.xz * .018) * .62 + vnoise(vWorld.xz * .095 + 17.3) * .38;
-          float rawS = snowCoverFrom(n, vWorld, 0., mottle);
+          float rawS = snowCoverFrom(leafN, vWorld, 0., mottle);
           float speciesKeep = mix(.34, .68, vDeciduous);
           float farAtten = mix(.85, .52, uTreeFarness);
-          float crownTop = smoothstep(.42, .95, vLocalY) * step(.70, n.y);
+          float crownTop = smoothstep(.42, .95, vLocalY) * step(.70, leafN.y);
           treeSnowCov = rawS * speciesKeep * farAtten * crownTop;
           if (treeSnowCov > .01) alb = snowMixAlbedo(alb, vWorld, treeSnowCov);
         }
 
-        // Soften harsh 90-deg compass faceK waffle on distant tree crowns while keeping crisp near facets.
-        if (uTreeFarness > .01 && vPart < .5 && abs(nLoc.y) < .5) {
-          float sunT = max(dot(n, uSunDir), 0.) * sh;
-          float fK = abs(nLoc.x) > .5 ? .86 : .74;
-          float appliedK = mix(1., fK, .65 * (1. - .60 * sunT));
-          float targetK = mix(1., .88, .50 * (1. - .60 * sunT));
-          alb *= mix(1., targetK / appliedK, uTreeFarness * .80);
-        }
+        // Disable dark voxel block seams & hard compass cube faceK waffle on foliage (vPart < 0.5);
+        // bark (vPart >= 0.5) keeps subtle organic texture via uVoxelSeamStrength * step(.5, vPart).
+        float barkSeamMask = step(.5, vPart);
+        vec2 shadeVoxUv = mix(floor(vVoxel.xy) + vec2(.5), vVoxel.xy, barkSeamMask);
+        vec2 shadeFwv = mix(max(fwv, vec2(.55)), fwv, barkSeamMask);
+        float shadeFw = mix(max(fw, .65), fw, barkSeamMask);
+        vec3 shadeN = vPart < .5 ? leafN : n;
+        vec3 shadeNLoc = vPart < .5 ? vec3(0., 1., 0.) : nLoc;
+        // Soften 4-neighbor cube-corner AO on foliage so concave 90-deg horizontal step creases dissolve organically
+        float foliageAo = vPart < .5 ? mix(1.0, vVoxel.z, .30) : vVoxel.z;
 
         vec3 col = shadeVoxelSurfaceSnow(
           alb,
           vWorld,
-          n,
-          nLoc,
-          vVoxel.xy,
-          vVoxel.z,
+          shadeN,
+          shadeNLoc,
+          shadeVoxUv,
+          foliageAo,
           0.,
           sh,
-          fw,
-          fwv,
+          shadeFw,
+          shadeFwv,
           treeSnowCov
         );
 
-        // Subtle sunlit leaf backlit translucency; spring sakura blossoms gain luminous backlit pearl-pink glow
+        // Enriched golden-hour backlit subsurface leaf translucency + warm rim grazing light
         if (vPart < .5) {
           vec3 viewDelta = cameraPosition - vWorld;
           vec3 viewDir = viewDelta / max(length(viewDelta), 1e-4);
@@ -2253,13 +2327,17 @@ export function createVoxelForest(
           float back = backDot * backDot * backDot;
           float crownThin = smoothstep(.18, .92, vLocalY);
           float trans = hazeTransmittance(vWorld) * valleyMistTransmittance(vWorld);
+          float goldenSun = smoothstep(-.03, .08, uSunDir.y) * (1. - smoothstep(.18, .55, uSunDir.y));
+          float rimBase = max(1.0 - abs(dot(viewDir, leafN)), 0.0);
+          float leafRim = rimBase > 1e-4 ? pow(max(rimBase, 1e-4), 2.5) : 0.;
+          float rimSunAlign = .28 + .72 * backDot * .75 + .25 * max(dot(leafN, uSunDir), 0.);
+          float rimGate = smoothstep(.22, .94, vLocalY) * (.32 + .68 * sh) * (1. - uCity * .85) * (1. - uSnow * .75 * vDeciduous);
           ${mode === 'sakura'
             ? `float springSss = smoothstep(.05, .75, uSpring);
-          vec3 sssTint = mix(vec3(.92, 1.15, .44), vec3(1.12, .93, 1.00), springSss);
-          float rimDot = max(0., 1. - abs(dot(viewDir, n)));
-          float petalRim = rimDot * rimDot * smoothstep(.42, .96, vLocalY) * springSss * (.35 + .65 * backDot);
-          float sssVis = (.25 + .75 * sh) * (.42 + .28 * uSummer + .18 * springSss) * (1. - uSnow * .80 * vDeciduous);
-          vec3 dayBacklit = uSunLight * alb * sssTint * (back * crownThin * .42 + petalRim * .16) * sssVis;
+          vec3 sssTint = mix(mix(vec3(.96, 1.18, .42), vec3(1.22, 1.04, .36), goldenSun), vec3(1.12, .93, 1.00), springSss);
+          float petalRim = leafRim * smoothstep(.38, .96, vLocalY) * mix(.45 + .55 * goldenSun, 1.0, springSss) * (.35 + .65 * backDot);
+          float sssVis = (.28 + .72 * sh) * (.46 + .28 * uSummer + .18 * springSss + .18 * goldenSun) * (1. - uSnow * .80 * vDeciduous);
+          vec3 dayBacklit = uSunLight * alb * sssTint * (back * crownThin * .48 + petalRim * (.22 + .14 * goldenSun)) * sssVis;
           col += dayBacklit * trans;
           // Soft highlight shoulder keeps midday backlit sakura luminous pearl-pink without exceeding the 1.05 bloom threshold.
           float sakLuma = dot(col, vec3(.2126, .7152, .0722));
@@ -2271,10 +2349,16 @@ export function createVoxelForest(
           float yozakura = springSss * smoothstep(.18, .85, uCity) * (1. - smoothstep(.12, .88, vLocalY)) * (1. - uSnow * .85);
           vec3 uplight = alb * vec3(.34, .18, .16) * yozakura * (1. - .68 * uTreeFarness);
           col += uplight * trans;`
-            : `vec3 sssTint = vec3(.92, 1.16, .42);
-          float sssVis = (.25 + .75 * sh) * (.42 + .28 * uSummer) * (1. - uSnow * .80 * vDeciduous);
-          vec3 backlit = uSunLight * alb * sssTint * back * crownThin * sssVis * .52;
-          col += backlit * trans;`}
+            : `vec3 sssTint = mix(vec3(.96, 1.18, .42), vec3(1.22, 1.04, .36), goldenSun);
+          float sssVis = (.28 + .72 * sh) * (.48 + .28 * uSummer + .22 * goldenSun) * (1. - uSnow * .80 * vDeciduous);
+          vec3 backlit = uSunLight * alb * sssTint * back * crownThin * sssVis * .62;
+          vec3 rimGlow = uSunLight * mix(alb, alb * vec3(1.18, 1.12, .52), .65) * leafRim * rimSunAlign * rimGate * (.18 + .26 * goldenSun);
+          col += (backlit + rimGlow) * trans;
+          float folLuma = dot(col, vec3(.2126, .7152, .0722));
+          if (folLuma > .92) {
+            float softFol = .92 + (.12 * (folLuma - .92)) / (.12 + (folLuma - .92));
+            col *= softFol / max(folLuma, 1e-4);
+          }`}
         }
 
         gl_FragColor = vec4(col, 1.);
@@ -2304,9 +2388,12 @@ export function createVoxelForest(
       sc.y *= grow;
       vec2 xzAspect = aspectScaleXZ(iShape.z);
       vec3 p = vec3(position.x * sc.x * xzAspect.x, position.y * sc.y, position.z * sc.x * xzAspect.y);
+      vec3 lobeScale = vec3(clamp(sc.x, .65, 1.45), clamp(sc.y, .65, 1.45), clamp(sc.x, .65, 1.45)) * grow;
+      p += organicCanopyLobe(position, aLocalY, aPart, iShape.y, uTreeFarness) * lobeScale;
       p.xz = rot90XZ(p.xz, iShape.x);
       float swayMask = smoothstep(.6, 8., p.y) * step(aPart, 1.5);
-      p.x += sin(uTime * 1.35 + iPos.x * .07 + iShape.y * 6.283) * .06 * swayMask;
+      p.x += sin(mod(uTime, 6283.1853) * 1.35 + iPos.x * .07 + iShape.y * 6.283) * .06 * swayMask;
+      p += organicLeafFlutter(position, aLocalY, aPart, iPos.xz, uTreeFarness, .06) * grow;
       vec3 wp = iPos + p;
       gl_Position = projectionMatrix * viewMatrix * (modelMatrix * vec4(wp, 1.));
     }

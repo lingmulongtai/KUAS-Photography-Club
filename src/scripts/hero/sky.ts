@@ -93,10 +93,32 @@ export function buildSkyDome(env: Env) {
         // (the main sky pass renders the 0.4x volumetric aurora mesh separately).
         if (uAurora > .001 && uReflectPass > .5) c += auroraReflectionGlow(dir, uTime);
 
-        // sun disc
+        // Multi-layer photographic sun: limb-darkened white-hot AgX core, creamy tight corona,
+        // broad golden-apricot Mie aureole, and horizon sunset glow ribbon (attenuated in water reflections).
         float cosA = dot(dir, uSunDir);
-        float sunR = .0072;
-        c += uSunLight * smoothstep(cos(sunR * 1.25), cos(sunR), cosA) * 7.5;
+        float sunAng = acos(clamp(cosA, -1.0, 1.0));
+        float lowSun = 1.0 - smoothstep(0.02, 0.24, uSunDir.y);
+        float sunVis = smoothstep(-0.04, 0.03, uSunDir.y);
+        float sunPeak = max(uSunLight.r, max(uSunLight.g, uSunLight.b));
+        if (sunVis > 0.001 && sunPeak > 0.001) {
+          float sunPresence = smoothstep(0.02, 0.45, sunPeak);
+          float reflAtten = mix(1.0, 0.42, uReflectPass);
+          float sunR = mix(0.0086, 0.0130, lowSun);
+          float discT = clamp(sunAng / sunR, 0.0, 1.0);
+          float limb = discT < 0.9999 ? pow(max(1.0 - discT * discT, 0.0), 0.32) : 0.0;
+          float discMask = 1.0 - smoothstep(0.92, 1.18, sunAng / sunR);
+          vec3 coreCol = mix(uSunLight, vec3(1.0, 0.97, 0.91) * max(uSunLight.r, 1.2), 0.55 + 0.30 * limb);
+          vec3 sunDisc = coreCol * (discMask * (0.35 + 0.65 * limb) * mix(10.5, 16.0, lowSun) * sunPresence);
+          vec3 coronaCol = mix(uSunLight, vec3(1.0, 0.80, 0.46) * sunPeak, 0.45 * lowSun);
+          float tightCorona = exp(-sunAng * mix(50.0, 28.0, lowSun)) * mix(0.55, 1.35, lowSun);
+          vec3 aureoleCol = mix(uSunLight, vec3(1.0, 0.72, 0.38) * sunPeak, 0.55 * lowSun);
+          float broadAureole = exp(-sunAng * mix(10.5, 5.2, lowSun)) * mix(0.14, 0.42, lowSun);
+          float cPos = max(cosA, 0.0);
+          float cPow5 = cPos * cPos;
+          cPow5 = cPow5 * cPow5 * cPos;
+          float horRibbon = exp(-abs(dir.y - max(uSunDir.y, 0.0)) * 10.5) * cPow5 * lowSun * 0.28;
+          c += (sunDisc + coronaCol * tightCorona + aureoleCol * (broadAureole + horRibbon)) * (sunVis * reflAtten);
+        }
 
         // moon: a sphere lit by the sun, reddened optically near the horizon
         vec3 m = normalize(uMoonDir);
