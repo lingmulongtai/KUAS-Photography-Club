@@ -901,21 +901,30 @@ const FinishShader = {
           if (vis > 0.004) {
             vec2 d = (vUv - uSunUv) * vec2(uStarburstAspect, 1.0);
             float r = length(d);
-            if (r < 0.78) {
+            if (r < 0.92) {
               float ang = atan(d.y, d.x) - uSunRot;
               float golden = 1.0 - smoothstep(0.06, 0.34, uSunDirY);
+              float outerFade = 1.0 - smoothstep(0.68, 0.92, r);
 
+              // Natural wide-aperture cinema solar veiling glare + golden edge-wrap bloom (0 extra samplers)
+              float coreGlow = exp(-r * 24.0) * mix(0.52, 0.88, golden);
+              float edgeHalo = exp(-r * 6.4) * mix(0.24, 0.56, golden);
+              float veilGlare = exp(-r * 2.2) * mix(0.06, 0.22, golden) * outerFade;
+
+              // Restrained 8-point aperture diffraction spikes: whisper-subtle at default open aperture,
+              // expanding smoothly to crisp f/16 sunstars when stopped down in Pro Viewfinder
+              float spikeGain = mix(0.08, 1.0, smoothstep(1.12, 2.25, uSunIntensity));
               float c4 = abs(cos(ang * 4.0));
               float c4Sub = abs(cos((ang + 0.39269908) * 4.0));
               float sharpMain = mix(42.0, 290.0, smoothstep(0.0, 0.20, r));
               float sharpSub = mix(52.0, 320.0, smoothstep(0.0, 0.15, r));
-              float mainRay = pow(c4, sharpMain);
-              float subRay = pow(c4Sub, sharpSub);
+              float mainRay = c4 > 1e-4 ? pow(c4, sharpMain) : 0.0;
+              float subRay = c4Sub > 1e-4 ? pow(c4Sub, sharpSub) : 0.0;
 
-              float lenMain = mix(0.45, 0.58, golden);
-              float lenSub = mix(0.22, 0.31, golden);
-              float fallMain = (1.0 - smoothstep(0.0, lenMain, r)) / (1.0 + r * 14.0 + r * r * 46.0);
-              float fallSub = (1.0 - smoothstep(0.0, lenSub, r)) / (1.0 + r * 18.0 + r * r * 64.0);
+              float lenMain = mix(0.18, 0.52, spikeGain);
+              float lenSub = mix(0.10, 0.28, spikeGain);
+              float fallMain = (1.0 - smoothstep(0.0, lenMain, r)) / (1.0 + r * 16.0 + r * r * 54.0);
+              float fallSub = (1.0 - smoothstep(0.0, lenSub, r)) / (1.0 + r * 20.0 + r * r * 72.0);
 
               float prismWave = sin(r * 46.0 - 1.2);
               vec3 prismTint = vec3(
@@ -924,17 +933,20 @@ const FinishShader = {
                 1.0 - 0.20 * prismWave * smoothstep(0.03, 0.16, r)
               );
 
-              float core = exp(-r * 36.0) * 0.52 + exp(-r * 12.0) * 0.12;
-              float rayEnergy = mainRay * fallMain * 2.65 + subRay * fallSub * 0.90;
+              float rayEnergy = (mainRay * fallMain * 2.25 + subRay * fallSub * 0.75) * spikeGain;
 
               vec3 baseHue = mix(
                 max(probe.rgb, vec3(0.85, 0.80, 0.72)),
-                vec3(1.0, 0.80, 0.52),
-                golden * 0.45
+                vec3(1.0, 0.78, 0.44),
+                golden * 0.62
               );
-              float intensity = vis * mix(1.08, 1.42, golden) * uSunIntensity;
-              vec3 sunStar = baseHue * (rayEnergy * prismTint + core) * intensity;
-              sbRgb += clamp(sunStar, 0.0, 14.0);
+              vec3 coreCol = mix(baseHue, vec3(1.0, 0.95, 0.84), 0.58);
+              vec3 veilCol = mix(baseHue, vec3(1.0, 0.68, 0.34), golden * 0.45);
+              float glareScale = clamp(0.78 + 0.22 * uSunIntensity, 0.85, 1.22);
+              vec3 opticalGlare = (coreCol * coreGlow + baseHue * edgeHalo + veilCol * veilGlare)
+                * (vis * mix(0.95, 1.24, golden) * glareScale);
+              vec3 sunSpikes = baseHue * (rayEnergy * prismTint) * (vis * mix(1.02, 1.32, golden) * uSunIntensity);
+              sbRgb += clamp(opticalGlare + sunSpikes, 0.0, 14.0);
             }
           }
         }
