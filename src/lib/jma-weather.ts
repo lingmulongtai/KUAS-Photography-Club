@@ -11,6 +11,7 @@ export interface LiveKyotoWeather {
   snowIntensity: number;
   tempC: number | null;
   humidityPct: number | null;
+  pressureHpa?: number | null;
   windMs: number | null;
   windFromDeg: number | null;
   precip1hMm: number | null;
@@ -30,6 +31,7 @@ export interface JmaAmedasObservation {
   observedAt: string;
   tempC: number | null;
   humidityPct: number | null;
+  pressureHpa?: number | null;
   windMs: number | null;
   windFromDeg: number | null;
   precip1hMm: number | null;
@@ -174,16 +176,27 @@ export function parseJmaAmedasPoint(raw: unknown): JmaAmedasObservation | null {
     const [tsKey, row] = entries[i] as [string, Record<string, unknown>];
     const tempC = readQualityZero(row.temp);
     const humidityPct = readQualityZero(row.humidity);
+    const pressureHpa = readQualityZero(row.normalPressure) ?? readQualityZero(row.pressure);
     const windMs = readQualityZero(row.wind);
     const dirCode = readQualityZero(row.windDirection);
     const precip1hMm = readQualityZero(row.precipitation1h);
     const snowCm = readQualityZero(row.snow);
-    if (tempC === null && humidityPct === null && windMs === null && precip1hMm === null && snowCm === null) continue;
+    if (
+      tempC === null &&
+      humidityPct === null &&
+      pressureHpa === null &&
+      windMs === null &&
+      precip1hMm === null &&
+      snowCm === null
+    ) {
+      continue;
+    }
     const windFromDeg = dirCode !== null && dirCode >= 1 && dirCode <= 16 ? (dirCode % 16) * 22.5 : null;
     return {
       observedAt: formatAmedasTimestamp(tsKey),
       tempC,
       humidityPct,
+      pressureHpa,
       windMs,
       windFromDeg,
       precip1hMm,
@@ -249,6 +262,7 @@ export function buildLiveKyotoWeather(
     snowIntensity,
     tempC: amedas?.tempC ?? null,
     humidityPct: amedas?.humidityPct ?? null,
+    pressureHpa: amedas?.pressureHpa ?? null,
     windMs: amedas?.windMs ?? null,
     windFromDeg: amedas?.windFromDeg ?? null,
     precip1hMm: amedas?.precip1hMm ?? null,

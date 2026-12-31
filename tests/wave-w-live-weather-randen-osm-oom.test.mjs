@@ -250,11 +250,12 @@ test('Wave W winter snowy-road tire ruts, cumulus cell lifecycle (uWind / K) & c
 
   const cloudsV2Fs = fs.readFileSync(path.resolve('src/scripts/hero/clouds-v2-shader.ts'), 'utf8');
   const lifeBlock = cloudsV2Fs.slice(cloudsV2Fs.indexOf('cumulusCellLife'), cloudsV2Fs.indexOf('float densityV2'));
-  assert.match(lifeBlock, /dot\(uWind \/ K, wDir\)/, 'cumulusCellLife must project metric uWind / K onto uWindDir');
-  assert.doesNotMatch(lifeBlock, /\buTime\b/, 'cumulusCellLife must use cloud-clock uWind so reducedMotion/World Freeze pause cleanly');
-  assert.match(cloudsV2Fs, /float widthLife = smoothstep\(\.02, \.45, cellGrowth\);/);
-  assert.match(cloudsV2Fs, /float topLife = smoothstep\(\.18, \.92, cellGrowth\);/);
-  assert.match(cloudsV2Fs, /effCol\.r = min\(col\.r, col\.r \* mix\(1\., mix\(\.24, 1\., topLife\), lifeW\)\);/);
+  assert.match(lifeBlock, /mod\(uConvectPhase \* \.0055, 4000\.0\)/, 'cumulusCellLife must run off independent uConvectPhase');
+  assert.doesNotMatch(lifeBlock, /\buTime\b/, 'cumulusCellLife must use uConvectPhase so reducedMotion/World Freeze pause cleanly');
+  assert.match(cloudsV2Fs, /float effGrowth = clamp\(cellGrowth \+ formBias \* \.28 \* smoothstep\(\.02, \.38, cellGrowth \+ \.24\), 0\., 1\.\);/);
+  assert.match(cloudsV2Fs, /float widthLife = smoothstep\(\.04, \.46, effGrowth\);/);
+  assert.match(cloudsV2Fs, /float topLife = clamp\(smoothstep\(\.16, \.92, effGrowth\) \* vertGrowth, 0\., 1\.\);/);
+  assert.match(cloudsV2Fs, /effCol\.r = min\(col\.r, col\.r \* mix\(1\., mix\(\.20, 1\., topLife\), lifeW\)\);/);
   assertNoInvertedNumericSmoothstep(cloudsV2Fs, 'clouds-v2-shader.ts');
 
   const sunRaysSrc = fs.readFileSync(path.resolve('src/scripts/hero/sun-rays.ts'), 'utf8');

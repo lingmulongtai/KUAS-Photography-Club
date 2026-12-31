@@ -952,6 +952,38 @@ const kuasGalleryHref =
         </div>
       </div>
       <p class="live-weather-meta" data-live-weather-meta hidden></p>
+      <details class="sky-atmo" data-atmo-control>
+        <summary class="sky-atmo-summary">
+          <span class="sky-atmo-title" data-atmo-title>{en ? 'Atmosphere' : '大気'}</span>
+          <span class="sky-atmo-readout num" data-atmo-readout>—</span>
+        </summary>
+        <div class="sky-atmo-body">
+          <div class="sky-atmo-row">
+            <label for="sky-atmo-pressure" data-atmo-label="pressure">{en ? 'Pressure' : '気圧'}</label>
+            <span class="num" data-atmo-val="pressure">1015 hPa</span>
+            <input id="sky-atmo-pressure" type="range" min="988" max="1034" step="1" value="1015" data-atmo-input="pressure" disabled />
+          </div>
+          <div class="sky-atmo-row">
+            <label for="sky-atmo-humidity" data-atmo-label="humidity">{en ? 'Humidity' : '湿度'}</label>
+            <span class="num" data-atmo-val="humidity">60%</span>
+            <input id="sky-atmo-humidity" type="range" min="25" max="96" step="1" value="60" data-atmo-input="humidity" disabled />
+          </div>
+          <div class="sky-atmo-row">
+            <label for="sky-atmo-wind-speed" data-atmo-label="windMs">{en ? 'Wind' : '風速'}</label>
+            <span class="num" data-atmo-val="windMs">2.8 m/s</span>
+            <input id="sky-atmo-wind-speed" type="range" min="0" max="12" step="0.2" value="2.8" data-atmo-input="windMs" disabled />
+          </div>
+          <div class="sky-atmo-row">
+            <label for="sky-atmo-wind-dir" data-atmo-label="windFromDeg">{en ? 'Direction' : '風向'}</label>
+            <span class="num" data-atmo-val="windFromDeg">{en ? 'W 270°' : '西 270°'}</span>
+            <input id="sky-atmo-wind-dir" type="range" min="0" max="355" step="5" value="270" data-atmo-input="windFromDeg" disabled />
+          </div>
+          <div class="sky-atmo-foot">
+            <span class="sky-atmo-hint" data-atmo-hint>{en ? 'Auto-simulating wind, pressure & clouds' : '風・気圧・湿度を自動シミュレーション中'}</span>
+            <button type="button" class="sky-atmo-reset" data-atmo-reset hidden>{en ? 'Auto' : '自動'}</button>
+          </div>
+        </div>
+      </details>
       <div class="sky-film" data-film-control>
         <span class="sky-film-label">{en ? 'Film' : 'フィルム'}</span>
         <div class="sky-film-pills" role="group" aria-label={en ? 'Film look' : 'フィルム表現'}>
@@ -1908,6 +1940,30 @@ const kuasGalleryHref =
   .sky-weather-pills button[aria-pressed='true'] { background: var(--sketch-active-bg); border-color: var(--sketch-accent); color: var(--sketch-accent); }
   .sky-weather-pills button:disabled { opacity: .45; cursor: default; }
   .sky-weather-pills button:focus-visible { outline: 2.5px solid var(--sketch-accent); outline-offset: 2px; }
+  .sky-atmo { margin-top: 4px; padding-top: 5px; border-top: 1.5px dashed color-mix(in srgb, var(--sketch-stroke) 32%, transparent); font-size: 11px; color: var(--sketch-ink); }
+  .sky-atmo-summary { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 20px; list-style: none; cursor: pointer; user-select: none; }
+  .sky-atmo-summary::-webkit-details-marker { display: none; }
+  .sky-atmo-summary:focus-visible { outline: 2px solid var(--sketch-accent); outline-offset: 2px; border-radius: 4px; }
+  .sky-atmo-title { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 11px; font-weight: 600; color: var(--sketch-ink); }
+  .sky-atmo-title::before { content: '▸'; font-size: 9px; line-height: 1; color: var(--sketch-muted); transition: transform .16s ease, color .16s ease; }
+  .sky-atmo[open] .sky-atmo-title::before { transform: rotate(90deg); color: var(--sketch-accent); }
+  .sky-atmo[data-atmo-manual='true'] .sky-atmo-title { color: var(--sketch-accent); }
+  .sky-atmo-readout { flex: 1; min-width: 0; font-size: 10px; font-weight: 600; color: var(--sketch-muted); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sky-atmo[data-atmo-manual='true'] .sky-atmo-readout { color: var(--sketch-accent); }
+  .sky-atmo-body { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; padding-top: 5px; border-top: 1px dotted color-mix(in srgb, var(--sketch-stroke) 26%, transparent); }
+  .sky-atmo-row { display: grid; grid-template-columns: 1fr auto; gap: 1px 8px; align-items: center; }
+  .sky-atmo-row label { font-size: 10.5px; font-weight: 600; color: var(--sketch-ink); }
+  .sky-atmo-row > span { font-size: 10.5px; font-weight: 700; color: var(--sketch-accent); text-align: right; }
+  .sky-atmo-row input { grid-column: 1 / -1; width: 100%; height: 16px; margin: 0; accent-color: var(--sketch-accent); cursor: pointer; color-scheme: light; }
+  .sky-atmo-row input:disabled { opacity: .45; cursor: default; }
+  :global(:root[data-theme='dark']) .sky-atmo-row input,
+  :global(:root[data-theme='black']) .sky-atmo-row input { color-scheme: dark; }
+  .sky-atmo-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 1px; }
+  .sky-atmo-hint { flex: 1; min-width: 0; font-size: 9.5px; line-height: 1.3; color: var(--sketch-muted); }
+  .sky-atmo-reset { appearance: none; flex: none; min-height: 22px; padding: 2px 8px; border: 1.5px solid var(--sketch-accent); border-radius: var(--sketch-radius-chip); background: var(--sketch-active-bg); color: var(--sketch-accent); font: 700 10px/1.1 var(--body); cursor: pointer; touch-action: manipulation; transition: background-color .16s, border-color .16s; }
+  .sky-atmo-reset:hover { background: var(--sketch-fill-hover); }
+  .sky-atmo-reset:focus-visible { outline: 2px solid var(--sketch-accent); outline-offset: 2px; }
+  .sky-atmo-reset[hidden] { display: none; }
   .sky-quality, .sky-sound, .sky-arrival { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; padding-top: 5px; border-top: 1.5px dashed color-mix(in srgb, var(--sketch-stroke) 32%, transparent); font-size: 11px; font-weight: 600; color: var(--sketch-ink); }
   .sky-quality-label, .sky-sound-label, .sky-arrival-label { flex: none; }
   .quality-select {
@@ -2299,6 +2355,7 @@ const kuasGalleryHref =
   .no-3d .views, .no-3d .spot-nav { display: none; }
   .no-3d .time-control, .no-3d .season-picker, .no-3d .season-pills { display: none; }
   .no-3d .sky-weather { display: none; }
+  .no-3d .sky-atmo { display: none; }
   .no-3d .sky-quality, .no-3d .sky-sound, .no-3d .sky-arrival, .no-3d .sky-film { display: none; }
   .no-3d .camera-toggle, .no-3d .camera-viewfinder { display: none; }
   .no-3d .sky-date-picker, .no-3d .sky-mode-row { display: none; }
@@ -4163,6 +4220,10 @@ const kuasGalleryHref =
     .hero.is-sky-open .sky-chip .sky-weather-pills { gap: 4px; }
     .hero.is-sky-open .sky-chip .sky-weather-pills button { min-height: 31px; padding: 3px 4px; font-size: 11px; }
     :global(html[lang='en']) .hero.is-sky-open .sky-chip .sky-weather-pills button { font-size: 10px; }
+    .hero.is-sky-open .sky-chip .sky-atmo { margin-top: 6px; padding-top: 6px; }
+    .hero.is-sky-open .sky-chip .sky-atmo-summary { min-height: 24px; }
+    .hero.is-sky-open .sky-chip .sky-atmo-row input { height: 22px; }
+    .hero.is-sky-open .sky-chip .sky-atmo-reset { min-height: 26px; padding: 3px 10px; }
     .hero.is-sky-open .sky-chip .sky-quality,
     .hero.is-sky-open .sky-chip .sky-sound,
     .hero.is-sky-open .sky-chip .sky-arrival { margin-top: 6px; padding-top: 6px; }

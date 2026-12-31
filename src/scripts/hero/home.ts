@@ -25,6 +25,12 @@ import {
   getAirlinerCameraHint,
 } from './flight-hud-viewfinder';
 import { parseWeatherChoice, WEATHER_STORAGE_KEY, type WeatherChoice } from './cloud-weather';
+import {
+  compassLabel,
+  formatAtmosphereSummary,
+  type AtmosphereOverride,
+  type AtmosphereSnapshot,
+} from './atmosphere-sim';
 import { parseSoundMode, SOUND_STORAGE_KEY, type SoundMode } from './sound-prefs';
 import type { TourRect } from './map-tour';
 import type { HeroTourHandle } from '../site-tour-runtime';
@@ -713,6 +719,7 @@ export async function startHome(driver?: SceneDriver) {
   const skyChip=hero.querySelector<HTMLElement>('.sky-chip')!;
   const skyClose=hero.querySelector<HTMLButtonElement>('.sky-close')!;
   let skyOpen = false;
+  let syncAtmosphereTelemetry = () => {};
   const setSkyOpen = (open: boolean) => {
     skyOpen = open;
     hero.classList.toggle('is-sky-open', skyOpen);
@@ -723,6 +730,7 @@ export async function startHome(driver?: SceneDriver) {
     if (skyOpen) {
       setLayersPanelOpen(false);
       if (hero.classList.contains('is-exploring') && syncPip?.getState().open) syncPip.close();
+      syncAtmosphereTelemetry();
       refreshCustomScrollbars(skyChip);
       requestAnimationFrame(() => refreshCustomScrollbars(skyChip));
     }
@@ -890,6 +898,36 @@ export async function startHome(driver?: SceneDriver) {
   const weatherGroup = hero.querySelector<HTMLElement>('.sky-weather-pills');
   const weatherButtons = Array.from(hero.querySelectorAll<HTMLButtonElement>('[data-weather-preset]'));
   const liveWeatherMeta = hero.querySelector<HTMLElement>('[data-live-weather-meta]');
+  const atmoControl = hero.querySelector<HTMLDetailsElement>('[data-atmo-control]');
+  const atmoTitle = hero.querySelector<HTMLElement>('[data-atmo-title]');
+  const atmoReadout = hero.querySelector<HTMLElement>('[data-atmo-readout]');
+  const atmoHint = hero.querySelector<HTMLElement>('[data-atmo-hint]');
+  const atmoResetBtn = hero.querySelector<HTMLButtonElement>('[data-atmo-reset]');
+  const atmoLabelEls = {
+    pressure: hero.querySelector<HTMLLabelElement>('[data-atmo-label="pressure"]'),
+    humidity: hero.querySelector<HTMLLabelElement>('[data-atmo-label="humidity"]'),
+    windMs: hero.querySelector<HTMLLabelElement>('[data-atmo-label="windMs"]'),
+    windFromDeg: hero.querySelector<HTMLLabelElement>('[data-atmo-label="windFromDeg"]'),
+  };
+  const atmoInputs = {
+    pressure: hero.querySelector<HTMLInputElement>('[data-atmo-input="pressure"]'),
+    humidity: hero.querySelector<HTMLInputElement>('[data-atmo-input="humidity"]'),
+    windMs: hero.querySelector<HTMLInputElement>('[data-atmo-input="windMs"]'),
+    windFromDeg: hero.querySelector<HTMLInputElement>('[data-atmo-input="windFromDeg"]'),
+  };
+  const atmoValEls = {
+    pressure: hero.querySelector<HTMLElement>('[data-atmo-val="pressure"]'),
+    humidity: hero.querySelector<HTMLElement>('[data-atmo-val="humidity"]'),
+    windMs: hero.querySelector<HTMLElement>('[data-atmo-val="windMs"]'),
+    windFromDeg: hero.querySelector<HTMLElement>('[data-atmo-val="windFromDeg"]'),
+  };
+  const atmoInputList = [
+    atmoInputs.pressure,
+    atmoInputs.humidity,
+    atmoInputs.windMs,
+    atmoInputs.windFromDeg,
+  ].filter((el): el is HTMLInputElement => Boolean(el));
+  let atmoOverride: AtmosphereOverride = {};
   let weatherChoice: WeatherChoice = 'auto';
   try {
     weatherChoice = parseWeatherChoice(sessionStorage.getItem(WEATHER_STORAGE_KEY));
@@ -3602,6 +3640,8 @@ export async function startHome(driver?: SceneDriver) {
           hero.classList.remove('is-finishing-3d');
           hero.classList.add('is-ready'); spotSelect.disabled=false;exploreToggle.disabled=false;if(atlasToggle)atlasToggle.disabled=false;exploreHelp.disabled=false;timeSlider.disabled=false;skyToggle.disabled=false;
           weatherButtons.forEach((b) => { b.disabled = false; });
+          atmoInputList.forEach((inp) => { inp.disabled = false; });
+          syncAtmosphereTelemetry();
           if (weatherChoice === 'live' && liveWeatherState === 'off') void fetchAndApplyLiveWeather();
           if (cinemaToggle) cinemaToggle.disabled = false;
           if (minimalToggle) minimalToggle.disabled = false;
@@ -4335,6 +4375,7 @@ export async function startHome(driver?: SceneDriver) {
     if (sceneReady && demo) describeView(demo.mode, viewArrived);
     showTimeStatus(shown());
     syncLiveWeatherUi();
+    syncAtmosphereUiLabels();
     syncQualityUi();
     syncSoundUi();
     syncArrivalUi();
@@ -4374,6 +4415,7 @@ export async function startHome(driver?: SceneDriver) {
     seasonPills.forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.seasonPill===value)));
     seasonCustom.sync();
     demo?.setSeason(value);
+    syncAtmosphereTelemetry();
   };
   seasonSelect.addEventListener('change',()=>applySeason(seasonSelect.value as Season));
   seasonPills.forEach(btn=>btn.addEventListener('click', (e) => {
@@ -4438,6 +4480,9 @@ export async function startHome(driver?: SceneDriver) {
       if (liveWeather.tempC !== null) parts.push(en ? `${liveWeather.tempC.toFixed(1)}°C` : `${liveWeather.tempC.toFixed(1)}℃`);
       if (liveWeather.windMs !== null) parts.push(en ? `${liveWeather.windMs.toFixed(1)}m/s` : `風 ${liveWeather.windMs.toFixed(1)}m/s`);
       if (liveWeather.humidityPct !== null) parts.push(`${Math.round(liveWeather.humidityPct)}%`);
+      if (liveWeather.pressureHpa !== null && liveWeather.pressureHpa !== undefined) {
+        parts.push(`${Math.round(liveWeather.pressureHpa)}hPa`);
+      }
       parts.push(liveWeather.source === 'open-meteo' ? 'Open-Meteo' : (en ? 'JMA' : '気象庁'));
       liveWeatherMeta.hidden = false;
       liveWeatherMeta.textContent = parts.join(' · ');
@@ -4478,12 +4523,120 @@ export async function startHome(driver?: SceneDriver) {
       window.clearTimeout(timer);
       if (liveWeatherAbort === ctrl) liveWeatherAbort = null;
       syncLiveWeatherUi();
+      syncAtmosphereTelemetry();
       invalidateStage?.();
     }
   };
+  const hasAtmoOverride = () =>
+    atmoOverride.pressureHpa != null ||
+    atmoOverride.humidityPct != null ||
+    atmoOverride.windMs != null ||
+    atmoOverride.windFromDeg != null;
+  const formatAtmoWindDir = (deg: number) => {
+    const wrapped = ((Math.round(deg) % 360) + 360) % 360;
+    return `${compassLabel(wrapped, en)} ${wrapped}°`;
+  };
+  const renderAtmosphereSnapshot = (snap: AtmosphereSnapshot | null, forceInputs = false) => {
+    const manual = Boolean(snap?.isManual || hasAtmoOverride());
+    if (atmoControl) atmoControl.dataset.atmoManual = manual ? 'true' : 'false';
+    if (atmoResetBtn) atmoResetBtn.hidden = !manual;
+    if (atmoHint) {
+      atmoHint.textContent = manual
+        ? (en ? 'Manual atmosphere override active' : '大気パラメータを手動調整中')
+        : (en ? 'Auto-simulating wind, pressure & clouds' : '風・気圧・湿度を自動シミュレーション中');
+    }
+    if (!snap) return;
+    if (atmoReadout) atmoReadout.textContent = formatAtmosphereSummary(snap, en);
+    const p = atmoOverride.pressureHpa ?? snap.pressureHpa;
+    const h = atmoOverride.humidityPct ?? snap.humidityPct;
+    const w = atmoOverride.windMs ?? snap.windMs;
+    const d = atmoOverride.windFromDeg ?? snap.windFromDeg;
+    if (atmoValEls.pressure) atmoValEls.pressure.textContent = `${Math.round(p)} hPa`;
+    if (atmoValEls.humidity) atmoValEls.humidity.textContent = `${Math.round(h)}%`;
+    if (atmoValEls.windMs) atmoValEls.windMs.textContent = `${w.toFixed(1)} m/s`;
+    if (atmoValEls.windFromDeg) atmoValEls.windFromDeg.textContent = formatAtmoWindDir(d);
+    if (atmoInputs.pressure && (forceInputs || (atmoOverride.pressureHpa == null && document.activeElement !== atmoInputs.pressure))) {
+      atmoInputs.pressure.value = String(Math.round(Math.max(988, Math.min(1034, p))));
+    }
+    if (atmoInputs.humidity && (forceInputs || (atmoOverride.humidityPct == null && document.activeElement !== atmoInputs.humidity))) {
+      atmoInputs.humidity.value = String(Math.round(Math.max(25, Math.min(96, h))));
+    }
+    if (atmoInputs.windMs && (forceInputs || (atmoOverride.windMs == null && document.activeElement !== atmoInputs.windMs))) {
+      atmoInputs.windMs.value = (Math.round(Math.max(0, Math.min(12, w)) * 5) / 5).toFixed(1);
+    }
+    if (atmoInputs.windFromDeg && (forceInputs || (atmoOverride.windFromDeg == null && document.activeElement !== atmoInputs.windFromDeg))) {
+      const snappedDeg = (Math.round((((d % 360) + 360) % 360) / 5) * 5) % 360;
+      atmoInputs.windFromDeg.value = String(snappedDeg);
+    }
+  };
+  syncAtmosphereTelemetry = () => {
+    if (!demo) return;
+    renderAtmosphereSnapshot(demo.getAtmosphereTelemetry());
+  };
+  const syncAtmosphereUiLabels = () => {
+    if (atmoTitle) atmoTitle.textContent = en ? 'Atmosphere' : '大気';
+    if (atmoLabelEls.pressure) atmoLabelEls.pressure.textContent = en ? 'Pressure' : '気圧';
+    if (atmoLabelEls.humidity) atmoLabelEls.humidity.textContent = en ? 'Humidity' : '湿度';
+    if (atmoLabelEls.windMs) atmoLabelEls.windMs.textContent = en ? 'Wind' : '風速';
+    if (atmoLabelEls.windFromDeg) atmoLabelEls.windFromDeg.textContent = en ? 'Direction' : '風向';
+    if (atmoResetBtn) atmoResetBtn.textContent = en ? 'Auto' : '自動';
+    if (demo) {
+      syncAtmosphereTelemetry();
+    } else {
+      renderAtmosphereSnapshot(null);
+      if (atmoValEls.windFromDeg && atmoInputs.windFromDeg) {
+        atmoValEls.windFromDeg.textContent = formatAtmoWindDir(Number(atmoInputs.windFromDeg.value));
+      }
+    }
+  };
+  const resetAtmosphereOverride = (invalidate = true) => {
+    atmoOverride = {};
+    demo?.setAtmosphereOverride(null);
+    if (demo) {
+      renderAtmosphereSnapshot(demo.getAtmosphereTelemetry(), true);
+    } else {
+      renderAtmosphereSnapshot(null, true);
+    }
+    if (invalidate) invalidateStage?.();
+  };
+  const onAtmoSliderInput = (kind: keyof typeof atmoInputs, input: HTMLInputElement) => {
+    const val = Number(input.value);
+    if (!Number.isFinite(val)) return;
+    if (kind === 'pressure') atmoOverride = { ...atmoOverride, pressureHpa: val };
+    else if (kind === 'humidity') atmoOverride = { ...atmoOverride, humidityPct: val };
+    else if (kind === 'windMs') atmoOverride = { ...atmoOverride, windMs: val };
+    else if (kind === 'windFromDeg') atmoOverride = { ...atmoOverride, windFromDeg: val };
+    demo?.setAtmosphereOverride(atmoOverride);
+    if (demo) {
+      renderAtmosphereSnapshot(demo.getAtmosphereTelemetry());
+    } else {
+      renderAtmosphereSnapshot(null);
+    }
+    invalidateStage?.();
+  };
+  atmoInputs.pressure?.addEventListener('input', () => onAtmoSliderInput('pressure', atmoInputs.pressure!));
+  atmoInputs.humidity?.addEventListener('input', () => onAtmoSliderInput('humidity', atmoInputs.humidity!));
+  atmoInputs.windMs?.addEventListener('input', () => onAtmoSliderInput('windMs', atmoInputs.windMs!));
+  atmoInputs.windFromDeg?.addEventListener('input', () => onAtmoSliderInput('windFromDeg', atmoInputs.windFromDeg!));
+  atmoResetBtn?.addEventListener('click', (e) => {
+    resetAtmosphereOverride(true);
+    if (birdActive && e.detail > 0) atmoResetBtn.blur();
+  });
+  atmoControl?.addEventListener('toggle', () => {
+    if (atmoControl.open) syncAtmosphereTelemetry();
+    refreshCustomScrollbars(skyChip);
+    requestAnimationFrame(() => refreshCustomScrollbars(skyChip));
+  });
+  window.setInterval(() => {
+    if (!demo || document.hidden || !skyOpen) return;
+    syncAtmosphereTelemetry();
+  }, 1000);
+  syncAtmosphereUiLabels();
+
   const applyWeatherChoice = (next: WeatherChoice) => {
     const normalized = parseWeatherChoice(next);
     if (normalized === 'live') {
+      resetAtmosphereOverride(false);
       weatherChoice = 'live';
       saveWeatherChoice('live');
       void fetchAndApplyLiveWeather();
@@ -4502,6 +4655,7 @@ export async function startHome(driver?: SceneDriver) {
     saveWeatherChoice(normalized);
     demo?.setWeatherPreset(normalized, null);
     syncLiveWeatherUi();
+    syncAtmosphereTelemetry();
     invalidateStage?.();
   };
   disableLiveWeather = () => {

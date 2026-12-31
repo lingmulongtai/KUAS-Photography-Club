@@ -70,6 +70,8 @@ export function buildClouds(
     uUseV2Noise: { value: false },
     uV2SunSteps: { value: currentTier >= 3 ? 5 : 4 },
     uWindDir: { value: new THREE.Vector2(1, 0) },
+    uConvectPhase: { value: 0 },
+    uAtmoThermo: { value: new THREE.Vector4(0, 1, 0.25, 0.3) },
     uSubpixelScale: { value: new THREE.Vector2(1, 1) },
     uSubpixelOffset: { value: new THREE.Vector2(0, 0) },
     uTemporalJitter: { value: 0 },
@@ -427,6 +429,10 @@ export function buildClouds(
   let shown = climate;
   let liveOverride: CloudWeather | null = null;
   let columnWeather = weather;
+  let lastBakedCover = weather.cover;
+  let lastBakedClear = weather.clear;
+  let dynamicBakeAccum = 0;
+  let dynamicBakeFirstAfterApply = true;
   let transition: {
     from: CloudWeather;
     to: CloudWeather;
@@ -438,7 +444,13 @@ export function buildClouds(
 
   const applyWeather = (next: CloudWeather, rebakeColumns = true) => {
     weather = next;
-    if (rebakeColumns) columnWeather = next;
+    if (rebakeColumns) {
+      columnWeather = next;
+      lastBakedCover = next.cover;
+      lastBakedClear = next.clear;
+      dynamicBakeAccum = 0;
+      dynamicBakeFirstAfterApply = true;
+    }
     uniforms.uCover.value = weather.cover;
     uniforms.uClear.value = weather.clear;
     uniforms.uStyle.value = weather.style;
@@ -462,6 +474,7 @@ export function buildClouds(
       offset: [weather.offset[0], weather.offset[1]] as const,
       wind: [weather.wind[0], weather.wind[1]] as const,
     };
+    dynamicBakeAccum = 0;
     transition = {
       from: start,
       to: target,
@@ -557,6 +570,81 @@ export function buildClouds(
     },
     setDepthJitterUv(offset: THREE.Vector2) {
       if (v2Uniforms) v2Uniforms.uDepthJitterUv.value = offset;
+    },
+    setAtmosphereDynamics(
+      windDir: readonly [number, number],
+      convectPhase: number,
+      thermo: readonly [number, number, number, number],
+      slab?: {
+        baseOffsetM: number;
+        depthScale: number;
+        coverDelta: number;
+        clearDelta: number;
+        cirrusDelta: number;
+        altoDelta: number;
+      },
+      dt = 0,
+    ) {
+      if (v2Uniforms) {
+        const speed = Math.hypot(windDir[0], windDir[1]);
+        if (Number.isFinite(speed) && speed > 1e-9) {
+          v2Uniforms.uWindDir.value.set(windDir[0] / speed, windDir[1] / speed);
+        } else {
+          v2Uniforms.uWindDir.value.set(1, 0);
+        }
+        v2Uniforms.uConvectPhase.value = Number.isFinite(convectPhase) ? convectPhase : 0;
+        v2Uniforms.uAtmoThermo.value.set(
+          Number.isFinite(thermo[0]) ? thermo[0] : 0,
+          Number.isFinite(thermo[1]) ? thermo[1] : 1,
+          Number.isFinite(thermo[2]) ? thermo[2] : 0.25,
+          Number.isFinite(thermo[3]) ? thermo[3] : 0.3,
+        );
+      }
+      if (!slab) return;
+      const safeDt = Number.isFinite(dt) ? Math.max(0, dt) : 0;
+      dynamicBakeAccum = Math.min(1, dynamicBakeAccum + safeDt);
+      const baseOffsetM = Number.isFinite(slab.baseOffsetM) ? slab.baseOffsetM : 0;
+      const depthScale = Number.isFinite(slab.depthScale) ? slab.depthScale : 1;
+      const coverDelta = Number.isFinite(slab.coverDelta) ? slab.coverDelta : 0;
+      const clearDelta = Number.isFinite(slab.clearDelta) ? slab.clearDelta : 0;
+      const cirrusDelta = Number.isFinite(slab.cirrusDelta) ? slab.cirrusDelta : 0;
+      const altoDelta = Number.isFinite(slab.altoDelta) ? slab.altoDelta : 0;
+      const effBase = Math.max(850, Math.min(2100, weather.base + baseOffsetM));
+      const effDepth = Math.max(420, (weather.top - weather.base) * depthScale);
+      const effTop = Math.min(8500, effBase + effDepth);
+      const effCover = Math.max(0.03, Math.min(0.64, weather.cover + coverDelta));
+      const effClear = Math.max(0.06, Math.min(0.94, weather.clear + clearDelta));
+      const effCirrus = weather.style === 5 ? 0 : Math.max(0, Math.min(1, weather.cirrus + cirrusDelta));
+      const effAlto = weather.style === 5 ? 0 : Math.max(0, Math.min(1, weather.alto + altoDelta));
+      uniforms.uBase.value = effBase;
+      uniforms.uTop.value = effTop;
+      uniforms.uCover.value = effCover;
+      uniforms.uClear.value = effClear;
+      uniforms.uCirrus.value = effCirrus;
+      uniforms.uAlto.value = effAlto;
+      env.uCloudShadowBase.value = effBase;
+      env.uCloudShadowTop.value = effTop;
+      env.uCloudShadowCover.value = effCover;
+      env.uCloudShadowClear.value = effClear;
+      env.uCloudShadowAlto.value = effAlto;
+      const shifted =
+        Math.abs(effCover - lastBakedCover) >= 0.024 ||
+        Math.abs(effClear - lastBakedClear) >= 0.032;
+      if (shifted && (dynamicBakeFirstAfterApply || dynamicBakeAccum >= 0.25)) {
+        columnWeather = {
+          ...weather,
+          base: effBase,
+          top: effTop,
+          cover: effCover,
+          clear: effClear,
+          cirrus: effCirrus,
+          alto: effAlto,
+        };
+        lastBakedCover = effCover;
+        lastBakedClear = effClear;
+        dynamicBakeAccum = 0;
+        dynamicBakeFirstAfterApply = false;
+      }
     },
     setColumnSize(width: number, height: number) {
       columns.setSize(width, height);

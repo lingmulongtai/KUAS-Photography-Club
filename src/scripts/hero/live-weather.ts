@@ -115,7 +115,7 @@ export function buildOpenMeteoUrl(lat: number, lon: number): string {
   const params = new URLSearchParams({
     latitude: safeLat.toFixed(4),
     longitude: safeLon.toFixed(4),
-    current: 'temperature_2m,relative_humidity_2m,precipitation,rain,snowfall,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m',
+    current: 'temperature_2m,relative_humidity_2m,pressure_msl,precipitation,rain,snowfall,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m',
     wind_speed_unit: 'ms',
     timezone: 'Asia/Tokyo',
   });
@@ -137,6 +137,7 @@ export function parseOpenMeteoResponse(raw: unknown, now = new Date()): LiveKyot
   const snowfallCm = finiteOrNull(cur.snowfall);
   const tempC = finiteOrNull(cur.temperature_2m);
   const humidityPct = finiteOrNull(cur.relative_humidity_2m);
+  const pressureHpa = finiteOrNull(cur.pressure_msl);
   const windMs = finiteOrNull(cur.wind_speed_10m);
   const windFromDeg = finiteOrNull(cur.wind_direction_10m);
 
@@ -148,6 +149,7 @@ export function parseOpenMeteoResponse(raw: unknown, now = new Date()): LiveKyot
     snowfallCm === null &&
     tempC === null &&
     humidityPct === null &&
+    pressureHpa === null &&
     windMs === null
   ) {
     return null;
@@ -173,6 +175,7 @@ export function parseOpenMeteoResponse(raw: unknown, now = new Date()): LiveKyot
     snowIntensity,
     tempC,
     humidityPct,
+    pressureHpa,
     windMs,
     windFromDeg,
     precip1hMm: precip,

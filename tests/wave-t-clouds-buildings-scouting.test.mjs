@@ -61,15 +61,15 @@ function createMockEnv() {
   };
 }
 
-test('Wave T clouds: v2 convective boiling uses integer-wrapped cloud-clock uWind, decoupled cross-wind cirrus, and zero inverted smoothstep', () => {
+test('Wave T clouds: v2 convective boiling uses integer-wrapped uConvectPhase, decoupled cross-wind cirrus, and zero inverted smoothstep', () => {
   const v2Fs = fs.readFileSync(path.resolve('src/scripts/hero/clouds-v2-shader.ts'), 'utf8');
-  // Signed metric cloud-clock displacement freezes cleanly under reducedMotion & never kinks backward;
+  // Independent uConvectPhase freezes cleanly under reducedMotion & drives boiling even in calm wind;
   // 320 * 0.0625 = 20.0 exact integer UV wrap (and 20.0 * 0.85 = 17.0 on legacy 48^3 fallback)
-  assert.match(v2Fs, /float signedWindM = dot\(uWind \/ K, wDir\);/);
-  assert.match(v2Fs, /float boilPhase = mod\(signedWindM \* \.0095, 320\.0\);/);
+  assert.match(v2Fs, /uniform float uConvectPhase;/);
+  assert.match(v2Fs, /float boilPhase = mod\(uConvectPhase \* \.036, 320\.0\);/);
   assert.match(v2Fs, /boilPhase \* \.0625/);
   // Decoupled 32° cross-wind upper cirrus jet stream in HIGH_CLOUD_V2_GLSL ONLY (legacy HIGH_CLOUD_GLSL stays frozen)
-  assert.match(HIGH_CLOUD_V2_GLSL, /vec2 upperWind = cirrus \? \(mat2\(\.848, -\.530, \.530, \.848\) \* uWind \* 2\.35\)/);
+  assert.match(HIGH_CLOUD_V2_GLSL, /vec2 upperWind = cirrus \? \(mat2\(\.848, -\.530, \.530, \.848\) \* uWind \* 1\.18\) : \(uWind \* \.88\);/);
   assert.doesNotMatch(HIGH_CLOUD_GLSL, /upperWind/);
 
   // Zero inverted numeric smoothstep(a, b, x) where a >= b
