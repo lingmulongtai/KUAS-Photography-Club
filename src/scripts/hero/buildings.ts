@@ -747,11 +747,13 @@ export const BUILDING_FS = /* glsl */ `
         // Direct specular reflection added after diffuse shading so curtain-wall & mid-rise windows genuinely mirror the sky & sun.
         float skyscraperBoost = 1. + .34 * smoothstep(46., 110., H) * modernGlass;
         float reflAmt = fresnel * mix(.52, .94, modernGlass) * paneCoverage * (1. - mullion * .7) * (1. - .32 * inBlind) * skyscraperBoost;
-        float sunDot = clamp(dot(rNorm, uSunDir), 0., 1.);
-        float sunCore = pow(sunDot, 160.) * (.36 + 1.24 * modernGlass);
-        float sunSheen = pow(sunDot, 28.) * (.10 + .34 * modernGlass);
+        float sunDotRaw = clamp(dot(rNorm, uSunDir), 0., 1.);
+        float sunDot = max(sunDotRaw, 1e-4);
+        float sunCore = (sunDotRaw > 1e-4 ? pow(sunDot, 160.) : 0.) * (.36 + 1.24 * modernGlass);
+        float sunSheen = (sunDotRaw > 1e-4 ? pow(sunDot, 28.) : 0.) * (.10 + .34 * modernGlass);
         float sunGlint = dayKeep > .01 ? (sunCore + sunSheen) * skyscraperBoost * dayKeep : 0.;
-        float moonGlint = uCity > .01 ? pow(clamp(dot(rNorm, uMoonDir), 0., 1.), 60.) * (1.1 + 1.8 * modernGlass) * uCity : 0.;
+        float moonDot = clamp(dot(rNorm, uMoonDir), 0., 1.);
+        float moonGlint = (uCity > .01 && moonDot > 1e-4) ? pow(max(moonDot, 1e-4), 60.) * (1.1 + 1.8 * modernGlass) * uCity : 0.;
         specRefl = skyRefl * reflAmt * paneVar * mix(1., .86, tiny)
                  + (uSunLight * sunGlint + uMoonLight * moonGlint) * paneCoverage * (1. - mullion * .7) * sh;
       }
@@ -818,7 +820,7 @@ export const BUILDING_FS = /* glsl */ `
     vec3 surfAlbedo = snowCov > .01 ? snowMixAlbedo(albedo, vWorld, snowCov) : albedo;
     float cityAglY = roof ? H : max(vWall.y, 0.);
     float cityAo = cityHeightAO(vec3(vWorld.x, cityAglY, vWorld.z));
-    sh *= cityHeightShadow(vec3(vWorld.x + n.x * 14., cityAglY, vWorld.z + n.z * 14.), uSunDir);
+    sh *= cityHeightShadow(vec3(vWorld.x + n.x * 3.0, cityAglY, vWorld.z + n.z * 3.0), uSunDir);
     vec3 col = shade(surfAlbedo * cityAo, n, vWorld, sh) + specRefl;
     if (snowCov > .01) col = applySnowShading(col, n, vWorld, sh, snowCov);
     if (uWetness > .004) col = applySurfaceRainWeather(col, albedo, n, vWorld, sh, snowCov);

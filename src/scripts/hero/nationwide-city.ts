@@ -1389,11 +1389,13 @@ function createNationwideBuildingMaterial(
             vec3 oppCol = oppBase * (0.72 + 0.28 * oppBand) * oppDepth + oppBounce + oppNight;
             skyRefl = mix(skyRefl, oppCol, inOppTower * 0.88);
           }
-          float sunDot = clamp(dot(rNorm, uSunDir), 0., 1.);
-          float sunCore = pow(sunDot, 160.) * (.42 + 1.18 * nwCurtain);
-          float sunSheen = pow(sunDot, 28.) * (.12 + .32 * nwCurtain);
+          float sunDotRaw = clamp(dot(rNorm, uSunDir), 0., 1.);
+          float sunDot = max(sunDotRaw, 1e-4);
+          float sunCore = (sunDotRaw > 1e-4 ? pow(sunDot, 160.) : 0.) * (.42 + 1.18 * nwCurtain);
+          float sunSheen = (sunDotRaw > 1e-4 ? pow(sunDot, 28.) : 0.) * (.12 + .32 * nwCurtain);
           vec3 sunGlint = dayBoost > .01 ? uSunLight * (sunCore + sunSheen) * sh * dayBoost : vec3(0.);
-          float moonGlint = uCity > .01 ? pow(clamp(dot(rNorm, uMoonDir), 0., 1.), 60.) * (1.1 + 1.2 * nwCurtain) * uCity : 0.;
+          float moonDot = clamp(dot(rNorm, uMoonDir), 0., 1.);
+          float moonGlint = (uCity > .01 && moonDot > 1e-4) ? pow(max(moonDot, 1e-4), 60.) * (1.1 + 1.2 * nwCurtain) * uCity : 0.;
           lit += (skyRefl * fres * mix(.34, .82, dayBoost) + sunGlint + uMoonLight * moonGlint) * glassSpecMask;
         }
 

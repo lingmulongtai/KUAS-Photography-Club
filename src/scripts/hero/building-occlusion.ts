@@ -190,13 +190,29 @@ export function buildCityHeightmap(
   options?: CityHeightmapOptions,
 ): Uint8Array<ArrayBuffer> {
   const [minX, minZ, maxX, maxZ] = box;
-  const heights = new Uint8Array(size * size);
+  if (!Number.isFinite(size) || size <= 0) return new Uint8Array(0);
+  const gridSize = Math.floor(size);
+  if (gridSize <= 0) return new Uint8Array(0);
+  const heights = new Uint8Array(gridSize * gridSize);
   const spanX = maxX - minX;
   const spanZ = maxZ - minZ;
-  if (size <= 0 || spanX <= 0 || spanZ <= 0 || maxHeightM <= 0) return heights;
+  if (
+    !Number.isFinite(minX) ||
+    !Number.isFinite(minZ) ||
+    !Number.isFinite(maxX) ||
+    !Number.isFinite(maxZ) ||
+    !Number.isFinite(spanX) ||
+    !Number.isFinite(spanZ) ||
+    !Number.isFinite(maxHeightM) ||
+    spanX <= 0 ||
+    spanZ <= 0 ||
+    maxHeightM <= 0
+  ) {
+    return heights;
+  }
 
-  const dx = spanX / size;
-  const dz = spanZ / size;
+  const dx = spanX / gridSize;
+  const dz = spanZ / gridSize;
   const invDx = 1 / dx;
   const invDz = 1 / dz;
   const invMaxH = 255 / maxHeightM;
@@ -210,6 +226,19 @@ export function buildCityHeightmap(
 
   for (let idx = 0; idx < data.boxes.length; idx++) {
     const b = data.boxes[idx];
+    if (
+      !Number.isFinite(b.x) ||
+      !Number.isFinite(b.z) ||
+      !Number.isFinite(b.w) ||
+      !Number.isFinite(b.d) ||
+      !Number.isFinite(b.h) ||
+      !Number.isFinite(b.angle) ||
+      b.w <= 0 ||
+      b.d <= 0 ||
+      b.h <= 0
+    ) {
+      continue;
+    }
     let h = b.h;
     if (sanitizeWood && (b.kind & 3) === 0) {
       const area = b.w * b.d;
@@ -230,8 +259,8 @@ export function buildCityHeightmap(
     // Always mark the building center texel so narrow footprints never drop between samples.
     const ci = Math.floor((bx - minX) * invDx);
     const cj = Math.floor((bz - minZ) * invDz);
-    if (ci >= 0 && ci < size && cj >= 0 && cj < size) {
-      const p = cj * size + ci;
+    if (ci >= 0 && ci < gridSize && cj >= 0 && cj < gridSize) {
+      const p = cj * gridSize + ci;
       if (hByte > heights[p]) heights[p] = hByte;
       // Fast path: most residential footprints sit strictly inside one texel -> skip trig & loops!
       if (
@@ -252,16 +281,16 @@ export function buildCityHeightmap(
     if (bx + rx < minX || bx - rx > maxX || bz + rz < minZ || bz - rz > maxZ) continue;
 
     const i0 = Math.max(0, Math.ceil((bx - rx - minX) * invDx - 0.5));
-    const i1 = Math.min(size - 1, Math.floor((bx + rx - minX) * invDx - 0.5));
+    const i1 = Math.min(gridSize - 1, Math.floor((bx + rx - minX) * invDx - 0.5));
     const j0 = Math.max(0, Math.ceil((bz - rz - minZ) * invDz - 0.5));
-    const j1 = Math.min(size - 1, Math.floor((bz + rz - minZ) * invDz - 0.5));
+    const j1 = Math.min(gridSize - 1, Math.floor((bz + rz - minZ) * invDz - 0.5));
     if (i0 > i1 || j0 > j1) continue;
     if (i0 === i1 && j0 === j1 && i0 === ci && j0 === cj) continue;
 
     for (let j = j0; j <= j1; j++) {
       const z = minZ + (j + 0.5) * dz;
       const offZ = z - bz;
-      const row = j * size;
+      const row = j * gridSize;
       for (let i = i0; i <= i1; i++) {
         const p = row + i;
         if (hByte <= heights[p]) continue;
@@ -277,7 +306,30 @@ export function buildCityHeightmap(
     const poly = data.polys[idx];
     const ring = poly.ring;
     const nVerts = ring.length >> 1;
-    if (nVerts < 3) continue;
+    if (nVerts < 3 || !Number.isFinite(poly.h) || poly.h <= 0) continue;
+
+    let x0 = Infinity;
+    let z0 = Infinity;
+    let x1 = -Infinity;
+    let z1 = -Infinity;
+    let sx = 0;
+    let sz = 0;
+    let finiteRing = true;
+    for (let i = 0; i < ring.length; i += 2) {
+      const vx = ring[i];
+      const vz = ring[i + 1];
+      if (!Number.isFinite(vx) || !Number.isFinite(vz)) {
+        finiteRing = false;
+        break;
+      }
+      sx += vx;
+      sz += vz;
+      if (vx < x0) x0 = vx;
+      if (vx > x1) x1 = vx;
+      if (vz < z0) z0 = vz;
+      if (vz > z1) z1 = vz;
+    }
+    if (!finiteRing || x1 < minX || x0 > maxX || z1 < minZ || z0 > maxZ) continue;
 
     let h = poly.h;
     if (sanitizeWood && (poly.kind & 3) === 0) {
@@ -292,40 +344,22 @@ export function buildCityHeightmap(
     const hByte = encodeByte(h);
     if (hByte === 0) continue;
 
-    let x0 = Infinity;
-    let z0 = Infinity;
-    let x1 = -Infinity;
-    let z1 = -Infinity;
-    let sx = 0;
-    let sz = 0;
-    for (let i = 0; i < ring.length; i += 2) {
-      const vx = ring[i];
-      const vz = ring[i + 1];
-      sx += vx;
-      sz += vz;
-      if (vx < x0) x0 = vx;
-      if (vx > x1) x1 = vx;
-      if (vz < z0) z0 = vz;
-      if (vz > z1) z1 = vz;
-    }
-    if (x1 < minX || x0 > maxX || z1 < minZ || z0 > maxZ) continue;
-
     const ci = Math.floor((sx / nVerts - minX) * invDx);
     const cj = Math.floor((sz / nVerts - minZ) * invDz);
-    if (ci >= 0 && ci < size && cj >= 0 && cj < size) {
-      const p = cj * size + ci;
+    if (ci >= 0 && ci < gridSize && cj >= 0 && cj < gridSize) {
+      const p = cj * gridSize + ci;
       if (hByte > heights[p]) heights[p] = hByte;
     }
 
     const i0 = Math.max(0, Math.ceil((x0 - minX) * invDx - 0.5));
-    const i1 = Math.min(size - 1, Math.floor((x1 - minX) * invDx - 0.5));
+    const i1 = Math.min(gridSize - 1, Math.floor((x1 - minX) * invDx - 0.5));
     const j0 = Math.max(0, Math.ceil((z0 - minZ) * invDz - 0.5));
-    const j1 = Math.min(size - 1, Math.floor((z1 - minZ) * invDz - 0.5));
+    const j1 = Math.min(gridSize - 1, Math.floor((z1 - minZ) * invDz - 0.5));
     if (i0 > i1 || j0 > j1) continue;
 
     for (let j = j0; j <= j1; j++) {
       const z = minZ + (j + 0.5) * dz;
-      const row = j * size;
+      const row = j * gridSize;
       for (let i = i0; i <= i1; i++) {
         const p = row + i;
         if (hByte <= heights[p]) continue;
@@ -388,8 +422,8 @@ float cityHeightAO(vec3 wp){
   return mix(1., mix(1., .58, occ), edge);
 }
 
-/* Fast 6-tap directional heightmap sweep along sunDir.xz (14 m -> 240 m) returning soft city-wide
- * building shadow transmittance in [0.18, 1.0] with +3.5 m self-shadow bias.
+/* Fast 6-tap directional heightmap sweep along sunDir.xz (texel-scaled start -> ~240 m) returning soft city-wide
+ * building shadow transmittance in [0.18, 1.0] with +4.5 m self-shadow bias.
  * Expects wp.xz = world XZ (metres) and wp.y = height above local ground (metres). */
 float cityHeightShadow(vec3 wp, vec3 sunDir){
   if (uCityHeightOn < .5 || sunDir.y <= .015) return 1.;
@@ -401,40 +435,44 @@ float cityHeightShadow(vec3 wp, vec3 sunDir){
   float horizLen = max(length(sunDir.xz), .05);
   vec2 stepDir = (sunDir.xz / horizLen) / span;
   float tanSun = sunDir.y / horizLen;
-  float baseY = wp.y + 3.5;
+  float texelM = max(span.x, span.y) / 512.0;
+  float baseY = wp.y + 4.5;
   float occ = 0.;
 
-  float d0 = 14.0;
+  float d0 = max(24.0, texelM * 0.95);
+  float dMax = max(240.0, d0 + 180.0);
+  float dSpan = dMax - d0;
+
   vec2 uv = uv0 + stepDir * d0;
   if (all(greaterThanEqual(uv, vec2(0.))) && all(lessThanEqual(uv, vec2(1.)))) {
     float h0 = textureLod(uCityHeight, uv, 0.).r * uCityHeightMaxH;
     occ = max(occ, smoothstep(0., 6.5, h0 - (baseY + d0 * tanSun)) * .72);
   }
-  float d1 = 34.0;
+  float d1 = d0 + dSpan * 0.13;
   uv = uv0 + stepDir * d1;
   if (all(greaterThanEqual(uv, vec2(0.))) && all(lessThanEqual(uv, vec2(1.)))) {
     float h1 = textureLod(uCityHeight, uv, 0.).r * uCityHeightMaxH;
     occ = max(occ, smoothstep(0., 7.0, h1 - (baseY + d1 * tanSun)) * .92);
   }
-  float d2 = 64.0;
+  float d2 = d0 + dSpan * 0.29;
   uv = uv0 + stepDir * d2;
   if (all(greaterThanEqual(uv, vec2(0.))) && all(lessThanEqual(uv, vec2(1.)))) {
     float h2 = textureLod(uCityHeight, uv, .25).r * uCityHeightMaxH;
     occ = max(occ, smoothstep(0., 8.0, h2 - (baseY + d2 * tanSun)));
   }
-  float d3 = 108.0;
+  float d3 = d0 + dSpan * 0.49;
   uv = uv0 + stepDir * d3;
   if (all(greaterThanEqual(uv, vec2(0.))) && all(lessThanEqual(uv, vec2(1.)))) {
     float h3 = textureLod(uCityHeight, uv, .5).r * uCityHeightMaxH;
     occ = max(occ, smoothstep(0., 9.5, h3 - (baseY + d3 * tanSun)) * .95);
   }
-  float d4 = 166.0;
+  float d4 = d0 + dSpan * 0.73;
   uv = uv0 + stepDir * d4;
   if (all(greaterThanEqual(uv, vec2(0.))) && all(lessThanEqual(uv, vec2(1.)))) {
     float h4 = textureLod(uCityHeight, uv, .75).r * uCityHeightMaxH;
     occ = max(occ, smoothstep(0., 11.5, h4 - (baseY + d4 * tanSun)) * .86);
   }
-  float d5 = 240.0;
+  float d5 = dMax;
   uv = uv0 + stepDir * d5;
   if (all(greaterThanEqual(uv, vec2(0.))) && all(lessThanEqual(uv, vec2(1.)))) {
     float h5 = textureLod(uCityHeight, uv, 1.0).r * uCityHeightMaxH;

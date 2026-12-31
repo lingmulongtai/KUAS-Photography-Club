@@ -131,10 +131,12 @@ test('post.ts FinishShader Step 6 and starburst.ts compositeMat deliver wide-ape
     ['starburst.ts compositeMat', sbSrc.slice(sbSrc.indexOf('const compositeMat ='))],
   ]) {
     assert.match(src, /if \(r < 0\.92\)/, `${label} extends glare reach to r < 0.92`);
+    assert.match(src, /float ang = \(r > 1e-5 \? atan\(d\.y, d\.x\) : 0\.0\) - uSunRot;/, `${label} guards atan(0,0) at exact sun center`);
     assert.match(src, /float outerFade = 1\.0 - smoothstep\(0\.68, 0\.92, r\);/, `${label} feathers outer glare cleanly`);
-    assert.match(src, /exp\(-r \* 24\.0\) \* mix\(0\.52, 0\.88, golden\)/, `${label} tight incandescent core glow`);
-    assert.match(src, /exp\(-r \* 6\.4\) \* mix\(0\.24, 0\.56, golden\)/, `${label} creamy golden edge-wrap halo`);
-    assert.match(src, /exp\(-r \* 2\.2\) \* mix\(0\.06, 0\.22, golden\)/, `${label} broad lens veiling glare`);
+    assert.match(src, /exp\(-r \* 28\.0\) \* mix\(0\.42, 0\.72, golden\)/, `${label} tight incandescent core glow`);
+    assert.match(src, /exp\(-r \* 7\.8\) \* mix\(0\.18, 0\.42, golden\)/, `${label} golden edge-wrap halo`);
+    assert.match(src, /exp\(-r \* 3\.8\) \* mix\(0\.035, 0\.11, golden\)/, `${label} tightened molten-amber lens veiling glare`);
+    assert.match(src, /mix\(baseHue, vec3\(1\.0, 0\.66, 0\.28\), golden \* 0\.65\)/, `${label} rich molten amber-gold tint on edgeHalo & veilGlare`);
     assert.match(
       src,
       /float spikeGain = mix\(0\.08, 1\.0, smoothstep\(1\.12, 2\.25, uSunIntensity\)\);/,

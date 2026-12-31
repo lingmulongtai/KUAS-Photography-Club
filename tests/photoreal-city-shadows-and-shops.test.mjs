@@ -150,6 +150,33 @@ test('buildCityHeightmap & cityHeightmapTexture encode R8 heights (0..180 m), po
   assert.equal(at(unsanitized, 105, 105), Math.round((72 / 180) * 255));
   assert.equal(at(sanitized, 105, 105), Math.round((11.5 / 180) * 255));
 
+  // Non-finite inputs must never throw or pollute valid heightmap texels
+  assert.equal(buildCityHeightmap({ boxes: [], polys: [] }, box, Number.NaN).length, 0);
+  assert.equal(buildCityHeightmap({ boxes: [], polys: [] }, box, Number.POSITIVE_INFINITY).length, 0);
+  assert.equal(buildCityHeightmap({ boxes: [], polys: [] }, box, -16).length, 0);
+  const badSpan = buildCityHeightmap(spikeData, [0, 0, Number.NaN, 640], 16);
+  assert.equal(badSpan.length, 16 * 16);
+  assert.ok(badSpan.every((v) => v === 0));
+  const badMaxH = buildCityHeightmap(spikeData, box, 16, Number.POSITIVE_INFINITY);
+  assert.ok(badMaxH.every((v) => v === 0));
+  const mixedFinite = buildCityHeightmap(
+    {
+      boxes: [
+        { x: Number.NaN, z: 105, w: 20, d: 20, angle: 0, h: 50, ground: 0, kind: CLASS.sturdy },
+        { x: 105, z: 105, w: Number.POSITIVE_INFINITY, d: 20, angle: 0, h: 50, ground: 0, kind: CLASS.sturdy },
+        { x: 105, z: 105, w: 20, d: 20, angle: Number.NaN, h: 50, ground: 0, kind: CLASS.sturdy },
+        { x: 205, z: 205, w: 20, d: 20, angle: 0, h: 36, ground: 0, kind: CLASS.sturdy },
+      ],
+      polys: [
+        { ring: new Float32Array([100, Number.NaN, 160, 500, 100, 560]), h: 54, ground: 0, kind: CLASS.sturdy },
+      ],
+    },
+    box,
+    64,
+  );
+  assert.equal(at(mixedFinite, 105, 105), 0);
+  assert.equal(at(mixedFinite, 205, 205), Math.round((36 / 180) * 255));
+
   // DataTexture wrapper checks
   const tex = cityHeightmapTexture(raw, 64);
   assert.equal(tex.format, THREE.RedFormat);
@@ -215,7 +242,9 @@ test('CITY_HEIGHT_GLSL uses textureLod-only uniform-flow-safe AO [0.58,1.0] & 6-
   assert.match(code, /mix\s*\(\s*1\.\s*,\s*\.58\s*,/);
   assert.match(code, /float\s+cityHeightShadow\s*\(\s*vec3\s+wp\s*,\s*vec3\s+sunDir\s*\)/);
   assert.match(code, /sunDir\.y\s*<=\s*\.015/);
-  assert.match(code, /wp\.y\s*\+\s*3\.5/);
+  assert.match(code, /float\s+texelM\s*=\s*max\s*\(\s*span\.x\s*,\s*span\.y\s*\)\s*\/\s*512\.0\s*;/);
+  assert.match(code, /wp\.y\s*\+\s*4\.5/);
+  assert.match(code, /float\s+d0\s*=\s*max\s*\(\s*24\.0\s*,\s*texelM\s*\*\s*0\.95\s*\)\s*;/);
   assert.match(code, /clamp\s*\(\s*1\.\s*-\s*occ\s*\*\s*\.82\s*,\s*\.18\s*,\s*1\.\s*\)/);
 
   const lodCalls = code.match(/\btextureLod\s*\(\s*uCityHeight\b/g) ?? [];
@@ -307,8 +336,11 @@ test('voxel-buildings.ts and buildings.ts wire uSignTex 1F shopfronts, striped a
     assert.match(fsSrc, /bool\s+stripedAwn\s*=/);
     assert.match(fsSrc, /cityHeightAO\s*\(/);
     assert.match(fsSrc, /cityHeightShadow\s*\(/);
+    assert.match(fsSrc, /cityHeightShadow\s*\(\s*vec3\s*\(\s*vWorld\.x\s*\+\s*n\.x\s*\*\s*3\.0\s*,\s*cityAglY\s*,\s*vWorld\.z\s*\+\s*n\.z\s*\*\s*3\.0\s*\)/);
+    assert.doesNotMatch(fsSrc, /n\.x\s*\*\s*14\./);
     assertNoInvertedNumericSmoothstep(fsSrc, label);
   }
+  assert.match(VOXEL_BUILDING_STEADY_FS, /signNightEmit\s*=\s*signCol\s*\*/);
 });
 
 test('scene.ts initializes, binds, and disposes uSignTex and 512x512 uCityHeight cleanly', () => {
@@ -322,4 +354,6 @@ test('scene.ts initializes, binds, and disposes uSignTex and 512x512 uCityHeight
   assert.match(sceneSrc, /env\.uCityHeightOn\.value\s*=\s*1;/);
   assert.match(sceneSrc, /facadeSignTex\.dispose\s*\(\s*\)/);
   assert.match(sceneSrc, /coreCityHeightTex\.dispose\s*\(\s*\)/);
+  assert.match(sceneSrc, /activeRegionCityHeight\.dispose\s*\(\s*\)/);
+  assert.match(sceneSrc, /if\s*\(\s*!current\(\)\s*\|\|\s*pageHidden\s*\)/);
 });

@@ -453,11 +453,13 @@ export function finalizeLandmarkClusters(
             vec3 oppCol = oppBase * (0.72 + 0.28 * oppBand) * oppDepth + oppBounce + oppNight;
             skyRefl = mix(skyRefl, oppCol, inOppTower * 0.88);
           }
-          float sunDot = clamp(dot(rn, uSunDir), 0., 1.);
-          float sunCore = pow(sunDot, 160.) * (.55 + 1.15 * glassCurtain);
-          float sunSheen = pow(sunDot, 28.) * (.14 + .32 * glassCurtain);
+          float sunDotRaw = clamp(dot(rn, uSunDir), 0., 1.);
+          float sunDot = max(sunDotRaw, 1e-4);
+          float sunCore = (sunDotRaw > 1e-4 ? pow(sunDot, 160.) : 0.) * (.55 + 1.15 * glassCurtain);
+          float sunSheen = (sunDotRaw > 1e-4 ? pow(sunDot, 28.) : 0.) * (.14 + .32 * glassCurtain);
           vec3 sunGlint = dayKeep > .01 ? uSunLight * sh * (sunCore + sunSheen) * dayKeep : vec3(0.);
-          vec3 moonGlint = uCity > .01 ? uMoonLight * pow(clamp(dot(rn, uMoonDir), 0., 1.), 60.) * (1.0 + 1.2 * glassCurtain) * uCity : vec3(0.);
+          float moonDot = clamp(dot(rn, uMoonDir), 0., 1.);
+          vec3 moonGlint = (uCity > .01 && moonDot > 1e-4) ? uMoonLight * pow(max(moonDot, 1e-4), 60.) * (1.0 + 1.2 * glassCurtain) * uCity : vec3(0.);
           lit += (skyRefl * fres * mix(.52, .94, glassCurtain) * mix(.45, 1., dayKeep) + sunGlint + moonGlint) * vGlass * win;
         }
         vec3 emitTint = st == 3. ? pow(vColor, vec3(1.5)) * .62

@@ -1010,6 +1010,7 @@ ${allowDiscard ? `
     float shadeFw = fw;
     float ao = vAux.y;
     float signedEmit = 0.;
+    vec3 signNightEmit = vec3(0.);
     float glassSpecMask = 0.;
     float paneWobbleSeed = 0.;
     float curtain = 0.;
@@ -1838,7 +1839,8 @@ ${allowDiscard ? `
               float signNight = smoothstep(.14, .52, uCity) * signLit;
               float signPeak = max(max(signCol.r, signCol.g), max(signCol.b, .25));
               float signEmitGain = min(1.18, 1.38 / signPeak);
-              signedEmit = max(signedEmit, fasciaMask * signEmitGain * signNight);
+              // Emit signboard post-shade so diffuse albedo never pops to dark dayEmitBase glass at twilight
+              signNightEmit = signCol * (fasciaMask * signEmitGain * signNight * uCity);
             }
           }
           if (shopGlass > .001) {
@@ -2096,8 +2098,16 @@ ${allowDiscard ? `
       signedEmit *= mix(1.0, mix(.56, 1.05, inTamba), smoothstep(420., 2600., camDist)) * (1. + .40 * inTamba);
     }
 
-    sh *= cityHeightShadow(vec3(vWorld.x + n.x * 14., cityAglY, vWorld.z + n.z * 14.), uSunDir);
+    sh *= cityHeightShadow(vec3(vWorld.x + n.x * 3.0, cityAglY, vWorld.z + n.z * 3.0), uSunDir);
     vec3 col = shadeVoxelSurface(albedo, vWorld, shadeNormalW, shadeNormalL, shadeUv, ao, signedEmit, sh, shadeFw, shadeFwv);
+    if (dot(signNightEmit, signNightEmit) > 1e-6) {
+      float signDist = length(vWorld - cameraPosition);
+      float signTamba = 1. - smoothstep(-13500., -10500., vWorld.x);
+      float signScale = mix(1.0, mix(.56, 1.05, signTamba), smoothstep(420., 2600., signDist)) * (1. + .40 * signTamba);
+      float signShimmer = mix(1., cityLightShimmer(vWorld), smoothstep(900., 2400., signDist));
+      float trSign = hazeTransmittance(vWorld) * mix(valleyMistTransmittance(vWorld), 1., .34);
+      col += signNightEmit * (signScale * signShimmer * trSign);
+    }
     if (glassSpecMask > .001) {
       vec3 vDeltaG = vWorld - cameraPosition;
       float vDistG = length(vDeltaG);
@@ -2147,12 +2157,14 @@ ${allowDiscard ? `
         vec3 oppCol = oppBase * (0.72 + 0.28 * oppBand) * oppDepth + oppBounce + oppNight;
         skyRefl = mix(skyRefl, oppCol, inOppTower * 0.88);
       }
-      float sunDot = clamp(dot(rNorm, uSunDir), 0., 1.);
-      float sunCore = pow(sunDot, 160.) * (.45 + 1.25 * curtain);
-      float sunSheen = pow(sunDot, 28.) * (.12 + .34 * curtain);
+      float sunDotRaw = clamp(dot(rNorm, uSunDir), 0., 1.);
+      float sunDot = max(sunDotRaw, 1e-4);
+      float sunCore = (sunDotRaw > 1e-4 ? pow(sunDot, 160.) : 0.) * (.45 + 1.25 * curtain);
+      float sunSheen = (sunDotRaw > 1e-4 ? pow(sunDot, 28.) : 0.) * (.12 + .34 * curtain);
       vec3 sunGlint = dayKeep > .01 ? uSunLight * (sunCore + sunSheen) * sh * dayKeep : vec3(0.);
-      float moonGlint = uCity > .01
-                      ? pow(clamp(dot(rNorm, uMoonDir), 0., 1.), 60.) * (.95 + 1.15 * curtain) * uCity
+      float moonDot = clamp(dot(rNorm, uMoonDir), 0., 1.);
+      float moonGlint = (uCity > .01 && moonDot > 1e-4)
+                      ? pow(max(moonDot, 1e-4), 60.) * (.95 + 1.15 * curtain) * uCity
                       : 0.;
       float tr = hazeTransmittance(vWorld) * valleyMistTransmittance(vWorld);
       float reflGain = mix(.12, .24, dayKeep) * mix(.85, 2.35, curtain);
@@ -2272,7 +2284,7 @@ const VOXEL_DETAIL_FS = /* glsl */ `
     ao *= 1. - .34 * alley;
     float cityAglY = max(vAbove, 0.);
     ao *= cityHeightAO(vec3(vWorld.x, cityAglY, vWorld.z));
-    sh *= cityHeightShadow(vec3(vWorld.x + n.x * 14., cityAglY, vWorld.z + n.z * 14.), uSunDir);
+    sh *= cityHeightShadow(vec3(vWorld.x + n.x * 3.0, cityAglY, vWorld.z + n.z * 3.0), uSunDir);
 
     // Attenuate distant building window emission so dense Kyoto skylines sparkle crisply without bloom fog,
     // while keeping sparser Tamba basin towns (Kameoka / Yagi / Sonobe) warmly visible through morning mist.
