@@ -291,7 +291,9 @@ export function createForest(
         }
         n.xz = mat2(ca, sa, -sa, ca) * n.xz;
         vNormal = normalize(normalize(n) + vec3(0., .15, 0.));
-        vec3 crownDir = normalize(vec3(position.x, max(position.y - .35, .05) * .65, position.z) + vec3(0., .001, 0.));
+        vec3 crownRaw = vec3(position.x, (position.y - .50) * .85, position.z);
+        float crownLen = length(crownRaw);
+        vec3 crownDir = crownLen > 1e-4 ? crownRaw / crownLen : vec3(0., 1., 0.);
         crownDir.xz = mat2(ca, sa, -sa, ca) * crownDir.xz;
         vCrownDir = crownDir;
         float leafPhase = fract(sin(dot(iPos.xz, vec2(.13, .17))) * 347.7);
@@ -342,7 +344,9 @@ export function createForest(
         float fp = max(length(dFdx(vWorld)), length(dFdy(vWorld)));
         // Organic domed canopy normal + 2-octave Nyquist-guarded leaf-clump perturbation on ALL foliage (including vVox > 0)
         if (vBark < .5 && vVox > 0.) {
-          n = normalize(mix(n, normalize(vCrownDir), .52));
+          vec3 crownN = length(vCrownDir) > 1e-4 ? normalize(vCrownDir) : n;
+          vec3 baseN = mix(n, crownN, .72);
+          n = dot(baseN, baseN) > 1e-4 ? normalize(baseN) : crownN;
         }
         float k = (1. - smoothstep(.25, .65, fp * 1.1)) * (1. - vBark);
         float k2 = (1. - smoothstep(.10, .35, fp * 1.8)) * (1. - vBark);
@@ -359,11 +363,12 @@ export function createForest(
             ((c1 + c2) * .5 - .5) * .36 * k + (f2 - .5) * .18 * k2,
             (c2 - .5) * .95 * k + (f2 - .5) * .38 * k2
           );
-          n = normalize(n + clumpN);
+          vec3 nClump = n + clumpN * .85;
+          n = dot(nClump, nClump) > 1e-4 ? normalize(nClump) : n;
         }
         float sh = sunShadow(vWorld, n);
         // photo-based tint as albedo; dappled canopy pockets + warm sunlit tips soften block contrast
-        vec3 alb = pow(vTint, vec3(2.2)) * 1.05;
+        vec3 alb = pow(max(vTint, vec3(1e-4)), vec3(2.2)) * 1.05;
         float leafDensity = mix(.5, c1 * .65 + c2 * .35, k);
         float occ = mix(.50, 1.04, smoothstep(.15, 1., vUp)) * mix(1., .70 + .46 * leafDensity, k);
         alb *= mix(occ, .8, vBark);
@@ -391,12 +396,21 @@ export function createForest(
         vec3 viewDelta = vWorld - cameraPosition;
         vec3 v = viewDelta / max(length(viewDelta), 1e-4);
         float backDot = max(dot(v, uSunDir), 0.);
-        float back = pow(backDot, 3.5) * (1. - vBark);
+        float back = (backDot > 1e-4 ? pow(max(backDot, 1e-4), 3.5) : 0.) * (1. - vBark);
         float goldenSun = smoothstep(-.03, .08, uSunDir.y) * (1. - smoothstep(.18, .55, uSunDir.y));
-        float rim = pow(max(1.0 - abs(dot(-v, n)), 0.0), 2.5) * (1. - vBark) * smoothstep(.22, .95, vUp);
+        float rimBase = max(1.0 - abs(dot(-v, n)), 0.0);
+        float rim = (rimBase > 1e-4 ? pow(max(rimBase, 1e-4), 2.5) : 0.) * (1. - vBark) * smoothstep(.22, .95, vUp);
         vec3 sssTint = mix(vec3(.92, 1.20, .42), vec3(1.22, 1.04, .36), goldenSun);
         float sssVis = (.28 + .72 * sh) * (.55 + .35 * uSummer + .22 * goldenSun) * (1. - uSnow * .85 * vDeciduous);
         col += uSunLight * alb * sssTint * (back * .72 + rim * (.18 + .24 * goldenSun) * (.32 + .68 * backDot)) * sssVis * (1. - uCity * .85);
+        // Soft highlight shoulder (caps asymptotically at 1.04 < 1.05 daytime bloom threshold, matching voxel-trees.ts)
+        if (vBark < .5) {
+          float fLuma = dot(col, vec3(.2126, .7152, .0722));
+          if (fLuma > .92) {
+            float softF = .92 + (.12 * (fLuma - .92)) / (.12 + (fLuma - .92));
+            col *= softF / max(fLuma, 1e-4);
+          }
+        }
         gl_FragColor = vec4(applyValleyMist(applyHaze(col, vec3(0.), vWorld), vWorld), 1.);
       }
     `;

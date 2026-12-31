@@ -2019,7 +2019,7 @@ export function createVoxelForest(
       float rLen = length(posLocal.xz);
       float cornerness = rMax > .05 ? clamp((rLen / rMax - 1.) * 2.414, 0., 1.) : 0.;
       vec2 radialDir = rLen > 1e-4 ? (posLocal.xz / rLen) : vec2(0.);
-      vec3 lobe = vec3(wX * .18, wY * .14, wZ * .18) - vec3(radialDir.x, -.04, radialDir.y) * (cornerness * .20);
+      vec3 lobe = vec3(wX * .24, wY * .20, wZ * .24) - vec3(radialDir.x, -.06, radialDir.y) * (cornerness * .26);
       return lobe * (canopyMask * nearW);
     }
     vec3 organicLeafFlutter(vec3 posLocal, float localY, float part, vec2 instXZ, float farness, float swayAmp){
@@ -2081,7 +2081,10 @@ export function createVoxelForest(
       // Strict cardinal axis-aligned normals are preserved under positive axis-aligned scaling + exact 90-deg rotation.
       vec3 wn = vec3(normal.x, normal.y, normal.z);
       wn.xz = rot90XZ(wn.xz, iShape.x);
-      vec3 crownDir = normalize(vec3(position.x, max(position.y - .35, .05) * .65, position.z) + vec3(0., .001, 0.));
+      // Metric-balanced outward domed canopy direction (position is in metres, aLocalY in [0..1])
+      vec3 crownRaw = vec3(position.x, (aLocalY - .48) * 3.4, position.z);
+      float crownLen = length(crownRaw);
+      vec3 crownDir = crownLen > 1e-4 ? crownRaw / crownLen : vec3(0., 1., 0.);
       crownDir.xz = rot90XZ(crownDir.xz, iShape.x);
 
       // Spatially coherent hillside autumn hue band blended with per-tree variation.
@@ -2243,7 +2246,7 @@ export function createVoxelForest(
         // Organic domed canopy normal + 2-octave Nyquist-faded 3D botanical leaf-cluster micro-detail
         vec3 leafN = n;
         if (vPart < .5) {
-          vec3 crownN = normalize(vCrownDir);
+          vec3 crownN = length(vCrownDir) > 1e-4 ? normalize(vCrownDir) : n;
           float leafFade1 = (1. - smoothstep(.16, .52, fw)) * (1. - smoothstep(.28, .95, worldFp));
           float leafFade2 = (1. - smoothstep(.08, .30, fw)) * (1. - smoothstep(.12, .45, worldFp));
           float lf1a = leafFade1 > .005 ? vnoise(vWorld.xz * 2.2 + vWorld.y * 1.8) : .5;
@@ -2255,7 +2258,10 @@ export function createVoxelForest(
             ((lf1a + lf1b) * .5 - .5) * .42 * leafFade1 + (lf2b - .5) * .22 * leafFade2,
             (lf1b - .5) * .68 * leafFade1 + (lf2b - .5) * .36 * leafFade2
           );
-          leafN = normalize(mix(n, crownN, .56) + leafPerturb);
+          vec3 baseLeafN = mix(n, crownN, .78);
+          baseLeafN = dot(baseLeafN, baseLeafN) > 1e-4 ? normalize(baseLeafN) : crownN;
+          // |leafPerturb * .82| <= 0.66 < 1.0 while |baseLeafN| == 1.0 => strictly non-zero, 100% NaN-proof
+          leafN = normalize(baseLeafN + leafPerturb * .82);
 
           // Dappled canopy leaf-pocket occlusion (cool-olive pockets -> sunlit warm tips)
           float leafCluster = mix(.5, lf1a * .65 + lf1b * .35, leafFade1);
@@ -2296,6 +2302,8 @@ export function createVoxelForest(
         float shadeFw = mix(max(fw, .65), fw, barkSeamMask);
         vec3 shadeN = vPart < .5 ? leafN : n;
         vec3 shadeNLoc = vPart < .5 ? vec3(0., 1., 0.) : nLoc;
+        // Soften 4-neighbor cube-corner AO on foliage so concave 90-deg horizontal step creases dissolve organically
+        float foliageAo = vPart < .5 ? mix(1.0, vVoxel.z, .30) : vVoxel.z;
 
         vec3 col = shadeVoxelSurfaceSnow(
           alb,
@@ -2303,7 +2311,7 @@ export function createVoxelForest(
           shadeN,
           shadeNLoc,
           shadeVoxUv,
-          vVoxel.z,
+          foliageAo,
           0.,
           sh,
           shadeFw,
@@ -2320,7 +2328,8 @@ export function createVoxelForest(
           float crownThin = smoothstep(.18, .92, vLocalY);
           float trans = hazeTransmittance(vWorld) * valleyMistTransmittance(vWorld);
           float goldenSun = smoothstep(-.03, .08, uSunDir.y) * (1. - smoothstep(.18, .55, uSunDir.y));
-          float leafRim = pow(max(1.0 - abs(dot(viewDir, leafN)), 0.0), 2.5);
+          float rimBase = max(1.0 - abs(dot(viewDir, leafN)), 0.0);
+          float leafRim = rimBase > 1e-4 ? pow(max(rimBase, 1e-4), 2.5) : 0.;
           float rimSunAlign = .28 + .72 * backDot * .75 + .25 * max(dot(leafN, uSunDir), 0.);
           float rimGate = smoothstep(.22, .94, vLocalY) * (.32 + .68 * sh) * (1. - uCity * .85) * (1. - uSnow * .75 * vDeciduous);
           ${mode === 'sakura'

@@ -463,6 +463,7 @@ function createBakeNormalMetaMaterial(): THREE.RawShaderMaterial {
       in vec3 normal;
       in float aPart;
       in vec3 aCell;
+      in float aLocalY;
       uniform vec3 uCenter;
       uniform vec3 uViewDir;
       out vec3 vNormalL;
@@ -474,8 +475,14 @@ function createBakeNormalMetaMaterial(): THREE.RawShaderMaterial {
           gl_Position = vec4(2., 2., 2., 1.);
           return;
         }
-        vec3 crownDir = normalize(vec3(position.x, max(position.y - .35, .05) * .65, position.z) + vec3(0., .001, 0.));
-        vNormalL = aPart < .5 ? normalize(mix(normal, crownDir, .56)) : normal;
+        // Metric-balanced outward domed canopy direction matching voxel-trees.ts (position in metres, aLocalY in [0..1])
+        vec3 crownRaw = vec3(position.x, (aLocalY - .48) * 3.4, position.z);
+        float crownLen = length(crownRaw);
+        vec3 crownDir = crownLen > 1e-4 ? crownRaw / crownLen : vec3(0., 1., 0.);
+        vec3 blendedN = mix(normal, crownDir, .78);
+        vNormalL = aPart < .5
+          ? (dot(blendedN, blendedN) > 1e-4 ? normalize(blendedN) : crownDir)
+          : normal;
         vGeoNormal = normal;
         vCell = aCell;
         vDepth = dot(position - uCenter, uViewDir);
@@ -497,8 +504,8 @@ function createBakeNormalMetaMaterial(): THREE.RawShaderMaterial {
         return fract((p3.x + p3.y) * p3.z);
       }
       void main(){
-        vec3 nLoc = normalize(vNormalL);
-        vec3 nGeo = normalize(vGeoNormal);
+        vec3 nLoc = dot(vNormalL, vNormalL) > 1e-4 ? normalize(vNormalL) : vec3(0., 1., 0.);
+        vec3 nGeo = dot(vGeoNormal, vGeoNormal) > 1e-4 ? normalize(vGeoNormal) : vec3(0., 1., 0.);
         vec2 encN = octEncodeNormal(nLoc);
         float encD = clamp(.5 + vDepth / (2.0 * max(uOrthoHalf, 1e-4)), 0., 1.);
         vec3 voxelCell = floor(vCell - nGeo * .02);
@@ -1240,7 +1247,8 @@ export function createImpostorColorMaterial(
       vec4 nA = textureLod(tImpNormalMeta, vec3(vUvA, uSpeciesLayer), vMip);
       vec4 nB = textureLod(tImpNormalMeta, vec3(vUvB, uSpeciesLayer), vMip);
       vec4 nC = textureLod(tImpNormalMeta, vec3(vUvC, uSpeciesLayer), vMip);
-      vec3 nLoc = normalize(octDecodeNormal(nA.rg) * wa.x + octDecodeNormal(nB.rg) * wa.y + octDecodeNormal(nC.rg) * wa.z);
+      vec3 nBlend = octDecodeNormal(nA.rg) * wa.x + octDecodeNormal(nB.rg) * wa.y + octDecodeNormal(nC.rg) * wa.z;
+      vec3 nLoc = dot(nBlend, nBlend) > 1e-4 ? normalize(nBlend) : vec3(0., 1., 0.);
       float depthNorm = nA.b * wa.x + nB.b * wa.y + nC.b * wa.z;
       float clusterHash = nA.a * wa.x + nB.a * wa.y + nC.a * wa.z;
       ` : `
@@ -1319,10 +1327,11 @@ export function createImpostorColorMaterial(
       float appliedK = mix(1., faceK, .55 * (1. - .60 * sunT));
       float targetK = mix(1., .90, .42 * (1. - .60 * sunT));
       lit *= mix(appliedK, targetK, uTreeFarness * .75);
-      lit *= mix(1., ao, 1. - .45 * sunT);
+      float folAo = isBark ? ao : mix(1.0, ao, .40);
+      lit *= mix(1., folAo, 1. - .45 * sunT);
 
       // Cool cyan-teal nocturnal shadow floor matching shadeVoxelSurface.
-      lit += alb * vec3(.020, .026, .040) * uCity * ao * faceK;
+      lit += alb * vec3(.020, .026, .040) * uCity * folAo * faceK;
 
       float litPeak = max(max(lit.r, lit.g), lit.b);
       if (litPeak > .74) {
@@ -1343,7 +1352,8 @@ export function createImpostorColorMaterial(
         float back = backDot * backDot * backDot;
         float crownThin = smoothstep(.18, .92, vLocalY);
         float goldenSun = smoothstep(-.03, .08, uSunDir.y) * (1. - smoothstep(.18, .55, uSunDir.y));
-        float leafRim = pow(max(1.0 - abs(dot(viewDir, n)), 0.0), 2.5);
+        float rimBase = max(1.0 - abs(dot(viewDir, n)), 0.0);
+        float leafRim = rimBase > 1e-4 ? pow(max(rimBase, 1e-4), 2.5) : 0.;
         float rimAlign = .28 + .72 * backDot * .75 + .25 * max(dot(n, uSunDir), 0.);
         vec3 sssTint = ${species === 'sakura'
           ? 'mix(mix(vec3(.96, 1.18, .42), vec3(1.22, 1.04, .36), goldenSun), vec3(1.10, .78, .86), smoothstep(.05, .75, uSpring))'
@@ -1354,6 +1364,12 @@ export function createImpostorColorMaterial(
         float rimGate = smoothstep(.24, .94, vLocalY) * (.32 + .68 * sh) * (1. - uCity * .85) * (1. - uSnow * .75 * vDeciduous);
         vec3 rimGlow = uSunLight * mix(alb, alb * vec3(1.18, 1.12, .52), .65) * leafRim * rimAlign * rimGate * (.15 + .22 * goldenSun) * (1. - uTreeFarness * .35);
         col += (backlit + rimGlow) * trans;
+        // Soft highlight shoulder (caps asymptotically at 1.04 < 1.05 daytime bloom threshold, matching voxel-trees.ts)
+        float fLuma = dot(col, vec3(.2126, .7152, .0722));
+        if (fLuma > .92) {
+          float softF = .92 + (.12 * (fLuma - .92)) / (.12 + (fLuma - .92));
+          col *= softF / max(fLuma, 1e-4);
+        }
       }
 
       vec3 toSurf = surfPos - cameraPosition;
