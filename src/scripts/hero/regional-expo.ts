@@ -4,7 +4,9 @@ import {GLTFExtensionsPlugin,UpdateOnChangePlugin} from '3d-tiles-renderer/three
 import {KTX2Loader} from 'three/addons/loaders/KTX2Loader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {EXPO} from '../../data/kansai-outings';
-import {CLOUD_SHADOW_GLSL,ENV_GLSL,type Env} from './env';
+import {CLOUD_SHADOW_GLSL,ENV_GLSL,type Env} from './env.ts';
+import {SURFACE_WEATHER_GLSL,VALLEY_MIST_GLSL} from './valley-mist-glsl.ts';
+import {prepareLandmarkNight} from './landmark-night.ts';
 import {toLocal} from './geo';
 import {getSharedKtx2Loader} from './ktx2-textures';
 
@@ -136,14 +138,21 @@ function buildGrandRingTimber(env:Env):THREE.Mesh{
     fragmentShader:/* glsl */`
       ${ENV_GLSL}
       ${CLOUD_SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
+      ${SURFACE_WEATHER_GLSL}
       varying vec3 vWorld,vNormal,vColor;
       varying float vEmit;
       void main(){
         vec3 n=normalize(vNormal);
-        vec3 lit=shade(seasonalSurface(vColor,n,vWorld),n,vWorld,cloudShadow(vWorld));
+        float sh=cloudShadow(vWorld);
+        float snowCov=(uSnow>.001&&uSnowLatScale>.001)?snowCoverAt(n,vWorld,0.):0.;
+        vec3 surfAlb=snowCov>.01?snowMixAlbedo(vColor,vWorld,snowCov):vColor;
+        vec3 lit=shade(surfAlb,n,vWorld,sh);
+        if(snowCov>.01)lit=applySnowShading(lit,n,vWorld,sh,snowCov);
+        if(uWetness>.004)lit=applySurfaceRainWeather(lit,vColor,n,vWorld,sh,snowCov);
         // Warm architectural uplighting along the wooden colonnade at night.
         vec3 emit=vec3(1.,.74,.42)*vEmit*.68*uCity;
-        gl_FragColor=vec4(applyHaze(lit,emit,vWorld),1.);
+        gl_FragColor=vec4(applyValleyMistEmit(applyHaze(lit,emit,vWorld),emit,vWorld),1.);
       }
     `,
   });
@@ -162,23 +171,13 @@ export function expoGrounds(scene:THREE.Scene,env:Env,camera:THREE.PerspectiveCa
   void prepare(ringTimber).then(()=>{if(!disposed)scene.add(ringTimber);});
 
   const enhanceTile=async (model:THREE.Object3D)=>{
-    model.traverse(obj=>{
-      const mesh=obj as THREE.Mesh;
-      if(!mesh.isMesh)return;
-      const mats=Array.isArray(mesh.material)?mesh.material:[mesh.material];
-      for(const m of mats){
-        const std=m as THREE.MeshStandardMaterial;
-        if(std.map){
-          std.map.anisotropy=aniso;
-          std.map.needsUpdate=true;
-        }
-        // Thin architectural canopies and the Grand Ring lattice must never cull from opposite angles.
-        std.side=THREE.DoubleSide;
-        // PLATEAU LOD3 tiles ship with metallicFactor=0.5 & roughness=0.3; without a PMREM envMap that
-        // turns shadowed angles dark/muddy and causes wild angle-dependent brightness swings.
-        if(typeof std.metalness==='number')std.metalness=0.04;
-        if(typeof std.roughness==='number')std.roughness=0.86;
-      }
+    // Convert PLATEAU LOD3 tiles onto the unified landmark ShaderMaterial so pavilions & the Grand Ring
+    // match Kyoto/Kansai lighting, aerial haze, valley mist and weather with zero metallic-black artifacts.
+    // DoubleSide keeps thin architectural canopies and the Grand Ring lattice visible from every angle.
+    prepareLandmarkNight(model,'expo-2025',env,7.5,{
+      side:THREE.DoubleSide,
+      anisotropy:aniso,
+      preserveSourceEmissive:true,
     });
     await prepare(model);
   };

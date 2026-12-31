@@ -136,9 +136,17 @@ def extract(site, tile):
     height = round(float(min(TO_GEO.transform(*positions.T)[2])), 4)
     origin = np.asarray(TO_ECEF.transform(lon, lat, height))
     binary = bytearray()
+    materials = []
+    for mat in src['materials']:
+        mat_copy = dict(mat)
+        pbr = dict(mat_copy.get('pbrMetallicRoughness', {}))
+        pbr['metallicFactor'] = 0.0
+        pbr['roughnessFactor'] = 0.88
+        mat_copy['pbrMetallicRoughness'] = pbr
+        materials.append(mat_copy)
     doc = dict(asset={'version':'2.0', 'copyright':'Project PLATEAU / Kyoto City 2025, CC BY 4.0'},
                scene=0, scenes=[{'nodes':[0]}], nodes=[{'mesh':0}], meshes=[{'primitives':[]}],
-               materials=src['materials'], samplers=src['samplers'],
+               materials=materials, samplers=src['samplers'],
                extensionsUsed=['EXT_texture_webp'], extensionsRequired=['EXT_texture_webp'],
                textures=[{'sampler':0, 'extensions':{'EXT_texture_webp':{'source':0}}}],
                bufferViews=[], accessors=[], extras={'gmlId':gml_id, 'lod':actual_lod, 'source':BASE+prefix+SURVEY+tail})

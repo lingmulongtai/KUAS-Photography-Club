@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
+import { ENV_GLSL, SHADOW_GLSL, type Env } from './env.ts';
+import { SURFACE_WEATHER_GLSL, VALLEY_MIST_GLSL } from './valley-mist-glsl.ts';
 
 /** PLATEAU districts whose GLBs carry a per-building `_FEATURE` seed (tools/kansai-data/build_osaka_surveys.py). */
 export const SURVEY_DISTRICTS = new Set(['umeda-sky-district', 'osaka-station-district']);
@@ -43,6 +44,8 @@ export function surveyFacadeMaterial(source: THREE.MeshStandardMaterial, env: En
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
+      ${SURFACE_WEATHER_GLSL}
       uniform sampler2D uPhoto;
       uniform float uHasPhoto;
       uniform float uGroundY;
@@ -57,7 +60,9 @@ export function surveyFacadeMaterial(source: THREE.MeshStandardMaterial, env: En
         float vertical = 1. - n.y * n.y;
         float height = vWorld.y - uGroundY;
         vec3 eye = normalize(cameraPosition - vWorld);
-        float fresnel = pow(1. - clamp(dot(eye, n), 0., 1.), 4.);
+        float omv = 1. - clamp(dot(eye, n), 0., 1.);
+        float omv2 = omv * omv;
+        float fresnel = omv2 * omv2;
         // Window grid in metres along the wall, by floor.
         float along = abs(n.z) >= abs(n.x) ? vWorld.x : vWorld.z;
         float floorH = mix(3.6, 4.3, fract(vSeed * 13.7));
@@ -107,8 +112,13 @@ export function surveyFacadeMaterial(source: THREE.MeshStandardMaterial, env: En
           // Lobbies and street fronts glow along the ground floors.
           light += uCity * vertical * exp(-max(height - 3., 0.) / 7.) * (.1 + base) * vec3(.05, .036, .024);
         }
-        vec3 col = shade(seasonalSurface(base, n, vWorld), n, vWorld, sunShadow(vWorld, n));
-        gl_FragColor = vec4(applyHaze(col * (1. - pane * .35), light, vWorld), 1.);
+        float sh = sunShadow(vWorld, n);
+        float snowCov = (uSnow > .001 && uSnowLatScale > .001) ? snowCoverAt(n, vWorld, 0.) : 0.;
+        vec3 surfBase = snowCov > .01 ? snowMixAlbedo(base, vWorld, snowCov) : base;
+        vec3 col = shade(surfBase, n, vWorld, sh) * (1. - pane * .35);
+        if (snowCov > .01) col = applySnowShading(col, n, vWorld, sh, snowCov);
+        if (uWetness > .004) col = applySurfaceRainWeather(col, base, n, vWorld, sh, snowCov);
+        gl_FragColor = vec4(applyValleyMistEmit(applyHaze(col, light, vWorld), light, vWorld), 1.);
       }`,
   });
   material.customProgramCacheKey = () => 'survey-facade';
