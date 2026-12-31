@@ -2023,9 +2023,13 @@ export function stepBirdChaseCamera(
       bird.diveTuck > 0.55 && bird.speed > 38
         ? smooth01(bird.diveTuck, 0.55, 0.95) * smooth01(bird.speed, 38, 72)
         : 0;
+    const airspeedRush =
+      bird.phase !== 'landed' && (bird.speed > 30 || bird.boostBlend > 0.2)
+        ? clamp(smooth01(bird.speed, 30, 68) * 0.78 + bird.boostBlend * 0.26, 0, 1) * (1 - perch)
+        : 0;
     const rawShake = clamp(bird.cameraShake ?? 0, 0, 1);
     const fpScale = 1 - 0.35 * fpBlend;
-    const buffetAmp = Math.max(stoopActive * 0.030, rawShake * 0.026) * fpScale;
+    const buffetAmp = Math.max(stoopActive * 0.032, airspeedRush * 0.016, rawShake * 0.026) * fpScale;
     const bufRight = (Math.sin(shakeTime * 37.3) * 0.62 + Math.sin(shakeTime * 61.7 + 1.1) * 0.38) * buffetAmp;
     const bufUp = (Math.cos(shakeTime * 43.1 + 0.4) * 0.58 + Math.sin(shakeTime * 73.9 + 2.3) * 0.42) * buffetAmp;
 
