@@ -444,7 +444,7 @@ const FinishShader = {
     uGrade: { value: 0 },
     /** perceptual CAS sharpening for crisp roofs, trusses, and window grids */
     uSharp: { value: 0.3 },
-    /** 0..1 screen-edge wind streaks during fast bird flight (0 at tier 0 / reduced motion) */
+    /** 0..1 optical peripheral shutter motion-blur intensity during fast flight/drive (0 at tier 0 / reduced motion) */
     uWindStreaks: { value: 0 },
     /** 0..1 soft white veil when flying through volumetric clouds */
     uCloudVeil: { value: 0 },
@@ -746,6 +746,12 @@ const FinishShader = {
       // Sample premultiplied cloud+bird overlay once so CAS attenuates under clouds and step 4 reuses it
       vec4 ov = uHasOverlay > 0.5 ? sanitizeHDR4(textureLod(tOverlay, vUv, 0.0)) : vec4(0.0);
 
+      // Peripheral optical shutter motion factor (0 inside r < 0.22 so center sightline & eagle stay tack-sharp)
+      float aspectMot = uRes.x / max(uRes.y, 1.0);
+      vec2 pMot = (vUv - 0.5) * vec2(aspectMot, 1.0);
+      float motionEdge = smoothstep(0.22, 0.88, length(pMot));
+      float motionAmt = clamp(uWindStreaks, 0.0, 1.0) * motionEdge;
+
       float lC = hdrLuma(c);
       float pC = perceptualLuma(lC, uExposure);
       float pN = perceptualLuma(hdrLuma(n), uExposure);
@@ -756,22 +762,56 @@ const FinishShader = {
       float pMin = min(pC, min(min(pN, pS), min(pE, pW)));
       float pMax = max(pC, max(max(pN, pS), max(pE, pW)));
       float emissiveAtten = 1.0 - smoothstep(1.2, 4.5, lC * uExposure);
-      float sharpAmt = uSharp * 4.0 * emissiveAtten * (1.0 - ov.a);
+      float sharpAmt = uSharp * 4.0 * emissiveAtten * (1.0 - ov.a) * (1.0 - clamp(motionAmt * 1.4, 0.0, 1.0));
       float pSharp = clamp(pC + (pC - pAvg) * sharpAmt, pMin, pMax);
       float casGain = pC > 1e-4
         ? clamp((pSharp / pC) * ((1.0 - pC) / max(1.0 - pSharp, 1e-4)), 0.55, 1.75)
         : 1.0;
       vec3 hdr = c * casGain;
 
-      // 2. Linearize scene depth ONCE when volumetric atmosphere, sun rays, or depth-aware rainbow need it
+      // 2. Linearize scene depth ONCE when volumetric atmosphere, sun rays, rainbow, or optical motion blur need it
       float rawDepth = 1.0;
       float centerDist = 1e9;
       float centerRayDepth = 1.0;
-      if (uHasSunRays > 0.5 || uHasVolAtmo > 0.5 || uRainbow > 0.004) {
+      if (uHasSunRays > 0.5 || uHasVolAtmo > 0.5 || uRainbow > 0.004 || motionAmt > 0.002) {
         rawDepth = textureLod(uSceneDepth, clamp(vUv + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
         if (rawDepth < 0.99999) {
           centerDist = linearDistFromRaw(vUv, rawDepth);
           centerRayDepth = clamp(centerDist / 40000.0, 0.0, 1.0);
+        }
+      }
+
+      // 2b. Photorealistic depth-aware linear-HDR peripheral optical shutter motion blur
+      //     (replaces cartoon screen-edge concentration lines; runs before overlay composite so eagle stays razor-sharp)
+      if (motionAmt > 0.002 && rawDepth < 0.99999) {
+        // Perspective optical flow scales inversely with distance: near roofs/trees streak cleanly, far ridges gently, sky 0
+        float depthParallax = mix(1.0, 0.20, smoothstep(45.0, 2200.0, centerDist));
+        vec2 flowSpan = (vUv - 0.5) * (0.095 * motionAmt * depthParallax);
+        if (dot(flowSpan, flowSpan) > 1e-7) {
+          float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+          float caShift = 0.11 * motionAmt;
+          vec3 acc = hdr * 1.15;
+          vec3 wSum = vec3(1.15);
+          for (int i = 0; i < 8; i++) {
+            // Trailing inward shutter integration stays strictly inside [0, 1] viewport (zero border clamp artifacts)
+            float t = (float(i) + ign) / 8.0;
+            vec2 tapUv = clamp(vUv - flowSpan * t, vec2(0.0005), vec2(0.9995));
+            float tapDepth = textureLod(uSceneDepth, clamp(tapUv + uDepthJitterUv, vec2(0.0001), vec2(0.9999)), 0.0).r;
+            // Prevent bright sky from bleeding onto foreground rooftops/treetops along the shutter streak
+            float depthGuard = tapDepth >= 0.99999 ? 0.10 : 1.0;
+            vec3 tapCol = sanitizeHDR(textureLod(tScene, tapUv, 0.0).rgb);
+            float tR = max(t - caShift, 0.0);
+            float tB = t + caShift;
+            vec3 wRgb = vec3(
+              exp(-tR * tR * 2.2),
+              exp(-t * t * 2.2),
+              exp(-tB * tB * 2.2)
+            ) * depthGuard;
+            acc += tapCol * wRgb;
+            wSum += wRgb;
+          }
+          vec3 motionHdr = acc / max(wSum, vec3(1e-4));
+          hdr = mix(hdr, motionHdr, smoothstep(0.002, 0.055, motionAmt));
         }
       }
 
@@ -989,25 +1029,9 @@ const FinishShader = {
         veilCol = min(veilCol + vec3(.08, .05, .01) * coreSun, vec3(1.0));
         c = mix(c, veilCol, veilAmt);
       }
-      if (uWindStreaks > .002) {
-        float aspect = uRes.x / max(uRes.y, 1.);
-        vec2 p = (vUv - .5) * vec2(aspect, 1.);
-        float r = length(p);
-        float edgeMask = smoothstep(.32, .74, r);
-        if (edgeMask > .001) {
-          float ang = atan(p.y, p.x);
-          float sectors = 54.;
-          float aScaled = (ang + 3.14159265) * (sectors / 6.2831853);
-          float cell = floor(aScaled);
-          float fracA = fract(aScaled) - .5;
-          float hA = hash12(vec2(cell, 17.3));
-          float hB = hash12(vec2(cell, 41.9));
-          float radial = fract(r * (1.8 + hA * 1.4) - uTime * (2.6 + hB * 2.2) + hA * 7.1);
-          float dash = smoothstep(.12, .45, radial) * (1. - smoothstep(.70, .96, radial));
-          float thin = exp(-fracA * fracA * (42. + 32. * hB));
-          float streak = dash * thin * edgeMask * step(.28, hA) * uWindStreaks;
-          c = mix(c, vec3(.95, .97, 1.), clamp(streak * .46, 0., .55));
-        }
+      if (motionAmt > 0.002) {
+        // Subtle physical wide-angle lens cos^4 peripheral falloff as FOV widens at high speed
+        c *= 1.0 - 0.10 * motionAmt;
       }
       // Static fine grain: temporal screen noise must not look like unstable city lights.
       float g = hash12(vUv * uRes) - .5;

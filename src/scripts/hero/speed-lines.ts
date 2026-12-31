@@ -1,9 +1,11 @@
 /**
- * Unified zero-extra-draw-call Speed Lines intensity controller.
+ * Unified zero-extra-draw-call High-Speed Optical Motion Blur controller.
  *
- * Drives the existing `post.windStreaks` (`uWindStreaks` in `fusedFinalPass`)
- * across Stratospheric fast-travel, Airliner high-speed/warp/dives, Eagle flight,
- * and Drive mode highway boost — 0 extra render passes, 0 GPU cost at normal speeds.
+ * Drives `post.windStreaks` (`uWindStreaks` in `fusedFinalPass`, rendered as
+ * depth-aware linear-HDR peripheral optical shutter motion blur + wide-angle
+ * corner lens optics rather than cartoon screen lines) across Stratospheric
+ * fast-travel, Airliner high-speed/warp/dives, Eagle flight, and Drive mode
+ * highway boost — 0 extra render passes, 0 GPU cost at normal speeds.
  */
 
 export interface UnifiedSpeedLineInput {
