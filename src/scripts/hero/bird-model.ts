@@ -777,6 +777,8 @@ function createEagleMaterial(env: Env, boneUniforms: THREE.Matrix4[], sceneDepth
   const uPose = { value: new THREE.Vector4(0, 0, 0.2, 0.3) };
   // x = perchBlend, y = tailPitch, z = talonOpen (0 = tucked/gripped, 1 = wide open flare), w = motionScale (0 under reducedMotion)
   const uPosture = { value: new THREE.Vector4(0, 0, 0, 1) };
+  // Normalized high-airspeed slipstream factor in [0, 1] for continuous aerodynamic primary/secondary feather flutter
+  const uAirspeed = { value: 0 };
 
   const mat = new THREE.ShaderMaterial({
     uniforms: {
@@ -785,12 +787,14 @@ function createEagleMaterial(env: Env, boneUniforms: THREE.Matrix4[], sceneDepth
       uBones,
       uPose,
       uPosture,
+      uAirspeed,
     },
     side: THREE.DoubleSide,
     vertexShader: /* glsl */ `
       uniform mat4 uBones[${BONE_COUNT}];
       uniform vec4 uPose;
       uniform vec4 uPosture;
+      uniform float uAirspeed;
       uniform float uTime;
       attribute vec3 aColor;
       attribute vec2 aBone;
@@ -821,18 +825,18 @@ function createEagleMaterial(env: Env, boneUniforms: THREE.Matrix4[], sceneDepth
           float splayZ = (idx - 2.2) * (0.045 * spread - 0.032 * diveTuck) * t * (1.0 - perch);
           float sweepZ = (diveTuck * 0.20 - spread * 0.09) * t * (1.0 - perch);
           float tipCurlY = (load * 0.14 + spread * 0.07 - diveTuck * 0.08) * t * t * (1.0 - perch);
-          // High-speed aeroelastic trailing-edge primary feather flutter in steep stoops (0 under reducedMotion)
-          float stoopFlutter = smoothstep(0.35, 0.95, diveTuck) * (1.0 - perch) * motionScale;
+          // High-speed aeroelastic trailing-edge primary feather flutter in steep stoops & fast slipstream (0 under reducedMotion)
+          float stoopFlutter = clamp(max(smoothstep(0.35, 0.95, diveTuck), uAirspeed * 0.85), 0.0, 1.0) * (1.0 - perch) * motionScale;
           float fWave = sin(uTime * 38.0 + idx * 1.45 + t * 5.0) * 0.65
                       + sin(uTime * 61.0 - idx * 2.1 + side * 1.3) * 0.35;
           p.z += splayZ + sweepZ + fWave * stoopFlutter * 0.008 * t;
           p.y += tipCurlY + fWave * stoopFlutter * (0.018 + 0.010 * load) * t * t;
         }
 
-        // 1b. Trailing-edge secondary feather aeroelastic flutter on wing loft during steep stoops
+        // 1b. Trailing-edge secondary feather aeroelastic flutter on wing loft during steep stoops & fast flight
         if (kind == 5.0) {
           float trailEdge = smoothstep(0.58, 1.0, aFeat.y) * smoothstep(0.16, 0.92, aFeat.x);
-          float stoopFlutter = smoothstep(0.38, 0.95, uPose.x) * (1.0 - perch) * motionScale;
+          float stoopFlutter = clamp(max(smoothstep(0.38, 0.95, uPose.x), uAirspeed * 0.78), 0.0, 1.0) * (1.0 - perch) * motionScale;
           float secWave = sin(uTime * 34.0 + aFeat.x * 16.0 + aFeat.w * 2.1) * 0.70
                         + sin(uTime * 57.0 + aFeat.x * 29.0) * 0.30;
           p.y += secWave * stoopFlutter * trailEdge * (0.014 + 0.006 * uPose.z);
@@ -980,7 +984,7 @@ function createEagleMaterial(env: Env, boneUniforms: THREE.Matrix4[], sceneDepth
   });
   mat.customProgramCacheKey = () => 'bird-eagle-pbr-v2';
 
-  return { mat, uPose, uPosture };
+  return { mat, uPose, uPosture, uAirspeed };
 }
 
 function createAmbientFlockMaterial(env: Env, sceneDepth: BirdSceneDepthUniforms): THREE.ShaderMaterial {
@@ -1073,7 +1077,7 @@ export interface BirdRig {
 
 const AMBIENT_BIRD_COUNT = 5;
 const TRAIL_SAMPLES = 18;
-const TRAIL_MAX_AGE = 0.28;
+const TRAIL_MAX_AGE = 0.14;
 const THERMAL_MOTE_COUNT = 28;
 const PERCH_FX_COUNT = 24;
 const PERCH_FX_DUST_COUNT = 16;
@@ -1246,20 +1250,20 @@ function createWingtipTrailMaterial(env: Env, sceneDepth: BirdSceneDepthUniforms
       void main() {
         if (vAlpha < 0.005 || occludedBySceneDepth()) discard;
         float across = sin(clamp(vAcross, 0.0, 1.0) * 3.14159265);
-        // Luminous ice-white aerodynamic vortex core framed by soft sky-cyan vapour edges
+        // Whisper-subtle translucent aerodynamic air-wake core (natural humid vortex shimmer, never chalk-white stripes)
         float acrossD = (vAcross - 0.5) * 4.4;
         float core = exp(-(acrossD * acrossD));
         float soft = across * across;
-        float a = (soft * 0.24 + core * 0.22) * vAlpha;
-        if (a < 0.005) discard;
+        float a = (soft * 0.042 + core * 0.058) * vAlpha;
+        if (a < 0.004) discard;
         float dayMix = smoothstep(-0.05, 0.12, uSunDir.y);
         float golden = smoothstep(-0.04, 0.04, uSunDir.y) * (1.0 - smoothstep(0.10, 0.28, uSunDir.y));
-        vec3 outerTint = mix(vec3(0.76, 0.90, 1.0), vec3(1.0, 0.88, 0.74), golden * 0.75);
-        vec3 coreTint = mix(vec3(0.96, 0.99, 1.0), vec3(1.0, 0.96, 0.90), golden * 0.5);
-        vec3 dayCol = mix(mix(uHorizon, outerTint, 0.68), coreTint, core * 0.72) * (0.98 + 0.34 * length(uSunLight));
-        vec3 nightCol = mix(skyLight(vec3(0.0, 1.0, 0.0)) * 1.65 + vec3(0.70, 0.86, 1.0) * 0.22, vec3(0.95, 0.82, 0.64) * (0.30 * uCity) + vec3(0.42, 0.56, 0.72), core * 0.55);
-        vec3 col = clamp(mix(nightCol, dayCol, dayMix), 0.0, 3.0);
-        float outA = clamp(a, 0.0, 0.44);
+        vec3 outerTint = mix(uHorizon, vec3(0.96, 0.87, 0.74), golden * 0.55);
+        vec3 coreTint = mix(mix(uHorizon, vec3(0.96, 0.97, 0.98), 0.42), vec3(1.0, 0.94, 0.84), golden * 0.45);
+        vec3 dayCol = mix(outerTint, coreTint, core * 0.65) * (0.92 + 0.26 * length(uSunLight));
+        vec3 nightCol = mix(skyLight(vec3(0.0, 1.0, 0.0)) * 1.35 + vec3(0.45, 0.54, 0.68) * 0.14, vec3(0.85, 0.74, 0.58) * (0.22 * uCity) + vec3(0.32, 0.42, 0.56), core * 0.5);
+        vec3 col = clamp(mix(nightCol, dayCol, dayMix), 0.0, 2.2);
+        float outA = clamp(a, 0.0, 0.11);
         gl_FragColor = vec4(col * outA, outA);
       }
     `,
@@ -1286,7 +1290,7 @@ export function buildBirdRig(env: Env): BirdRig {
     uUseSceneDepth: { value: false },
   };
   const boneUniforms = Array.from({ length: BONE_COUNT }, () => new THREE.Matrix4());
-  const { mat: eagleMat, uPose, uPosture } = createEagleMaterial(env, boneUniforms, sceneDepth);
+  const { mat: eagleMat, uPose, uPosture, uAirspeed } = createEagleMaterial(env, boneUniforms, sceneDepth);
 
   const birdRoot = new THREE.Group();
   birdRoot.name = 'player-bird';
@@ -1646,7 +1650,7 @@ export function buildBirdRig(env: Env): BirdRig {
       const headFade = idx === 0 ? 0.25 : 1.0;
       const alpha = rib.strength[idx] * tailFade * headFade;
       if (alpha > 0.008) anyVisible = true;
-      const halfW = 0.026 + (1 - life) * 0.072;
+      const halfW = 0.015 + (1 - life) * 0.044;
 
       const p0 = (vBase + s * 2) * 3;
       trailPositions[p0] = px - sideVec.x * halfW;
@@ -1703,6 +1707,8 @@ export function buildBirdRig(env: Env): BirdRig {
 
       uPose.value.set(diveTuck, spreadBrake, wingLoad, tailFan);
       uPosture.value.set(perch, tailPitch, clamp(talonOpenState, 0, 1), reducedMotion ? 0 : 1);
+      const speedRush = clamp((state.speed - 25) / 36, 0, 1);
+      uAirspeed.value = clamp(Math.max(speedRush, state.boostBlend * 0.72), 0, 1) * (1 - perch);
 
       // Hide eagle body cleanly once the camera approaches within the brow envelope (< 1.35 m)
       // so both Chase -> Eagle Eye and Eagle Eye -> Chase glide smoothly over the eagle's crown!
@@ -1740,10 +1746,11 @@ export function buildBirdRig(env: Env): BirdRig {
       const headYaw = lerp(-state.bankDeg * RAD * 0.28, perchScanYaw, perch);
       headBone.rotation.set(headPitch, headYaw, 0);
 
-      // 3. Articulated 2-joint wings (gliding dihedral, deep S-curve flapping, dive tuck, braking spread, perched fold)
-      const flyShldZ = 0.09 + wingLoad * 0.06 + sinP * 0.56 * amp - diveTuck * 0.14 + spreadBrake * 0.05;
-      const flyWristZ = -0.10 + wingLoad * 0.04 + sinLag * 0.48 * amp - diveTuck * 0.12 - spreadBrake * 0.04;
-      const flySweepY = diveTuck * 0.38 - spreadBrake * 0.16 + (1 - Math.max(0, sinP)) * 0.07 * amp;
+      // 3. Articulated 2-joint wings (gliding dihedral, deep S-curve flapping, dive & high-speed sweep tuck, braking spread, perched fold)
+      const speedTuck = speedRush * 0.16 * (1 - spreadBrake);
+      const flyShldZ = 0.09 + wingLoad * 0.06 + sinP * 0.56 * amp - (diveTuck + speedTuck * 0.45) * 0.14 + spreadBrake * 0.05;
+      const flyWristZ = -0.10 + wingLoad * 0.04 + sinLag * 0.48 * amp - (diveTuck + speedTuck * 0.45) * 0.12 - spreadBrake * 0.04;
+      const flySweepY = diveTuck * 0.38 + speedTuck - spreadBrake * 0.16 + (1 - Math.max(0, sinP)) * 0.07 * amp;
       const flyTwistX = cosP * 0.16 * amp + spreadBrake * 0.24 - diveTuck * 0.06;
 
       // Perched folded wing angles (tucked neatly back and down along the eagle's flanks)
