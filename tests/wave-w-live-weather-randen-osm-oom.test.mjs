@@ -250,9 +250,11 @@ test('Wave W winter snowy-road tire ruts, cumulus cell lifecycle (uWind / K) & c
 
   const cloudsV2Fs = fs.readFileSync(path.resolve('src/scripts/hero/clouds-v2-shader.ts'), 'utf8');
   const lifeBlock = cloudsV2Fs.slice(cloudsV2Fs.indexOf('cumulusCellLife'), cloudsV2Fs.indexOf('float densityV2'));
-  assert.match(lifeBlock, /length\(uWind \/ K\)/, 'cumulusCellLife must divide uWind by K for metric displacement');
+  assert.match(lifeBlock, /dot\(uWind \/ K, wDir\)/, 'cumulusCellLife must project metric uWind / K onto uWindDir');
   assert.doesNotMatch(lifeBlock, /\buTime\b/, 'cumulusCellLife must use cloud-clock uWind so reducedMotion/World Freeze pause cleanly');
-  assert.match(cloudsV2Fs, /effCol\.r = col\.r \* mix\(1\., mix\(\.76, 1\., cellLife\), lifeW\);/);
+  assert.match(cloudsV2Fs, /float widthLife = smoothstep\(\.02, \.45, cellGrowth\);/);
+  assert.match(cloudsV2Fs, /float topLife = smoothstep\(\.18, \.92, cellGrowth\);/);
+  assert.match(cloudsV2Fs, /effCol\.r = min\(col\.r, col\.r \* mix\(1\., mix\(\.24, 1\., topLife\), lifeW\)\);/);
   assertNoInvertedNumericSmoothstep(cloudsV2Fs, 'clouds-v2-shader.ts');
 
   const sunRaysSrc = fs.readFileSync(path.resolve('src/scripts/hero/sun-rays.ts'), 'utf8');

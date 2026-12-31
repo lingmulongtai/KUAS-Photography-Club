@@ -19,6 +19,7 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
       uniform mediump sampler3D uCloudDetail;
       uniform bool uUseV2Noise;
       uniform int uV2SunSteps;
+      uniform vec2 uWindDir;
       uniform float uBase;
       uniform float uTop;
       uniform float uStormDark;
@@ -77,20 +78,32 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
       }
 
       vec3 cloudCoordV2(vec3 pos){
-        // Larger world tile than v1 so single cumulus heads span ~450-850 m with buoyant vertical domes.
-        float invCell = isStyle(4.) ? .00030
-                      : isStyle(3.) ? .00038
-                      : isStyle(5.) ? .00042
-                      : isStyle(2.) ? .00054
-                      : .00048;
-        vec3 p = pos - vec3(uWind.x, 0., uWind.y) / K;
-        // Slightly < 1.0 yScale keeps cauliflower domes and rain decks vertically buoyant instead of squashed slabs.
+        // Balanced world tile so each cumulus bank splits into rich multi-lobe cauliflower turrets instead of single smooth blobs.
+        float invCell = isStyle(4.) ? .00034
+                      : isStyle(3.) ? .00042
+                      : isStyle(5.) ? .00044
+                      : isStyle(2.) ? .00056
+                      : .00056;
+        vec2 windM = uWind / K;
+        vec2 wDir = length(uWindDir) > 1e-3 ? normalize(uWindDir) : vec2(1., 0.);
+        float signedWindM = dot(uWind / K, wDir);
+        float relY = max(pos.y - uBase, 0.);
+        // Gentle altitude-dependent downwind shear matched to lookupColumnV2 so turrets tilt naturally without hitting vertical column walls.
+        float shearSlope = isStyle(4.) ? .18 : isStyle(3.) ? .18 : isStyle(5.) ? .05 : .10;
+        vec3 p = pos - vec3(windM.x, 0., windM.y);
+        p.xz -= wDir * (relY * shearSlope);
+        // Keep fair-weather cumulus horizontally cushioned (yScale > 1 -> never vertical thumbs) while tall towers stay vertically buoyant.
         float yScale = isStyle(4.) ? .78
-                     : isStyle(3.) ? .82
-                     : isStyle(5.) ? .68
-                     : isStyle(2.) ? .88
-                     : .85;
-        return vec3(p.x, p.y * yScale, p.z) * invCell;
+                     : isStyle(3.) ? .80
+                     : isStyle(5.) ? .72
+                     : isStyle(2.) ? 1.02
+                     : 1.18;
+        vec3 q = vec3(p.x, p.y * yScale, p.z) * invCell;
+        // Style-gated buoyant macro thermal updraft (exact 200.0 integer UV wrap across v2 & 0.85 legacy scales).
+        float riseRate = isStyle(4.) ? .34 : isStyle(3.) ? .30 : isStyle(5.) ? .08 : isStyle(2.) ? .14 : .22;
+        float macroRiseUV = mod(signedWindM * invCell * riseRate, 200.0);
+        q.y -= macroRiseUV;
+        return q;
       }
 
       vec4 sampleShapeV2(vec3 q){
@@ -120,10 +133,13 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
         bool tower = isStyle(3.) || isStyle(4.);
         vec2 xz = pos.xz;
         if (tower){
-          vec3 pShift = pos - vec3(uWind.x, 0., uWind.y) / K;
+          vec2 windM = uWind / K;
+          vec2 wDir = length(uWindDir) > 1e-3 ? normalize(uWindDir) : vec2(1., 0.);
+          vec3 pShift = pos - vec3(windM.x, 0., windM.y);
           vec3 w0 = sampleShapeV2(pShift * .00014).rgb - .5;
           vec3 w1 = sampleShapeV2(pShift * .00036 + vec3(.31, .17, .73)).rgb - .5;
           xz += (w0.xz * .18 + w1.xz * .07) * (uTop - uBase) * smoothstep(.05, .85, h);
+          xz -= wDir * ((pos.y - uBase) * .18);
         }
         vec3 col = lookupColumn(xz * K - uWind + uOffset);
         bool inAnvil = isStyle(4.) && col.b > .001 && h > .74;
@@ -132,37 +148,40 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
       }
 
       /**
-       * Per-style HZD/Nubis vertical profile:
-       * soft undulating dome-curved base (margins lift upward and noise-vary so bases never form flat slabs)
-       * and gradual billowing crown taper. High-coverage decks retain a fuller mid-layer so overcast
-       * weather stays continuous while keeping lumpy, soft undersides.
+       * Per-style HZD/Nubis vertical profile with crisp Lifting Condensation Level (LCL) base
+       * and asymmetric evaporating base lift during cumulus thermal dissipation (decayAmt).
        */
-      float heightGradientV2(float h, vec3 col, float baseNoise, float deckFill){
+      float heightGradientV2(float h, vec3 col, float baseNoise, float deckFill, float decayAmt){
         float topH = max(col.r, .08);
         float cov = col.g;
         float hn = clamp(h / topH, 0., 1.);
         bool isDeck = isStyle(2.) || isStyle(5.);
 
+        // Active cumulus share the atmospheric LCL condensation floor with softly billowed organic undersides
+        // (never razor-cut horizontal ruler lines); dissipating clouds lift gently from below without hollow tubes.
         float baseLift = isStyle(5.) ? mix(.14, .02, cov)
-                       : isStyle(2.) ? mix(.13, .02, cov)
-                       : (isStyle(3.) || isStyle(4.)) ? mix(.12, .01, cov)
-                       : mix(.17, .02, cov);
-        baseLift = clamp(baseLift + (.5 - baseNoise) * (isStyle(5.) ? .24 : mix(.14, .08, deckFill)), 0., .38);
-        float baseRise = isStyle(5.) ? .32
-                       : isStyle(2.) ? .22
-                       : (isStyle(3.) || isStyle(4.)) ? .18
-                       : .24;
-        float baseGrad = smoothstep(baseLift, min(baseLift + baseRise, .72), hn);
+                       : isStyle(2.) ? mix(.11, .02, cov)
+                       : (isStyle(3.) || isStyle(4.)) ? mix(.08, .01, cov)
+                       : mix(.085, .015, cov);
+        baseLift += decayAmt * ((isStyle(3.) || isStyle(4.)) ? .06 : .12);
+        baseLift = clamp(baseLift + (.5 - baseNoise) * (isStyle(5.) ? .24 : mix(.12, .16, decayAmt)), 0., .48);
+        float baseRise = (isStyle(5.) ? .30
+                       : isStyle(2.) ? .20
+                       : (isStyle(3.) || isStyle(4.)) ? .14
+                       : .14) + decayAmt * .14;
+        float baseGrad = smoothstep(baseLift, min(baseLift + baseRise, .78), hn);
 
         float baseTopStart = isStyle(5.) ? .56
                            : isStyle(2.) ? .50
-                           : (isStyle(3.) || isStyle(4.)) ? .52
-                           : .42;
+                           : (isStyle(3.) || isStyle(4.)) ? .50
+                           : .46;
         float topStart = mix(baseTopStart, isDeck ? .74 : .66, deckFill);
         float topGrad = 1. - smoothstep(topStart, 1., hn);
-        topGrad = topGrad <= 1e-5 ? 0. : pow(topGrad, mix(.82, .72, deckFill));
+        topGrad = topGrad <= 1e-5 ? 0. : pow(topGrad, mix(.78, .68, deckFill));
+        // Gentle upper turret tapering keeps tall thunderheads sculpted into rounded cauliflower summits, never boxy tubes.
+        float flankTaper = (isStyle(3.) || isStyle(4.)) ? mix(1.0, .74, smoothstep(.32, .92, hn)) : 1.0;
 
-        float grad = baseGrad * topGrad;
+        float grad = baseGrad * topGrad * flankTaper;
         if (isStyle(4.) && col.b > .001){
           float anvil = smoothstep(.76, .86, h) * (1. - smoothstep(.93, 1., h)) * col.b * .72;
           grad = max(grad, anvil);
@@ -170,32 +189,49 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
         return grad;
       }
 
+      /** Single thermal cell phase evaluator returning vec2(growth, decay), strictly C1-zero at ph=0 and ph=1. */
+      vec2 evalThermalPulse(float lifeClock, vec2 cellId, float seedOff){
+        float rnd = hash12(cellId + vec2(3.1 + seedOff, 7.7 - seedOff));
+        float freq = .75 + .25 * floor(fract(rnd * 13.7) * 3.);
+        float ph = fract(lifeClock * freq + rnd);
+        // Asymmetric atmospheric convection: brief clear-air gap -> brisk LCL surge -> lush mature hold -> organic wispy decay
+        float rise = smoothstep(.06, .36, ph);
+        float fall = 1. - smoothstep(.64, .96, ph);
+        float growth = rise * fall;
+        float decay = smoothstep(.60, .88, ph) * (1. - smoothstep(.94, 1., ph));
+        return vec2(growth, decay);
+      }
+
+      vec2 sampleThermalGrid(vec2 p, float lifeClock, float seedOff){
+        vec2 ci = floor(p);
+        vec2 cf = fract(p);
+        vec2 u = cf * cf * (3. - 2. * cf);
+        vec2 v00 = evalThermalPulse(lifeClock, ci, seedOff);
+        vec2 v10 = evalThermalPulse(lifeClock, ci + vec2(1., 0.), seedOff);
+        vec2 v01 = evalThermalPulse(lifeClock, ci + vec2(0., 1.), seedOff);
+        vec2 v11 = evalThermalPulse(lifeClock, ci + vec2(1., 1.), seedOff);
+        return mix(mix(v00, v10, u.x), mix(v01, v11, u.x), u.y);
+      }
+
       /**
-       * Smooth bilinear cumulus cell lifecycle (birth -> buoyant growth -> dissipation) driven strictly
-       * by metric cloud-clock displacement (uWind / K) so reducedMotion & World Freeze pause cleanly
-       * while realistic clouds cycle over ~35-50 min real-time (~25 s at 100x timelapse).
-       * Cell frequencies are quantized to 0.25 steps so mod(..., 8*pi*1000) wraps with C1 continuity.
+       * Two-scale staggered asymmetric cumulus thermal lifecycle (nucleation at LCL -> rapid vertical
+       * turret growth -> mature billowing -> base-lifting wispy dissipation), driven strictly by metric
+       * cloud-clock displacement (uWind / K) so reducedMotion & World Freeze pause cleanly while
+       * real-time and timelapse skies show continuous cloud birth & dissolution.
+       * Frequencies are quantized to 0.25 steps so mod(..., 4000.0) wraps with C1 continuity.
        * Zero extra raymarch steps and strictly <= col.r so emptyColumnRun acceleration stays exact.
        */
-      float cumulusCellLife(vec2 windPosXZ){
-        vec2 cp = windPosXZ * .00072;
-        vec2 ci = floor(cp);
-        vec2 cf = fract(cp);
-        vec2 u = cf * cf * (3. - 2. * cf);
-        float lifeClock = mod(length(uWind / K) * .00034, 25132.7412);
-        float p00 = hash12(ci + vec2(3.1, 7.7));
-        float p10 = hash12(ci + vec2(4.1, 7.7));
-        float p01 = hash12(ci + vec2(3.1, 8.7));
-        float p11 = hash12(ci + vec2(4.1, 8.7));
-        float f00 = .75 + .25 * floor(fract(p00 * 13.7) * 3.);
-        float f10 = .75 + .25 * floor(fract(p10 * 13.7) * 3.);
-        float f01 = .75 + .25 * floor(fract(p01 * 13.7) * 3.);
-        float f11 = .75 + .25 * floor(fract(p11 * 13.7) * 3.);
-        float v00 = .5 + .5 * sin(lifeClock * f00 + p00 * 6.2831853);
-        float v10 = .5 + .5 * sin(lifeClock * f10 + p10 * 6.2831853);
-        float v01 = .5 + .5 * sin(lifeClock * f01 + p01 * 6.2831853);
-        float v11 = .5 + .5 * sin(lifeClock * f11 + p11 * 6.2831853);
-        return mix(mix(v00, v10, u.x), mix(v01, v11, u.x), u.y);
+      vec2 cumulusCellLife(vec2 windPosXZ){
+        vec2 wDir = length(uWindDir) > 1e-3 ? normalize(uWindDir) : vec2(1., 0.);
+        float signedWindM = dot(uWind / K, wDir);
+        float lifeClock = mod(signedWindM * .00020, 4000.0);
+        // Primary ~1,350 m convective thermal cells + 37-deg rotated ~2,150 m mesoscale clusters
+        vec2 primary = sampleThermalGrid(windPosXZ * .00074, lifeClock, 0.);
+        vec2 rotXZ = mat2(.8, -.6, .6, .8) * windPosXZ;
+        vec2 secondary = sampleThermalGrid(rotXZ * .00046 + vec2(11.3, -5.7), lifeClock, 19.3);
+        float growth = clamp(max(primary.x, secondary.x * .92) * .74 + (primary.x + secondary.x) * .22, 0., 1.);
+        float decay = mix(secondary.y, primary.y, smoothstep(-.12, .12, (primary.x + primary.y) - (secondary.x + secondary.y) * .75));
+        return vec2(growth, decay);
       }
 
       /**
@@ -203,42 +239,56 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
        * detailLevel: 0 = shape only (far sun sample), 1 = shape + 32^3 detail (near sun samples),
        * 2 = shape + 32^3 detail + close-range fine florets (primary raymarch step).
        */
-      float densityV2(vec3 pos, float dist, vec3 col, int detailLevel){
+      float densityV2(vec3 pos, float dist, vec3 col, int detailLevel, out float effTopH){
+        effTopH = col.r;
         float h = (pos.y - uBase) / (uTop - uBase);
         if (h <= 0. || h >= 1.) return 0.;
 
         bool tower = isStyle(3.) || isStyle(4.);
         bool isDeck = isStyle(2.) || isStyle(5.);
+        bool isSnowDeck = isStyle(5.);
         float effCov = isStyle(4.) ? max(col.g, col.b * .85 * smoothstep(.74, .84, h)) : col.g;
         if (effCov <= .001) return 0.;
         // High-coverage factor: 0 for scattered/broken cumulus (full head separation),
         // smoothly rising toward 1 in overcast decks so heavy weather stays closed with soft lumpy bellies.
         float deckFill = smoothstep(isDeck ? .44 : .60, .92, effCov);
 
-        // Staggered independent cumulus cell birth/growth/decay (suppressed in solid overcast decks)
+        // Staggered asymmetric cumulus cell nucleation, buoyant turret growth, and wispy dissipation
+        // (gently damped on stratocumulus and excluded on solid rain/snow decks)
         vec3 effCol = col;
-        if (!isDeck && deckFill < .95) {
+        float decayAmt = 0.;
+        if (!isSnowDeck && deckFill < .95) {
           vec2 windPosXZ = pos.xz - uWind / K;
-          float cellLife = cumulusCellLife(windPosXZ);
-          float lifeW = (1. - deckFill * .88) * (tower ? .55 : .82);
-          // Modulate topH strictly <= col.r so lookupColumnV2 emptyColumnRun remains conservative
-          effCol.r = col.r * mix(1., mix(.76, 1., cellLife), lifeW);
-          effCov = clamp(effCov * mix(1., mix(.82, 1.08, cellLife), lifeW), 0., 1.);
-          if (h >= effCol.r && !(isStyle(4.) && col.b > .001 && h > .74)) return 0.;
+          vec2 life = cumulusCellLife(windPosXZ);
+          float cellGrowth = life.x;
+          float cellDecay = life.y;
+          // Supercell thunderheads evolve slowly as coherent systems; fair/broken cumulus cycle briskly from LCL.
+          float lifeW = (1. - deckFill * .88) * (isStyle(2.) ? .28 : tower ? .26 : .82);
+          // True atmospheric cumulus physics:
+          // 1) Horizontal condensation spreads FIRST along the LCL floor (concave widthLife)
+          // 2) Buoyant cauliflower dome surges vertically SECOND once the base is wide (convex topLife)
+          // 3) On decay, height subsides into a wide soft wisp before fading cleanly — zero cones, zero needles, zero hollow tubes.
+          // Strictly <= col.r so lookupColumnV2 emptyColumnRun acceleration stays exact.
+          float widthLife = smoothstep(.02, .45, cellGrowth);
+          float topLife = smoothstep(.18, .92, cellGrowth);
+          effCov = clamp(effCov * mix(1., mix(tower ? .45 : .04, 1.12, widthLife), lifeW), 0., 1.);
+          effCol.r = min(col.r, col.r * mix(1., mix(.24, 1., topLife), lifeW));
+          effTopH = effCol.r;
+          decayAmt = cellDecay * lifeW;
+          if (effCov <= .005 || (h >= effCol.r && !(isStyle(4.) && col.b > .001 && h > .74))) return 0.;
         }
 
         vec3 q = cloudCoordV2(pos);
         vec4 shapeN = sampleShapeV2(q);
 
-        float hGrad = heightGradientV2(h, effCol, shapeN.r, deckFill);
+        float hGrad = heightGradientV2(h, effCol, shapeN.r, deckFill, decayAmt);
         if (hGrad <= .001) return 0.;
 
-        // HZD base shape: remap(perlinWorley, -(1 - worleyFBM), 1, 0, 1)
-        // Contrast stretch separates cumulus heads at low/mid coverage and relaxes as cov -> 1.
+        // HZD base shape: crisp Worley-Perlin cauliflower florets with deep multi-lobe relief (never smooth gumdrops).
         float worleyFbm = shapeN.g * .625 + shapeN.b * .25 + shapeN.a * .125;
-        float baseShape = clamp(remap(shapeN.r, -(1. - worleyFbm), 1., 0., 1.), 0., 1.);
-        float contrastLo = mix(isDeck ? .12 : .16, 0., deckFill);
-        baseShape = clamp(remap(baseShape, contrastLo, .96, 0., 1.), 0., 1.);
+        float baseShape = clamp(remap(shapeN.r, -(1. - worleyFbm) * mix(.92, 1.0, deckFill), 1., 0., 1.), 0., 1.);
+        float contrastLo = mix(isDeck ? .12 : .15, 0., deckFill);
+        baseShape = clamp(remap(baseShape, contrastLo, .94, 0., 1.), 0., 1.);
         // Lift cellular crevice floor in overcast cores so decks undulate softly without sky punch-through.
         baseShape = mix(baseShape, .28 + .72 * baseShape, deckFill * (isDeck ? .82 : .55));
         float shaped = baseShape * hGrad;
@@ -256,25 +306,34 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
           float detailEnd = tower ? 44000. : mix(40000., 72000., highAlt);
           float detailFade = 1. - smoothstep(detailStart, detailEnd, dist);
           if (detailFade > .001){
-            // Curl-like 3D distortion from shape bands + buoyant vertical convective boiling
-            // (driven by cloud-clock uWind so it freezes cleanly under reducedMotion; 320 * 0.0625 = 20.0 exact integer UV wrap).
-            float boilPhase = mod(length(uWind) * .00062, 320.0);
-            float boilWave = sin(boilPhase * .39269908 + h * 3.14159);
+            // Metric cloud-clock convective boiling & toroidal vortex roll-up (signed dot(uWind / K, wDir) in metres):
+            // ~4.5 m/s vertical convective roll in 1x, freezing cleanly under reducedMotion & World Freeze,
+            // with exact integer UV wrap on BOTH v2-gpu (320 * 0.0625 = 20.0) and tiers 0-1 legacy 0.85 fallback
+            // (320 * 0.0625 * 0.85 = 17.0), and exact 2*pi wave period (320 * pi/8 = 40*pi).
+            vec2 wDir = length(uWindDir) > 1e-3 ? normalize(uWindDir) : vec2(1., 0.);
+            float signedWindM = dot(uWind / K, wDir);
+            float boilPhase = mod(signedWindM * .0095, 320.0);
+            float boilSin = sin(boilPhase * .39269908 + h * 3.14159265);
+            float boilCos = cos(boilPhase * .39269908 - h * 2.3561945);
+            float crownSpread = mix(.78, 1.24, smoothstep(.28, .85, hn));
             vec3 curl = vec3(
-              shapeN.g - shapeN.b + boilWave * .035,
+              shapeN.g - shapeN.b + boilSin * .065,
               shapeN.b - shapeN.a,
-              shapeN.a - shapeN.g - boilWave * .035
-            ) * (tower ? .38 : .32);
-            vec3 detailQ = q * (tower ? 3.2 : 3.9) + curl + vec3(0., -h * .24 - boilPhase * .0625, 0.);
+              shapeN.a - shapeN.g + boilCos * .065
+            ) * ((tower ? .40 : .34) * crownSpread);
+            // Downwind shear drift of upper wisps + upward thermal billow roll-up
+            vec3 shearShift = vec3(-wDir.x * hn * .28, -h * .26 - boilPhase * .0625, -wDir.y * hn * .28);
+            vec3 detailQ = q * (tower ? 3.2 : 3.9) + curl + shearShift;
             vec3 detailN = sampleDetailV2(detailQ);
             float detailFbm = detailN.r * .625 + detailN.g * .25 + detailN.b * .125;
             // Invert toward the base for wispy frayed undersides and crisp cauliflower tops (HZD).
             float detailMod = mix(detailFbm, 1. - detailFbm, smoothstep(.04, .28, hn));
-            // Relax hole-carving erosion as coverage -> 1 so overcast decks stay solid yet lumpy.
+            // Relax hole-carving erosion as coverage -> 1; amplify wispy edge shredding during thermal decay.
             float covErodeScale = mix(1., isDeck ? .40 : .56, deckFill);
-            float edgeMask = 1. - d * mix(tower ? .32 : .36, .74, deckFill);
-            float erodeStrength = (isStyle(4.) ? .68 : isStyle(3.) ? .66 : isStyle(5.) ? .46 : .64)
-              * detailFade * edgeMask * covErodeScale;
+            float decayShred = 1. + decayAmt * .42;
+            float edgeMask = 1. - d * mix(tower ? .26 : .28, .72, deckFill);
+            float erodeStrength = (isStyle(4.) ? .72 : isStyle(3.) ? .70 : isStyle(5.) ? .46 : .72)
+              * detailFade * edgeMask * covErodeScale * decayShred;
             d = clamp(remap(d, detailMod * erodeStrength, 1., 0., 1.), 0., 1.);
 
             // Fine close-range cauliflower floret pass (~25-50 m) on primary raymarch steps only.
@@ -282,10 +341,10 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
             if (detailLevel > 1){
               float closeFade = 1. - smoothstep(tower ? 10000. : 7000., tower ? 26000. : 22000., dist);
               if (closeFade > .001 && d > .001){
-                vec3 fineN = sampleDetailV2(q * (tower ? 7.6 : 8.8) + curl * 1.8 + detailN * .16);
+                vec3 fineN = sampleDetailV2(q * (tower ? 7.6 : 8.8) + curl * 1.9 + detailN * .18 + vec3(0., -boilPhase * .125, 0.));
                 float fineFbm = fineN.r * .625 + fineN.g * .25 + fineN.b * .125;
                 float fineMod = mix(fineFbm, 1. - fineFbm, smoothstep(.04, .26, hn));
-                float fineErode = fineMod * .38 * closeFade * (1. - d * mix(.44, .78, deckFill)) * covErodeScale;
+                float fineErode = fineMod * .38 * closeFade * (1. - d * mix(.44, .78, deckFill)) * covErodeScale * decayShred;
                 d = clamp(remap(d, fineErode, 1., 0., 1.), 0., 1.);
               }
             }
@@ -293,6 +352,7 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
           }
         }
 
+        effTopH = effCol.r;
         if (d <= 1e-5) return 0.;
         // Soften outer cloud-margin opacity gently when looking down from stratospheric cruise so
         // clouds read as wispy, billowing 3D formations rather than sharp uniform cutout blobs.
@@ -471,7 +531,8 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
             emptyFine = 0;
 
             float sampleDist = t + dt * .5;
-            float d = densityV2(pos, sampleDist, colData, 2);
+            float effTopH = colData.r;
+            float d = densityV2(pos, sampleDist, colData, 2, effTopH);
             if (uUseDepth && sceneDist < 1e8) {
               d *= smoothstep(0., 45., sceneDist - sampleDist);
             }
@@ -481,7 +542,7 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
             }
 
             float h = clamp((pos.y - uBase) / layerDepth, 0., 1.);
-            float hn = clamp(h / max(colData.r, .08), 0., 1.);
+            float hn = clamp(h / max(effTopH, .08), 0., 1.);
 
             // Cone-sampled sun optical depth using the v2 density (5 samples at tier >= 3, 4 at tier 2;
             // cap to 2 shape-only sun steps beyond 50 km cruise horizon to keep stratospheric FPS locked).
@@ -497,7 +558,8 @@ export function buildCloudsV2FragmentShader(detail: number, far: number): string
               vec3 scol = lookupColumnV2(sp);
               if (scol.g > .001 || (isStyle(4.) && scol.b > .001)) {
                 int sunDetail = (!farCruiseSun && s < effSunSteps - 1) ? 1 : 0;
-                od += densityV2(sp, sampleDist + sdDist, scol, sunDetail) * sdWeight;
+                float sTopH;
+                od += densityV2(sp, sampleDist + sdDist, scol, sunDetail, sTopH) * sdWeight;
               }
             }
             od *= ls * extinction * .72;
