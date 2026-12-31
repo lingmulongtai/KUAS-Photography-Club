@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { BuildingColliderWorld, ColliderPrimitive } from './building-collider';
 import { CLOUD_SHADOW_GLSL, ENV_GLSL, type Env } from './env';
+import { VALLEY_MIST_GLSL } from './valley-mist-glsl';
 import { toLocal } from './geo';
 import type { GroundElevationSample } from './navigation-plan';
 import {
@@ -1409,6 +1410,7 @@ function createAirportSolidMaterial(env: Env): THREE.ShaderMaterial {
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${CLOUD_SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
       uniform float uWetness;
       varying vec3 vWorld, vNormal, vColor;
       varying float vEmit, vGlass, vSurf;
@@ -1542,7 +1544,7 @@ function createAirportSolidMaterial(env: Env): THREE.ShaderMaterial {
         vec3 emitCol = mix(mix(vec3(1., .80, .50), coolTower, vGlass * .45), warmConcourse, isTerminalGlass);
         float emitBand = mix(.22 + .26 * windowBand, .08 + .72 * windowBand, isTerminalGlass);
         vec3 emit = emitCol * vEmit * emitBand * uCity * litScale;
-        gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.);
+        gl_FragColor = vec4(applyValleyMistEmit(applyHaze(lit, emit, vWorld), emit, vWorld), 1.);
       }
     `,
   });
@@ -2780,6 +2782,7 @@ function createAmbientJetBodyMaterial(env: Env, placeholderTex: THREE.Texture): 
     `,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
+      ${VALLEY_MIST_GLSL}
       uniform sampler2D uTex;
       uniform float uUseTex;
       varying vec3 vWorld;
@@ -2800,7 +2803,8 @@ function createAmbientJetBodyMaterial(env: Env, placeholderTex: THREE.Texture): 
         float winMask = uUseTex * (1.0 - smoothstep(0.35, 0.70, texel.a));
         vec3 winEmit = vec3(1.0, 0.80, 0.44) * winMask * smoothstep(0.05, 0.55, uCity) * 1.15;
         vec3 tailEmit = vInstColor * vLivery * 0.28 * uCity;
-        gl_FragColor = vec4(applyHaze(lit, winEmit + tailEmit, vWorld), vOpacity);
+        vec3 totalEmit = winEmit + tailEmit;
+        gl_FragColor = vec4(applyValleyMistEmit(applyHaze(lit, totalEmit, vWorld), totalEmit, vWorld), vOpacity);
       }
     `,
   });

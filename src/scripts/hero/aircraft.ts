@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ENV_GLSL, type Env } from './env';
+import { VALLEY_MIST_GLSL } from './valley-mist-glsl';
 import {
   AIRLINER_FLIGHTS,
   HELICOPTER_FLIGHTS,
@@ -405,6 +406,7 @@ function createAircraftMaterial(env: Env): THREE.ShaderMaterial {
     `,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
+      ${VALLEY_MIST_GLSL}
       varying vec3 vWorld, vNormal, vColor;
       varying float vOpacity;
       void main(){
@@ -412,7 +414,7 @@ function createAircraftMaterial(env: Env): THREE.ShaderMaterial {
         vec3 lit = shade(vColor, n, vWorld, 1.);
         // Subtle cabin window glow & tailfin logo floodlight at night.
         vec3 emit = (vec3(.95, .86, .68) * .045 + vColor * .08) * uCity;
-        gl_FragColor = vec4(applyHaze(lit, emit, vWorld), vOpacity);
+        gl_FragColor = vec4(applyValleyMistEmit(applyHaze(lit, emit, vWorld), emit, vWorld), vOpacity);
       }
     `,
   });

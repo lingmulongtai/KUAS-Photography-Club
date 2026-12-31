@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
+import { VALLEY_MIST_GLSL } from './valley-mist-glsl';
 import type { Heightfield } from './heightfield';
 import { SHADOW_LAYER } from './shadow';
 import { plazaSurface } from './kyoto-station';
@@ -54,6 +55,7 @@ function stationMaterial(source: THREE.MeshStandardMaterial, env: Env, groundY: 
     fragmentShader: `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
       uniform sampler2D uPhoto;
       uniform vec3 uTint;
       uniform float uGroundY;
@@ -179,7 +181,7 @@ function stationMaterial(source: THREE.MeshStandardMaterial, env: Env, groundY: 
           opacity = mix(.16 + .34*grazing, .88, bars);
           light += uCity * mix(vec3(.055,.036,.021),vec3(.018,.014,.009),bars);
         }
-        gl_FragColor = vec4(applyHaze(col, light, vWorld), opacity);
+        gl_FragColor = vec4(applyValleyMistEmit(applyHaze(col, light, vWorld), light, vWorld), opacity);
       }`,
   });
   material.customProgramCacheKey = () => 'station-detail';

@@ -1,6 +1,7 @@
 import {finishSteps} from './task-yield';
 import * as THREE from 'three';
 import { CLOUD_SHADOW_GLSL, ENV_GLSL, type Env } from './env';
+import { VALLEY_MIST_GLSL } from './valley-mist-glsl';
 import type { Heightfield } from './heightfield';
 import { LINE, type LineFeature } from './lines-data';
 import { ROAD_WIDTH } from './roads';
@@ -186,6 +187,7 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${CLOUD_SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
       uniform float uFadeStart;
       varying vec3 vWorld;
       varying vec3 vNormal;
@@ -222,7 +224,7 @@ export function* buildCarsSteps(env: Env, hf: Heightfield, lines: LineFeature[],
         // a little sky in the glass and paint
         vec3 v = normalize(vWorld - cameraPosition);
         col += skyColor(reflect(v, n)) * (cabin && vLocalN.y < .5 ? .12 : .05);
-        gl_FragColor = vec4(applyHaze(col, emit, vWorld), 1.);
+        gl_FragColor = vec4(applyValleyMistEmit(applyHaze(col, emit, vWorld), emit, vWorld), 1.);
       }
     `,
   });

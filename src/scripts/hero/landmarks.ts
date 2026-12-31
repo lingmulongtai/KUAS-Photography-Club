@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
+import { VALLEY_MIST_GLSL } from './valley-mist-glsl';
 import type { Heightfield } from './heightfield';
 import { toLocal } from './geo';
 import { kyotoTower } from './kyoto-tower';
@@ -144,6 +145,7 @@ function createLandmarkMaterial(env: Env, fadeStart = -10) {
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
       uniform float uFadeStart;
       varying vec3 vWorld;
       varying vec3 vNormal;
@@ -176,7 +178,8 @@ function createLandmarkMaterial(env: Env, fadeStart = -10) {
         // floodlights from below after dark, warmer toward the ground
         float up = clamp(n.y * -.5 + .75, .35, 1.);
         vec3 flood = vColor * vec3(1., .86, .66) * vGlow * up * 2.2 + vec3(1., .8, .55) * max(vGlow - 2.5, 0.) * .5;
-        gl_FragColor = vec4(applyHaze(col, flood * uCity, vWorld), 1.);
+        vec3 emit = flood * uCity;
+        gl_FragColor = vec4(applyValleyMistEmit(applyHaze(col, emit, vWorld), emit, vWorld), 1.);
       }
     `,
   });

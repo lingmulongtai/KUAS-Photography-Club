@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
+import { VALLEY_MIST_GLSL } from './valley-mist-glsl';
 import { NIGHT_ROOMS_GLSL } from './landmark-night';
 
 export type RGB = [number, number, number];
@@ -316,6 +317,7 @@ export function finalizeLandmarkClusters(
       ${ENV_GLSL}
       ${SHADOW_GLSL}
       ${NIGHT_ROOMS_GLSL}
+      ${VALLEY_MIST_GLSL}
       varying vec3 vWorld, vNormal, vColor;
       varying float vEmit, vGlass, vStyle;
       void main(){
@@ -351,7 +353,7 @@ export function finalizeLandmarkClusters(
           waterCol += uSunLight * sh * (pow(max(dot(rn, uSunDir), 0.), 160.) * .55 + pow(max(dot(rn, uSunDir), 0.), 24.) * .06);
           waterCol += uMoonLight * (pow(max(dot(rn, uMoonDir), 0.), 140.) * 2.4);
           vec3 waterEmit = vec3(.95, .72, .38) * (.04 + .06 * w2) * vEmit * uCity * cityLightShimmer(vWorld);
-          gl_FragColor = vec4(applyHaze(waterCol, waterEmit, vWorld), 1.);
+          gl_FragColor = vec4(applyValleyMistEmit(applyHaze(waterCol, waterEmit, vWorld), waterEmit, vWorld), 1.);
           return;
         }
 
@@ -419,7 +421,7 @@ export function finalizeLandmarkClusters(
         // Atria and observatories dim once the evening crowd has gone home.
         if (st == 2.) emitScale *= .35 + .65 * smoothstep(.1, .5, roomsLitShare(0.));
         vec3 emit = emitTint * vEmit * nightPattern * emitScale * uCity * cityLightShimmer(vWorld);
-        gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.);
+        gl_FragColor = vec4(applyValleyMistEmit(applyHaze(lit, emit, vWorld), emit, vWorld), 1.);
       }
     `,
   });

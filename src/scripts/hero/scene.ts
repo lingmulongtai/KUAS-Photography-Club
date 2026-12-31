@@ -6078,7 +6078,6 @@ export function createHero(
     post.rainbow.value = wetnessState.rainbow;
     post.sunDir.value.copy(env.uSunDir.value);
     post.sunLight.value.copy(env.uSunLight.value);
-    landmarkLights.sun.updateMatrixWorld();
     lastDirectSun = directSun;
     env.uCloudShadowOn.value = directSun > 0 ? 1 : 0;
     env.uSunbreak.value = directSun > 0 ? THREE.MathUtils.clamp(clouds.weather.cover * 1.55, .35, .85) * THREE.MathUtils.smoothstep(alt, 1.5, 16) * currentAtmo.sunDim : 0;
@@ -6126,6 +6125,7 @@ export function createHero(
     // Keep Three.js PBR lights (used by Expo 3D Tiles and regional GLB landmarks) evenly balanced across all angles.
     landmarkLights.sun.color.copy(env.uSunLight.value).add(env.uMoonLight.value);
     landmarkLights.sun.position.copy(directSun > 0 ? env.uSunDir.value : env.uMoonDir.value);
+    landmarkLights.sun.updateMatrixWorld();
     landmarkLights.sky.color.copy(env.uMid.value).lerp(env.uZenith.value, .28);
     landmarkLights.sky.groundColor.copy(env.uHorizon.value).multiplyScalar(.42);
     const warmBounce = directSun * Math.max(0, env.uSunDir.value.y) * 0.14;

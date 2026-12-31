@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from '../env.ts';
+import { VALLEY_MIST_GLSL } from '../valley-mist-glsl.ts';
 import type { Heightfield } from '../heightfield.ts';
 import { LINE, RAIL, type LineFeature } from '../lines-data.ts';
 import { finishSteps, yieldFrameWork } from '../task-yield.ts';
@@ -551,9 +552,10 @@ function buildVoxelSignalHeads(
     `,
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
+      ${VALLEY_MIST_GLSL}
       varying vec3 vWorld, vNormal, vColor;
       void main(){
-        gl_FragColor = vec4(applyHaze(shade(vColor, normalize(vNormal), vWorld, 1.), vec3(0.), vWorld), 1.);
+        gl_FragColor = vec4(applyValleyMist(applyHaze(shade(vColor, normalize(vNormal), vWorld, 1.), vec3(0.), vWorld), vWorld), 1.);
       }
     `,
   });
@@ -2018,6 +2020,7 @@ function* buildVoxelRailwaysSteps(
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
       varying float vSide;
       varying float vAlong;
       flat varying float vTracks;
@@ -2043,7 +2046,7 @@ function* buildVoxelRailwaysSteps(
         vec3 ballast = vec3(${RAIL_BALLAST.join(',')}) * mix(1.08, .88, sleeperSpan) * grain;
         vec3 alb = mix(ballast, vec3(.14, .10, .065), sleepers * sleeperSpan);
         alb = mix(alb, vec3(.42, .43, .44), steel);
-        gl_FragColor = vec4(applyHaze(shade(alb, nUp, vWorld, sh), vec3(0.), vWorld), 1.);
+        gl_FragColor = vec4(applyValleyMist(applyHaze(shade(alb, nUp, vWorld, sh), vec3(0.), vWorld), vWorld), 1.);
       }
     `,
   });

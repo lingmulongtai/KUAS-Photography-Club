@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {finishSteps} from '../hero/task-yield.ts';
 import {ENV_GLSL,SHADOW_GLSL,type Env} from '../hero/env.ts';
+import {VALLEY_MIST_GLSL} from '../hero/valley-mist-glsl.ts';
 import {HOME_BOUNDARY,type boundaryUniforms} from '../hero/regional-boundary.ts';
 import type {QualityTier} from '../hero/adaptive-quality.ts';
 import {DEFAULT_FOCAL_PIXELS,buildingLodBudgetForTier,selectSacredFarLod} from '../hero/building-lod.ts';
@@ -919,6 +920,7 @@ export function sacredMaterial(env: Env, boundary?: Boundary) {
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
       ${boundary ? HOME_BOUNDARY : ''}
       varying vec3 vWorld;
       varying vec3 vNormal;
@@ -931,7 +933,8 @@ export function sacredMaterial(env: Env, boundary?: Boundary) {
         vec3 col = shade(seasonalSurface(vColor, n, vWorld), n, vWorld, sh);
         float up = clamp(n.y * -.5 + .75, .35, 1.);
         vec3 flood = vColor * vec3(1., .86, .66) * vGlow * up * 1.45;
-        gl_FragColor = vec4(applyHaze(col, flood * uCity, vWorld), 1.);
+        vec3 emit = flood * uCity;
+        gl_FragColor = vec4(applyValleyMistEmit(applyHaze(col, emit, vWorld), emit, vWorld), 1.);
       }
     `,
   });

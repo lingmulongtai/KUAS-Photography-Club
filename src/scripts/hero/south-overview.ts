@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {CLOUD_SHADOW_GLSL,ENV_GLSL,type Env} from './env.ts';
+import {VALLEY_MIST_GLSL} from './valley-mist-glsl.ts';
 import type {Box} from './geo.ts';
 import {releaseAttributeOnUpload} from './geometry-memory.ts';
 
@@ -60,7 +61,7 @@ const OVERVIEW_SHADE_BODY = `vec3 n=normalize(vNormal);float bHash=fract(sin(dot
         float winNight=smoothstep(.18,.66,uCity);
         vec3 winColRgb=mix(vec3(.48,.30,.13),vec3(.46,.42,.33),smoothstep(.45,.88,bHash));
         vec3 emit=winColRgb*window*winNight*uLit*cityLightShimmer(vWorld);
-        gl_FragColor=vec4(applyHaze(col,emit,vWorld),1.);`;
+        gl_FragColor=vec4(applyValleyMistEmit(applyHaze(col,emit,vWorld),emit,vWorld),1.);`;
 
 const FADE_DURATION = 0.45;
 const NOOP_RENDER = () => {};
@@ -70,7 +71,7 @@ function createSteadyOverviewMaterial(env: Env) {
   const material = new THREE.ShaderMaterial({
     uniforms: { ...env },
     vertexShader: OVERVIEW_VS,
-    fragmentShader: `${ENV_GLSL} ${CLOUD_SHADOW_GLSL}
+    fragmentShader: `${ENV_GLSL} ${CLOUD_SHADOW_GLSL} ${VALLEY_MIST_GLSL}
       varying vec3 vWorld;varying vec3 vNormal;varying vec3 vLocal;
       void main(){${OVERVIEW_SHADE_BODY}}`,
   });
@@ -83,7 +84,7 @@ function createFadeOverviewMaterial(env: Env) {
   const uniforms={...env,uDetailBox:{value:new THREE.Vector4()},uDetailOn:{value:0},uFadeStart:{value:-10}};
   const material=new THREE.ShaderMaterial({uniforms,
     vertexShader:OVERVIEW_VS,
-    fragmentShader:`${ENV_GLSL} ${CLOUD_SHADOW_GLSL} uniform vec4 uDetailBox;uniform float uDetailOn;uniform float uFadeStart;
+    fragmentShader:`${ENV_GLSL} ${CLOUD_SHADOW_GLSL} ${VALLEY_MIST_GLSL} uniform vec4 uDetailBox;uniform float uDetailOn;uniform float uFadeStart;
       varying vec3 vWorld;varying vec3 vNormal;varying vec3 vLocal;
       float overviewBayer4(vec2 p){
         vec2 q=mod(floor(p),4.);int idx=int(q.y)*4+int(q.x);float m=0.;

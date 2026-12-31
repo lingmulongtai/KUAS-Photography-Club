@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CLOUD_SHADOW_GLSL, ENV_GLSL, type Env } from './env';
+import { VALLEY_MIST_GLSL } from './valley-mist-glsl';
 
 type RGB = readonly [number, number, number];
 type Vec3 = [number, number, number];
@@ -546,6 +547,7 @@ function createTetrapodMaterial(env: Env): THREE.ShaderMaterial {
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${CLOUD_SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying float vAo;
@@ -589,7 +591,7 @@ function createTetrapodMaterial(env: Env): THREE.ShaderMaterial {
           float fres = (.05 + .28 * pow(1. - clamp(dot(vDir, n), 0., 1.), 3.4)) * wetTide;
           lit += (reflectSkyAndClouds(normalize(rDir), vWorld, .22) * fres * .58 + uSunLight * wetSpec * wetTide);
         }
-        gl_FragColor = vec4(applyHaze(lit, vec3(0.), vWorld), 1.);
+        gl_FragColor = vec4(applyValleyMist(applyHaze(lit, vec3(0.), vWorld), vWorld), 1.);
       }
     `,
   });
