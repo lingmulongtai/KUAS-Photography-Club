@@ -45,7 +45,7 @@ const pick=(random:()=>number,weights:number[])=>{
  * Over Japan the westerlies carry the weather from west to east; the heading wanders a little
  * either side of due east, and the winter jet stream drives the clouds faster than summer's.
  */
-const WIND_SPEED:Record<Climate,[number,number]>={spring:[.0006,.001],summer:[.0004,.0007],autumn:[.0006,.001],winter:[.0008,.0012]};
+const WIND_SPEED:Record<Climate,[number,number]>={spring:[.00024,.00044],summer:[.00016,.00032],autumn:[.00024,.00042],winter:[.00036,.00058]};
 function westerly(random:()=>number,climate:Climate) {
   const [lo,hi]=WIND_SPEED[climate],speed=lo+random()*(hi-lo);
   const heading=(random()-.5)*50*Math.PI/180;
@@ -278,6 +278,7 @@ export function manualCloudWeather(
     snowIntensity: category === 'snow' ? 0.85 : 0,
     tempC: null,
     humidityPct: null,
+    pressureHpa: null,
     windMs: null,
     windFromDeg: null,
     precip1hMm: null,
@@ -366,16 +367,29 @@ export function liveCloudWeather(live: LiveKyotoWeather, seed: number, climate: 
   const random = rng(seed);
   const preset = LIVE_PRESETS[live.category] ?? LIVE_PRESETS['partly-cloudy'];
   const span = (r: readonly [number, number]) => r[0] + random() * (r[1] - r[0]);
-  const cover = Math.max(0.14, Math.min(0.64, span(preset.cover) * 0.7 + live.cloudFraction * 0.64 * 0.3));
+  let cover = span(preset.cover) * 0.7 + live.cloudFraction * 0.64 * 0.3;
   const clear = Math.max(0.08, Math.min(0.88, span(preset.clear)));
-  const base = Math.max(LOWEST_CLOUD_BASE, Math.min(1800, span(preset.base)));
-  const top = Math.min(8500, base + span(preset.depth));
+  let base = span(preset.base);
+  let depth = span(preset.depth);
+
+  // Gently bias LCL base, vertical thickness, and cover from real humidity / sea-level pressure when available
+  const hasHumidity = typeof live.humidityPct === 'number' && Number.isFinite(live.humidityPct);
+  const hasPressure = typeof live.pressureHpa === 'number' && Number.isFinite(live.pressureHpa);
+  if (hasHumidity || hasPressure) {
+    const humBias = hasHumidity ? Math.max(-1, Math.min(1, (live.humidityPct! - 58) / 38)) : 0;
+    const presBias = hasPressure ? Math.max(-1, Math.min(1, (live.pressureHpa! - 1013.25) / 18)) : 0;
+    base += -humBias * 140 + presBias * 120;
+    depth *= Math.max(0.75, Math.min(1.28, 1 + humBias * 0.10 - presBias * 0.14));
+    cover += humBias * 0.045 - presBias * 0.05;
+  }
+
+  cover = Math.max(0.14, Math.min(0.64, cover));
+  base = Math.max(LOWEST_CLOUD_BASE, Math.min(1800, base));
+  const top = Math.min(8500, Math.max(base + 450, base + depth));
+
   let wind = westerly(random, climate);
   if (live.windFromDeg !== null && Number.isFinite(live.windFromDeg)) {
-    const speed = Math.max(
-      0.00035,
-      Math.min(0.0016, 0.00035 + Math.max(0, live.windMs ?? 2.5) * 0.00009),
-    );
+    const speed = Math.max(0.00012, Math.min(0.00155, Math.max(0, live.windMs ?? 2.4) * 0.00011));
     const towardRad = (((live.windFromDeg + 180) % 360) * Math.PI) / 180;
     wind = [Math.sin(towardRad) * speed, -Math.cos(towardRad) * speed] as const;
   }
