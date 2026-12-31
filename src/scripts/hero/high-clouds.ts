@@ -155,8 +155,8 @@ export const HIGH_CLOUD_V2_GLSL = /* glsl */ `
     float dist = length(pos.xz - ro.xz);
     float maxHoriz = mix(70000., 155000., smoothstep(2500., 6500., ro.y));
     if (dist > maxHoriz) return vec4(0.);
-    // Upper tropospheric cirrus (~8.2 km) shears at a faster ~32° cross-wind jet axis vs low cumulus
-    vec2 upperWind = cirrus ? (mat2(.848, -.530, .530, .848) * uWind * 2.35) : (uWind * 1.6);
+    // Upper tropospheric cirrus (~8.2 km) shears serenely along a ~32° cross-wind jet axis (~1.97x cirrus, ~1.47x alto)
+    vec2 upperWind = cirrus ? (mat2(.848, -.530, .530, .848) * uWind * 1.18) : (uWind * .88);
     vec2 p = pos.xz * K * .6 - upperWind + uOffset * 1.7;
     // Dual-velocity cross-shear drift makes upper filaments stretch, curl & evolve organically instead of sliding rigidly
     vec2 shearDrift = vec2(-upperWind.y, upperWind.x) * .32 + upperWind * .38;
