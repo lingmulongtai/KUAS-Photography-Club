@@ -115,6 +115,11 @@ import {
   type WeatherAtmosphere,
   type WeatherChoice,
 } from './cloud-weather';
+import {
+  createAtmosphereSim,
+  type AtmosphereOverride,
+  type AtmosphereSnapshot,
+} from './atmosphere-sim';
 import type { buildPrecipitation, StormFlashState, stepStormFlash as StepStormFlashFn } from './precipitation';
 import type { LiveKyotoWeather, WeatherCategory } from '../../lib/jma-weather';
 import { createLookRotation, createViewZoom, mountLookControls, wheelZoomRatio } from './look-controls';
@@ -427,6 +432,8 @@ export function createHero(
   capturePhoto(): Promise<Blob | null>;
   setLiveWeather(weather: LiveKyotoWeather | null): void;
   setWeatherPreset(choice: WeatherChoice, liveData?: LiveKyotoWeather | null, immediate?: boolean): void;
+  getAtmosphereTelemetry(): AtmosphereSnapshot;
+  setAtmosphereOverride(override: AtmosphereOverride | null): void;
   setLanguage(lang: 'ja' | 'en'): void;
   setExploring(enabled: boolean): void;
   setBirdFlight(enabled: boolean, handoverToExplore?: boolean): void;
@@ -684,6 +691,14 @@ export function createHero(
   const cloudClock=createCloudClock();
   const cloudMotion=createCloudMotion();
   const cloudShadowMotion=createCloudShadowMotion();
+  const atmoSim = createAtmosphereSim(liveSeed);
+  let lastAtmoSnap: AtmosphereSnapshot | null = null;
+  let lastCloudFrameSeconds = 0;
+  let shadowWindX = 0;
+  let shadowWindZ = 0;
+  let shadowVelX = 0;
+  let shadowVelZ = 0;
+  let shadowWindInit = false;
   const sunRayMotion=createSunRayMotion();
   const cloudBlur=createCloudBlur(renderer,camera,clouds.mesh,opts.quality);
   // Hold subsample=1 until cloudBlur.reconMesh compiles post-open so Frame 1-3 never sync-link it.
@@ -5842,6 +5857,7 @@ export function createHero(
       cloudBlur.invalidate();
       waterReflection.markDirty();
     }
+    lastAtmoSnap = null;
     cloudHistory.invalidate();
     mustPaint = true;
   };
@@ -5920,6 +5936,10 @@ export function createHero(
     mistInput.explicitFog = false;
     mistInput.volumetricMistActive = Boolean(volAtmo.active && volAtmo.mode === 0);
     computeValleyMistParams(mistInput, mistOut);
+    if (lastAtmoSnap) {
+      const humNorm = Math.max(0, Math.min(1, (lastAtmoSnap.humidityPct - 30) / 65));
+      mistOut.density *= 0.78 + 0.44 * humNorm;
+    }
 
     if (!renderOrigin.inKansai) {
       // Anchor Fuji Five Lakes / Kawaguchiko sea-of-clouds overlook (~830 m) smoothly,
@@ -11709,7 +11729,7 @@ export function createHero(
     burst: (n: number) => meteors.burst(n),
     /** Fly to the campus or back to the view from Shogunzuka. */
     flyTo: (target) => flyTo(target),
-    setSeason(value){season=value;},
+    setSeason(value){season=value;lastAtmoSnap=null;},
     setQualityPreset(nextPreset) {
       adaptiveQuality.setPreset(nextPreset);
       applyQualityTier(true);
@@ -11760,6 +11780,30 @@ export function createHero(
     },
     setWeatherPreset(choice, liveData = null, immediate = false) {
       applyWeatherChoice(choice, liveData, immediate);
+    },
+    getAtmosphereTelemetry(): AtmosphereSnapshot {
+      if (lastAtmoSnap) return lastAtmoSnap;
+      const date = opts.now();
+      const parts = jstParts(date);
+      const snap = atmoSim.step({
+        cloudSeconds: lastCloudFrameSeconds,
+        jstMinutes: jstMinutes(date),
+        climate: climateOf(season, parts.month),
+        category: resolveWeatherCategory(),
+        baseWeather: clouds.weather,
+        liveWeather,
+        reducedMotion: Boolean(opts.reducedMotion || worldFrozen),
+      });
+      lastAtmoSnap = snap;
+      return snap;
+    },
+    setAtmosphereOverride(override: AtmosphereOverride | null) {
+      atmoSim.setOverride(override);
+      lastAtmoSnap = null;
+      cloudHistory.invalidate();
+      cloudBlur.invalidate();
+      waterReflection.markDirty();
+      mustPaint = true;
     },
     setLanguage(language) {
       labelLanguage = language;
@@ -13829,13 +13873,59 @@ export function createHero(
       simClockSec += simDt;
       const date=opts.now();
       applyTime(date, simClockSec, simDt);
+      const activeClimate = climateOf(season, lastJstMonth);
       const cloudSeconds=cloudClock.step(worldFrozen ? 0 : travel, simDt, opts.reducedMotion || worldFrozen);
-      const cloudFrame=cloudMotion.step(cloudSeconds, simDt, clouds.weather.wind, opts.reducedMotion || worldFrozen);
-      clouds.uniforms.uWind.value.set(cloudFrame.seconds*clouds.weather.wind[0],cloudFrame.seconds*clouds.weather.wind[1]);
+      const cloudFrame=cloudMotion.step(
+        cloudSeconds,
+        simDt,
+        lastAtmoSnap ? lastAtmoSnap.windVec : clouds.weather.wind,
+        opts.reducedMotion || worldFrozen,
+      );
+      lastCloudFrameSeconds = cloudFrame.seconds;
+      const atmoSnap = atmoSim.step({
+        cloudSeconds: cloudFrame.seconds,
+        jstMinutes: lastMistMinutesJst,
+        climate: activeClimate,
+        category: resolveWeatherCategory(),
+        baseWeather: clouds.weather,
+        liveWeather,
+        reducedMotion: Boolean(opts.reducedMotion || worldFrozen),
+      });
+      lastAtmoSnap = atmoSnap;
+      clouds.uniforms.uWind.value.set(atmoSnap.windOffset[0], atmoSnap.windOffset[1]);
+      clouds.setAtmosphereDynamics(
+        atmoSnap.windDir,
+        atmoSnap.convectPhase,
+        atmoSnap.thermo,
+        atmoSnap.slab,
+        dt,
+      );
       env.uSunRayBlur.value.set(cloudFrame.blur[0],cloudFrame.blur[1]);
       env.uSunRayMotion.value=sunRayMotion.step(cloudFrame.seconds,env.uSunDir.value,simDt,opts.reducedMotion || worldFrozen);
       const shadowFrame=cloudShadowMotion.step(cloudSeconds,simDt,clouds.weather.wind,env.uSunDir.value,opts.reducedMotion || worldFrozen);
-      env.uCloudShadowWind.value.set(shadowFrame.wind[0],shadowFrame.wind[1]);
+      const shadowSnap = Boolean(opts.reducedMotion || worldFrozen || !shadowWindInit);
+      const targetShadowX = atmoSnap.windOffset[0];
+      const targetShadowZ = atmoSnap.windOffset[1];
+      if (shadowSnap) {
+        shadowWindX = targetShadowX;
+        shadowWindZ = targetShadowZ;
+        shadowVelX = 0;
+        shadowVelZ = 0;
+        shadowWindInit = true;
+      } else if (simDt > 0) {
+        const h = Math.min(0.1, simDt);
+        const omega = 1.75;
+        const decay = Math.exp(-omega * h);
+        const dx = shadowWindX - targetShadowX;
+        const tx = (shadowVelX + omega * dx) * h;
+        shadowWindX = targetShadowX + (dx + tx) * decay;
+        shadowVelX = (shadowVelX - omega * tx) * decay;
+        const dz = shadowWindZ - targetShadowZ;
+        const tz = (shadowVelZ + omega * dz) * h;
+        shadowWindZ = targetShadowZ + (dz + tz) * decay;
+        shadowVelZ = (shadowVelZ - omega * tz) * decay;
+      }
+      env.uCloudShadowWind.value.set(shadowWindX, shadowWindZ);
       env.uCloudShadowSun.value.set(shadowFrame.sunDir[0],shadowFrame.sunDir[1],shadowFrame.sunDir[2]);
       env.uCloudShadowBlur.value.set(shadowFrame.blur[0],shadowFrame.blur[1]);
       placeCamera(dt);
