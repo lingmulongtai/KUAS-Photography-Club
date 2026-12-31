@@ -69,11 +69,22 @@ export function buildClouds(
     uCloudDetail: { value: noiseV2.placeholder as THREE.Texture },
     uUseV2Noise: { value: false },
     uV2SunSteps: { value: currentTier >= 3 ? 5 : 4 },
+    uWindDir: { value: new THREE.Vector2(1, 0) },
     uSubpixelScale: { value: new THREE.Vector2(1, 1) },
     uSubpixelOffset: { value: new THREE.Vector2(0, 0) },
     uTemporalJitter: { value: 0 },
     uDepthJitterUv: { value: new THREE.Vector2(0, 0) },
   } : null;
+  const syncWindDir = (w: CloudWeather) => {
+    if (!v2Uniforms) return;
+    const speed = Math.hypot(w.wind[0], w.wind[1]);
+    if (Number.isFinite(speed) && speed > 1e-9) {
+      v2Uniforms.uWindDir.value.set(w.wind[0] / speed, w.wind[1] / speed);
+    } else {
+      v2Uniforms.uWindDir.value.set(1, 0);
+    }
+  };
+  syncWindDir(weather);
   const uniforms = v2Uniforms ? { ...baseUniforms, ...v2Uniforms } : baseUniforms;
   const columns = createCloudColumns(uniforms, columnOptions);
   const defines: Record<string, number> = v2 ? { DETAIL: detail, CLOUDS_V2: 1 } : { DETAIL: detail };
@@ -436,6 +447,7 @@ export function buildClouds(
     uniforms.uCirrus.value = weather.cirrus;
     uniforms.uAlto.value = weather.alto;
     uniforms.uOffset.value.set(...weather.offset);
+    syncWindDir(weather);
     syncShadowEnv(weather);
   };
 

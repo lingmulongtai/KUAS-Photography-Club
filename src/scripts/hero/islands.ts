@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ENV_GLSL, SHADOW_GLSL, type Env } from './env';
+import { VALLEY_MIST_GLSL } from './valley-mist-glsl';
 import type { Heightfield } from './heightfield';
 import { LINE, type LineFeature } from './lines-data';
 import { ringArea } from './island-mask';
@@ -46,6 +47,7 @@ export function buildIslands(env: Env, hf: Heightfield, lines: LineFeature[], ma
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
       varying vec3 vWorld;
       void main(){
         vec2 q = vWorld.xz;
@@ -55,11 +57,11 @@ export function buildIslands(env: Env, hf: Heightfield, lines: LineFeature[], ma
         float fine = 1. - smoothstep(.2, .6, fp * 2.3);
         float patchy = vnoise(q * .45);
         float grain = mix(.5, vnoise(q * 2.3 + 4.), fine);
-        vec3 moss = mix(vec3(.03, .05, .018), vec3(.07, .085, .03), patchy) * (.8 + .4 * grain);
+        vec3 moss = mix(vec3(.048, .072, .032), vec3(.095, .115, .048), patchy) * (.8 + .4 * grain);
         float stone = smoothstep(.74, .8, mix(.5, vnoise(q * 1.7 + 11.), 1. - smoothstep(.25, .7, fp)));
         vec3 albedo = mix(moss, vec3(.1, .098, .09) * (.85 + .3 * grain), stone * .8);
         vec3 col = shade(albedo, n, vWorld, sh);
-        gl_FragColor = vec4(applyHaze(col, vec3(0.), vWorld), 1.);
+        gl_FragColor = vec4(applyValleyMist(applyHaze(col, vec3(0.), vWorld), vWorld), 1.);
       }
     `,
   });

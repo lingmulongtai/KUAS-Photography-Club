@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CLOUD_SHADOW_GLSL, ENV_GLSL, type Env } from './env';
+import { VALLEY_MIST_GLSL } from './valley-mist-glsl';
 import { toLocal } from './geo';
 import { LAKE_BRIDGES } from './biwa-bridges-data';
 
@@ -153,6 +154,7 @@ function createBiwaBridgesMaterial(env: Env): THREE.ShaderMaterial {
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${CLOUD_SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
       varying vec3 vWorld, vNormal, vColor;
       varying float vEmit;
       void main(){
@@ -161,7 +163,7 @@ function createBiwaBridgesMaterial(env: Env): THREE.ShaderMaterial {
         // Subtle warm bridge streetlamp ribbon along the span at night.
         float lamp = .55 + .45 * sin((vWorld.x + vWorld.z) * .16);
         vec3 emit = vec3(1., .76, .46) * vEmit * lamp * .22 * uCity;
-        gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.);
+        gl_FragColor = vec4(applyValleyMistEmit(applyHaze(lit, emit, vWorld), emit, vWorld), 1.);
       }
     `,
   });

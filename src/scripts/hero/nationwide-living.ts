@@ -1865,6 +1865,7 @@ function createShinkansenMaterial(env: SceneEnv): THREE.ShaderMaterial {
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vLocal;
@@ -1943,7 +1944,7 @@ function createShinkansenMaterial(env: SceneEnv): THREE.ShaderMaterial {
         vec3 an = abs(n);
         float faceK = n.y > 0.5 ? 1.0 : (an.x >= an.z ? 0.88 : 0.78);
         lit *= mix(1.0, faceK, 0.45);
-        gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.0);
+        gl_FragColor = vec4(applyValleyMistEmit(applyHaze(lit, emit, vWorld), emit, vWorld), 1.0);
       }
     `,
     side: THREE.FrontSide,
@@ -2001,6 +2002,7 @@ function createHarborShipsMaterial(env: SceneEnv): THREE.ShaderMaterial {
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
       varying vec3 vWorld;
       varying vec3 vNormal;
       varying vec3 vLocal;
@@ -2021,7 +2023,7 @@ function createHarborShipsMaterial(env: SceneEnv): THREE.ShaderMaterial {
           if (alpha < 0.30) discard;
           vec3 foamCol = mix(vec3(0.45, 0.58, 0.64), vec3(0.84, 0.90, 0.93), smoothstep(0.30, 0.78, alpha));
           vec3 litFoam = shade(foamCol, vec3(0.0, 1.0, 0.0), vWorld, sh);
-          gl_FragColor = vec4(applyHaze(litFoam, vec3(0.0), vWorld), 1.0);
+          gl_FragColor = vec4(applyValleyMist(applyHaze(litFoam, vec3(0.0), vWorld), vWorld), 1.0);
           return;
         }
 
@@ -2064,7 +2066,7 @@ function createHarborShipsMaterial(env: SceneEnv): THREE.ShaderMaterial {
         vec3 an = abs(n);
         float faceK = n.y > 0.5 ? 1.0 : (an.x >= an.z ? 0.86 : 0.76);
         lit *= mix(1.0, faceK, 0.50);
-        gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.0);
+        gl_FragColor = vec4(applyValleyMistEmit(applyHaze(lit, emit, vWorld), emit, vWorld), 1.0);
       }
     `,
     side: THREE.FrontSide,
@@ -2326,6 +2328,7 @@ function createShibuyaCrowdMaterial(
     fragmentShader: /* glsl */ `
       ${ENV_GLSL}
       ${SHADOW_GLSL}
+      ${VALLEY_MIST_GLSL}
       uniform float uRainMix;
       varying vec3 vWorld;
       varying vec3 vNormal;
@@ -2377,7 +2380,7 @@ function createShibuyaCrowdMaterial(
         vec3 an = abs(n);
         float faceK = n.y > 0.5 ? 1.0 : (an.x >= an.z ? 0.88 : 0.78);
         lit *= mix(1.0, faceK, 0.42);
-        gl_FragColor = vec4(applyHaze(lit, emit, vWorld), 1.0);
+        gl_FragColor = vec4(applyValleyMistEmit(applyHaze(lit, emit, vWorld), emit, vWorld), 1.0);
       }
     `,
     side: THREE.FrontSide,

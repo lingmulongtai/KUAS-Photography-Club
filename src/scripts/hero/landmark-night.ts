@@ -1,8 +1,10 @@
 import * as THREE from 'three';
-import type { Env } from './env';
+import { ENV_GLSL, SHADOW_GLSL, type Env } from './env.ts';
+import { SURFACE_WEATHER_GLSL, VALLEY_MIST_GLSL } from './valley-mist-glsl.ts';
 
 /**
- * Night lighting for the surveyed and modelled landmarks outside central Kyoto.
+ * Unified atmospheric, weather and night-lighting shader pipeline for surveyed and modelled
+ * landmarks across Kyoto, Kansai and Expo 2025 Yumeshima.
  *
  * A building at night is not one lamp. Rooms behind its glazing are lit or dark by the hours its
  * users keep, floodlights wash the foot of its walls, and its roofs, gardens and water stay dark.
@@ -21,6 +23,43 @@ export interface NightLook {
   /** A structure lit all over by its own lamps, like Kobe Port Tower's LED lattice. */
   glow?: { strength: number; color: number };
 }
+
+export interface LandmarkShaderOptions {
+  /** Landmark identifier used to look up night schedule / floodlights (defaults to generic flood). */
+  id?: string;
+  /** Ground elevation under the landmark (m ASL), where floodlights stand. */
+  groundY?: number;
+  /** Override material side (e.g. THREE.DoubleSide for thin Expo canopies & Grand Ring lattice). */
+  side?: THREE.Side;
+  /** Override whether vertex colors are enabled (must only be true when geometry has `color`). */
+  hasVertexColors?: boolean;
+  /** Optional texture anisotropy applied to owned base-color maps. */
+  anisotropy?: number;
+  /** Scale for procedural landmarkNight() emission (defaults to 1). */
+  landmarkNight?: number;
+  /** When true, zero out source `emissive` / `emissiveMap` (used to replace flat legacy GLB glow). */
+  stripSourceEmissive?: boolean;
+  /** Pre-computed look / seed override (used internally by prepareLandmarkNight). */
+  look?: NightLook;
+  seed?: number;
+}
+
+export interface PrepareLandmarkNightOptions {
+  /** Override material side on converted meshes. */
+  side?: THREE.Side;
+  /** Optional texture anisotropy applied to owned base-color maps. */
+  anisotropy?: number;
+  /** Scale for procedural landmarkNight() emission (defaults to 1). */
+  landmarkNight?: number;
+  /** Keep source `emissive` / `emissiveMap` instead of stripping flat legacy GLB glow. */
+  preserveSourceEmissive?: boolean;
+}
+
+export type LandmarkSourceMaterial =
+  | THREE.MeshStandardMaterial
+  | THREE.MeshPhysicalMaterial
+  | THREE.MeshLambertMaterial
+  | THREE.MeshPhongMaterial;
 
 const WARM = 0xffc27a;
 const LANTERN = 0xff9a48;
@@ -45,6 +84,7 @@ const LOOKS: { [id: string]: NightLook } = {
   'nakanoshima-roses': {},
   'kyoto-aquarium': { rooms: { share: .6, schedule: 'hall' }, flood: { strength: .1, color: WARM, reach: 8 } },
   'kyoto-old-office': { rooms: { share: .6, schedule: 'office' }, flood: { strength: .35, color: WARM, reach: 16 } },
+  'expo-2025': { flood: { strength: .22, color: WARM, reach: 18 } },
 };
 
 export function nightLookFor(id: string): NightLook {
@@ -91,30 +131,64 @@ float roomOn(vec2 room, float seed, float share){
 }
 `;
 
-const VERTEX_HEAD = /* glsl */ `
-varying vec3 vNightWorld;
-varying vec3 vNightNormal;
+const LANDMARK_VERTEX_SHADER = /* glsl */ `
+varying vec3 vWorld;
+varying vec3 vNormal;
+varying vec2 vUv;
+#if defined(USE_COLOR_ALPHA)
+varying vec4 vColor;
+#elif defined(USE_COLOR)
+varying vec3 vColor;
+#endif
+
+void main() {
+  vec4 wp = modelMatrix * vec4(position, 1.);
+  vWorld = wp.xyz;
+  vec3 wn = mat3(modelMatrix) * normal;
+  float wnLen2 = dot(wn, wn);
+  vNormal = wnLen2 > 1e-8 ? wn * inversesqrt(wnLen2) : vec3(0., 1., 0.);
+  vUv = uv;
+  #if defined(USE_COLOR_ALPHA) || defined(USE_COLOR)
+    vColor = color;
+  #endif
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
 `;
-const VERTEX_BODY = /* glsl */ `
-vNightWorld = (modelMatrix * vec4(transformed, 1.)).xyz;
-vNightNormal = normalize(mat3(modelMatrix) * objectNormal);
-`;
-const FRAGMENT_HEAD = /* glsl */ `
-uniform float uCity, uLit, uClock;
-uniform float uNightRole, uNightBase, uNightSeed;
+
+const LANDMARK_FRAGMENT_SHADER = /* glsl */ `
+${ENV_GLSL}
+${SHADOW_GLSL}
+${VALLEY_MIST_GLSL}
+${SURFACE_WEATHER_GLSL}
+${NIGHT_ROOMS_GLSL}
+uniform sampler2D uMap;
+uniform float uHasMap;
+uniform vec3 uBaseColor;
+uniform sampler2D uEmissiveMap;
+uniform float uHasEmissiveMap;
+uniform vec3 uEmissive;
+uniform float uAlphaTest;
+uniform float uOpacity;
+uniform float uLandmarkNight;
+uniform float uNightRole;
+uniform float uNightBase;
+uniform float uNightSeed;
 uniform vec2 uNightRooms;
 uniform vec4 uNightFlood;
 uniform vec3 uNightGlow;
-varying vec3 vNightWorld;
-varying vec3 vNightNormal;
-${NIGHT_ROOMS_GLSL}
-vec3 landmarkNight(vec3 albedo){
-  vec3 n = normalize(vNightNormal);
+varying vec3 vWorld;
+varying vec3 vNormal;
+varying vec2 vUv;
+#if defined(USE_COLOR_ALPHA)
+varying vec4 vColor;
+#elif defined(USE_COLOR)
+varying vec3 vColor;
+#endif
+
+vec3 landmarkNight(vec3 albedo, vec3 wp, vec3 n, vec2 cell, vec2 fw) {
+  if (uCity <= .001) return vec3(0.);
   float wall = 1. - smoothstep(.45, .8, abs(n.y));
-  float h = vNightWorld.y - uNightBase;
-  float along = abs(n.x) > abs(n.z) ? vNightWorld.z : vNightWorld.x;
-  vec2 cell = vec2(along / 3.4, h / 3.6);
-  vec2 fw = fwidth(cell);
+  float h = wp.y - uNightBase;
   vec3 e = uNightGlow;
   if (uNightRole > .5) {
     e += uNightFlood.rgb * albedo * wall * exp(-max(h, 0.) / max(uNightFlood.w, 1.));
@@ -125,7 +199,8 @@ vec3 landmarkNight(vec3 albedo){
     float on = roomOn(room, uNightSeed, share);
     // Modelled glazing lights whole; a model without separate glazing gets a pane in each room.
     vec2 f = fract(cell);
-    vec2 a = smoothstep(vec2(.16, .22) - fw, vec2(.16, .22) + fw, f) * (1. - smoothstep(vec2(.84, .8) - fw, vec2(.84, .8) + fw, f));
+    vec2 a = smoothstep(vec2(.16, .22) - fw, vec2(.16, .22) + fw, f)
+           * (1. - smoothstep(vec2(.84, .8) - fw, vec2(.84, .8) + fw, f));
     float pane = uNightRole > 2.5 ? a.x * a.y * wall * step(2.5, h) : 1.;
     // Far away the rooms average out instead of sparkling.
     float far = smoothstep(.35, 1., max(fw.x, fw.y));
@@ -135,6 +210,47 @@ vec3 landmarkNight(vec3 albedo){
     e += tint * .62 * on * pane;
   }
   return e * uCity;
+}
+
+void main() {
+  float nLen2 = dot(vNormal, vNormal);
+  vec3 n = nLen2 > 1e-8 ? vNormal * inversesqrt(nLen2) : vec3(0., 1., 0.);
+  if (!gl_FrontFacing) n = -n;
+
+  // Evaluate screen-space derivatives, shadows and texture fetches in uniform control flow
+  // before any alpha-test discard so ANGLE/D3D11 gradients stay valid.
+  float sh = sunShadow(vWorld, n);
+  float along = abs(n.x) > abs(n.z) ? vWorld.z : vWorld.x;
+  vec2 nightCell = vec2(along / 3.4, (vWorld.y - uNightBase) / 3.6);
+  vec2 nightFw = max(fwidth(nightCell), vec2(1e-4));
+
+  // WebGL2 uploads SRGBColorSpace glTF/WebP/KTX2 maps as SRGB8_ALPHA8 (or compressed sRGB),
+  // so texture2D() hardware-decodes directly to linear RGB (matching survey-facade.ts & terrain.ts).
+  vec4 tex = uHasMap > .5 ? texture2D(uMap, vUv) : vec4(1.);
+  vec3 emTex = uHasEmissiveMap > .5 ? texture2D(uEmissiveMap, vUv).rgb : vec3(1.);
+
+  vec3 albedo = uBaseColor * tex.rgb;
+  float alpha = uOpacity * tex.a;
+  #if defined(USE_COLOR_ALPHA)
+    albedo *= vColor.rgb;
+    alpha *= vColor.a;
+  #elif defined(USE_COLOR)
+    albedo *= vColor;
+  #endif
+
+  #ifdef USE_ALPHA_TEST
+    if (alpha < uAlphaTest) discard;
+  #endif
+
+  float snowCov = (uSnow > .001 && uSnowLatScale > .001) ? snowCoverAt(n, vWorld, 0.) : 0.;
+  vec3 surfAlbedo = snowCov > .01 ? snowMixAlbedo(albedo, vWorld, snowCov) : albedo;
+  vec3 lit = shade(surfAlbedo, n, vWorld, sh);
+  if (snowCov > .01) lit = applySnowShading(lit, n, vWorld, sh, snowCov);
+  if (uWetness > .004) lit = applySurfaceRainWeather(lit, albedo, n, vWorld, sh, snowCov);
+
+  vec3 nightEmit = landmarkNight(albedo, vWorld, n, nightCell, nightFw) * uLandmarkNight + uEmissive * emTex;
+  vec3 outCol = applyValleyMistEmit(applyHaze(lit, nightEmit, vWorld), nightEmit, vWorld);
+  gl_FragColor = vec4(outCol, alpha);
 }
 `;
 
@@ -146,53 +262,190 @@ const LANDMARK_WHITE_MAP = (() => {
   return tex;
 })();
 
-/**
- * Replace the flat emissive glow of a landmark model with rooms, floodlights and dark roofs.
- * `groundY` is the ground height under the model, where its floodlights stand.
- */
-export function prepareLandmarkNight(model: THREE.Object3D, id: string, env: Env, groundY: number) {
-  const look = nightLookFor(id);
-  const flood = new THREE.Color(look.flood?.color ?? 0).multiplyScalar(look.flood?.strength ?? 0);
-  const glow = new THREE.Color(look.glow?.color ?? 0).multiplyScalar(look.glow?.strength ?? 0);
-  let seed = 0;
-  for (const ch of id) seed = (seed * 31 + ch.charCodeAt(0)) % 997;
-  const done = new Set<THREE.Material>();
-  model.traverse(obj => {
-    if (!(obj instanceof THREE.Mesh)) return;
-    for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) {
-      if (!(mat instanceof THREE.MeshStandardMaterial) || done.has(mat)) continue;
-      done.add(mat);
-      mat.emissive.setRGB(0, 0, 0);
-      // Bind a shared 1x1 white sRGB map on untextured PBR materials so textured and untextured
-      // landmark primitives share one USE_MAP program (WebGL2 defaults unbound uv to (0,0)).
-      if (!mat.map) {
-        mat.map = LANDMARK_WHITE_MAP;
-      }
-      const role = surfaceRole(mat.name);
-      mat.customProgramCacheKey = () => 'landmark-night';
-      mat.onBeforeCompile = shader => {
-        Object.assign(shader.uniforms, {
-          uCity: env.uCity, uLit: env.uLit, uClock: env.uClock,
-          uNightRole: { value: role },
-          uNightBase: { value: groundY },
-          uNightSeed: { value: seed },
-          uNightRooms: { value: new THREE.Vector2(look.rooms?.share ?? 0, SCHEDULE[look.rooms?.schedule ?? 'home']) },
-          uNightFlood: { value: new THREE.Vector4(flood.r, flood.g, flood.b, look.flood?.reach ?? 1) },
-          uNightGlow: { value: glow },
-        });
-        shader.vertexShader = shader.vertexShader
-          .replace('#include <common>', `#include <common>\n${VERTEX_HEAD}`)
-          .replace('#include <worldpos_vertex>', `#include <worldpos_vertex>\n${VERTEX_BODY}`);
-        shader.fragmentShader = shader.fragmentShader
-          .replace('#include <common>', `#include <common>\n${FRAGMENT_HEAD}`)
-          .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += landmarkNight(diffuseColor.rgb);');
-      };
-      mat.needsUpdate = true;
-    }
-  });
+function isConvertibleLandmarkMaterial(mat: THREE.Material | null | undefined): mat is LandmarkSourceMaterial {
+  return (
+    mat instanceof THREE.MeshStandardMaterial ||
+    mat instanceof THREE.MeshLambertMaterial ||
+    mat instanceof THREE.MeshPhongMaterial
+  );
 }
 
-/** Lightweight zero-network warmup proxies for both FrontSide and DoubleSide landmark PBR variants. */
+function landmarkSeed(id: string): number {
+  let seed = 0;
+  for (const ch of id) seed = (seed * 31 + ch.charCodeAt(0)) % 997;
+  return seed;
+}
+
+/**
+ * Convert a glTF/PLATEAU PBR or Lambert material into the unified hero landmark `ShaderMaterial`
+ * sharing the exact `shade()`, `sunShadow()`, snow/rain weather, `applyHaze()`, and
+ * `applyValleyMistEmit()` atmosphere pipeline as surrounding Kyoto & Kansai architecture.
+ *
+ * Uses uniform flags (`uHasMap`, `uHasEmissiveMap`) + shared 1x1 white fallback textures so
+ * textured, untextured, and non-UV primitives share one cached GLSL program (`landmark-night`),
+ * with `vertexColors` enabled only when the mesh actually carries a `color` attribute.
+ */
+export function createLandmarkShaderMaterial(
+  source: LandmarkSourceMaterial,
+  env: Env,
+  options: LandmarkShaderOptions = {},
+): THREE.ShaderMaterial {
+  const id = options.id ?? '';
+  const look = options.look ?? nightLookFor(id);
+  const seed = options.seed ?? landmarkSeed(id);
+  const groundY = options.groundY ?? 0;
+  const flood = new THREE.Color(look.flood?.color ?? 0).multiplyScalar(look.flood?.strength ?? 0);
+  const glow = new THREE.Color(look.glow?.color ?? 0).multiplyScalar(look.glow?.strength ?? 0);
+
+  const rawMap = source.map;
+  const ownMap = rawMap && !rawMap.userData?.sharedFallback ? rawMap : null;
+  if (ownMap && options.anisotropy) {
+    ownMap.anisotropy = options.anisotropy;
+    ownMap.needsUpdate = true;
+  }
+
+  const rawEmissiveMap = source.emissiveMap;
+  const ownEmissiveMap = rawEmissiveMap && !rawEmissiveMap.userData?.sharedFallback ? rawEmissiveMap : null;
+
+  const stripEmissive = Boolean(options.stripSourceEmissive);
+  const emissiveIntensity = typeof source.emissiveIntensity === 'number' ? source.emissiveIntensity : 1;
+  const emissiveColor = stripEmissive
+    ? new THREE.Color(0, 0, 0)
+    : source.emissive.clone().multiplyScalar(emissiveIntensity);
+
+  const baseColor = source.color ? source.color.clone() : new THREE.Color(1, 1, 1);
+  const alphaTest = typeof source.alphaTest === 'number' ? source.alphaTest : 0;
+  const useAlphaTest = alphaTest > 0.001;
+  const opacity = typeof source.opacity === 'number' ? source.opacity : 1;
+  const useVertexColors = options.hasVertexColors !== undefined
+    ? Boolean(options.hasVertexColors && source.vertexColors)
+    : Boolean(source.vertexColors);
+  const role = surfaceRole(source.name);
+
+  const material = new THREE.ShaderMaterial({
+    name: source.name,
+    side: options.side ?? source.side,
+    transparent: Boolean(source.transparent),
+    depthWrite: source.depthWrite,
+    depthTest: source.depthTest,
+    vertexColors: useVertexColors,
+    ...(useAlphaTest ? { defines: { USE_ALPHA_TEST: 1 } } : {}),
+    uniforms: {
+      ...env,
+      uMap: { value: ownMap ?? LANDMARK_WHITE_MAP },
+      uHasMap: { value: ownMap ? 1 : 0 },
+      uBaseColor: { value: baseColor },
+      uEmissiveMap: { value: ownEmissiveMap ?? LANDMARK_WHITE_MAP },
+      uHasEmissiveMap: { value: !stripEmissive && ownEmissiveMap ? 1 : 0 },
+      uEmissive: { value: emissiveColor },
+      uAlphaTest: { value: alphaTest },
+      uOpacity: { value: opacity },
+      uLandmarkNight: { value: options.landmarkNight ?? 1 },
+      uNightRole: { value: role },
+      uNightBase: { value: groundY },
+      uNightSeed: { value: seed },
+      uNightRooms: { value: new THREE.Vector2(look.rooms?.share ?? 0, SCHEDULE[look.rooms?.schedule ?? 'home']) },
+      uNightFlood: { value: new THREE.Vector4(flood.r, flood.g, flood.b, look.flood?.reach ?? 1) },
+      uNightGlow: { value: glow },
+    },
+    vertexShader: LANDMARK_VERTEX_SHADER,
+    fragmentShader: LANDMARK_FRAGMENT_SHADER,
+  });
+
+  // Expose owned (non-fallback) textures as enumerable properties under non-Three.js names so
+  // 3d-tiles-renderer's `for (key in material)` disposes tile KTX2 textures on eviction without
+  // triggering Three.js `USE_MAP` program splits or ever disposing LANDMARK_WHITE_MAP.
+  const owned = material as THREE.ShaderMaterial & {
+    _ownedMap?: THREE.Texture;
+    _ownedEmissiveMap?: THREE.Texture;
+  };
+  if (ownMap) owned._ownedMap = ownMap;
+  if (ownEmissiveMap && ownEmissiveMap !== ownMap) owned._ownedEmissiveMap = ownEmissiveMap;
+
+  const cacheKey = useVertexColors
+    ? (useAlphaTest ? 'landmark-night-vc-alpha' : 'landmark-night-vc')
+    : (useAlphaTest ? 'landmark-night-alpha' : 'landmark-night');
+  material.customProgramCacheKey = () => cacheKey;
+  return material;
+}
+
+/**
+ * Migrate every PBR/Lambert material in a landmark or PLATEAU tile subtree onto the unified
+ * hero `ShaderMaterial` (full `shade()`, `sunShadow()`, snow/rain weather, `applyHaze()`,
+ * `applyValleyMistEmit()`, and per-landmark night rooms/floodlights), disposing replaced materials
+ * cleanly without disposing textures transferred to the new shader material.
+ * `groundY` is the ground height under the model, where its floodlights stand.
+ */
+export function prepareLandmarkNight(
+  model: THREE.Object3D,
+  id: string,
+  env: Env,
+  groundY: number,
+  options: PrepareLandmarkNightOptions = {},
+) {
+  const look = nightLookFor(id);
+  const seed = landmarkSeed(id);
+  const convertedNoVc = new Map<LandmarkSourceMaterial, THREE.ShaderMaterial>();
+  const convertedVc = new Map<LandmarkSourceMaterial, THREE.ShaderMaterial>();
+  const replaced = new Map<LandmarkSourceMaterial, string>();
+
+  const convert = (mat: THREE.Material, hasGeometryColor: boolean): THREE.Material => {
+    if (!isConvertibleLandmarkMaterial(mat)) return mat;
+    const useVc = Boolean(mat.vertexColors && hasGeometryColor);
+    const cache = useVc ? convertedVc : convertedNoVc;
+    let shaderMat = cache.get(mat);
+    if (!shaderMat) {
+      shaderMat = createLandmarkShaderMaterial(mat, env, {
+        id,
+        groundY,
+        look,
+        seed,
+        side: options.side,
+        anisotropy: options.anisotropy,
+        landmarkNight: options.landmarkNight,
+        hasVertexColors: useVc,
+        stripSourceEmissive: !options.preserveSourceEmissive,
+      });
+      cache.set(mat, shaderMat);
+      if (!replaced.has(mat)) {
+        replaced.set(mat, shaderMat.customProgramCacheKey());
+      }
+    }
+    return shaderMat;
+  };
+
+  model.traverse(obj => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const hasGeometryColor = Boolean(obj.geometry?.attributes?.color);
+    if (Array.isArray(obj.material)) {
+      let changed = false;
+      const next = obj.material.map(m => {
+        const out = convert(m, hasGeometryColor);
+        if (out !== m) changed = true;
+        return out;
+      });
+      if (changed) obj.material = next;
+    } else if (obj.material) {
+      const next = convert(obj.material, hasGeometryColor);
+      if (next !== obj.material) obj.material = next;
+    }
+  });
+
+  for (const [source, cacheKey] of replaced) {
+    // Preserve shared fallback/key metadata on replaced source materials before disposal for
+    // deterministic cache-key inspection; Material.dispose() never disposes transferred textures.
+    source.customProgramCacheKey = () => cacheKey;
+    if (!source.map) {
+      source.map = LANDMARK_WHITE_MAP;
+    }
+    source.dispose();
+  }
+}
+
+/**
+ * Lightweight zero-network warmup proxies for FrontSide/DoubleSide and non-VC/VC landmark
+ * `ShaderMaterial` variants so no-KHR devices compile all landmark programs cleanly upfront.
+ */
 export function createLandmarkNightWarmupGroup(env: Env): {
   group: THREE.Group;
   materials: THREE.Material[];
@@ -202,14 +455,33 @@ export function createLandmarkNightWarmupGroup(env: Env): {
   geo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
-  const frontMat = new THREE.MeshStandardMaterial({ side: THREE.FrontSide });
-  const doubleMat = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide });
+
+  const vcGeo = new THREE.BufferGeometry();
+  vcGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+  vcGeo.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
+  vcGeo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
+  vcGeo.setAttribute('color', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], 4));
+
+  const frontMesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ side: THREE.FrontSide }));
+  const doubleMesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }));
+  const vcFrontMesh = new THREE.Mesh(vcGeo, new THREE.MeshStandardMaterial({ side: THREE.FrontSide, vertexColors: true }));
+  const vcDoubleMesh = new THREE.Mesh(vcGeo, new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, vertexColors: true }));
+
   const group = new THREE.Group();
-  group.add(new THREE.Mesh(geo, frontMat), new THREE.Mesh(geo, doubleMat));
+  group.add(frontMesh, doubleMesh, vcFrontMesh, vcDoubleMesh);
   prepareLandmarkNight(group, 'osaka-keep', env, 0);
+
   return {
     group,
-    materials: [frontMat, doubleMat],
-    disposeGeometry: () => geo.dispose(),
+    materials: [
+      frontMesh.material as THREE.Material,
+      doubleMesh.material as THREE.Material,
+      vcFrontMesh.material as THREE.Material,
+      vcDoubleMesh.material as THREE.Material,
+    ],
+    disposeGeometry: () => {
+      geo.dispose();
+      vcGeo.dispose();
+    },
   };
 }

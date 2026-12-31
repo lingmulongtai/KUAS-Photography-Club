@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {ENV_GLSL,SHADOW_GLSL,type Env} from './env';
+import {VALLEY_MIST_GLSL} from './valley-mist-glsl';
 import {CampusBuilder,CM} from './campus-architecture';
 import {createCampusMesh} from './campus';
 import {createRailGradeIndex,railwayPath,trainSections,serviceTrainProgress,type RailwayRoute} from './railway-path';
@@ -105,7 +106,7 @@ export function buildRailways(env:Env,ground:(x:number,z:number)=>number,routes:
   const trackMaterial=new THREE.ShaderMaterial({uniforms:env,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1,
     vertexShader:`attribute float aSide;attribute float aAlong;attribute float aTracks;attribute float aGauge;varying float vSide;varying float vAlong;flat varying float vTracks;flat varying float vGauge;varying vec3 vWorld;
       void main(){vSide=aSide;vAlong=aAlong;vTracks=aTracks;vGauge=aGauge;vec4 wp=modelMatrix*vec4(position,1.);vWorld=wp.xyz;gl_Position=projectionMatrix*viewMatrix*wp;}`,
-    fragmentShader:`${ENV_GLSL}${SHADOW_GLSL}
+    fragmentShader:`${ENV_GLSL}${SHADOW_GLSL}${VALLEY_MIST_GLSL}
       varying float vSide;varying float vAlong;flat varying float vTracks;flat varying float vGauge;varying vec3 vWorld;
       float stripe(float offset,float halfWidth,float pixel){
         return max(0.,min(offset+pixel*.5,halfWidth)-max(offset-pixel*.5,-halfWidth))/pixel;
@@ -120,7 +121,7 @@ export function buildRailways(env:Env,ground:(x:number,z:number)=>number,routes:
         vec3 ballast=vec3(${RAIL_BALLAST.join(',')})*mix(1.1,.90,sleeperSpan);
         vec3 alb=mix(ballast,vec3(.12,.094,.072),sleepers*sleeperSpan);
         alb=mix(alb,vec3(.39,.40,.40),steel);
-        gl_FragColor=vec4(applyHaze(shade(alb,vec3(0.,1.,0.),vWorld,sunShadow(vWorld,vec3(0.,1.,0.))),vec3(0.),vWorld),1.);}`});
+        gl_FragColor=vec4(applyValleyMist(applyHaze(shade(alb,vec3(0.,1.,0.),vWorld,sunShadow(vWorld,vec3(0.,1.,0.))),vec3(0.),vWorld),vWorld),1.);}`});
   const trackMesh=new THREE.Mesh(geometry,trackMaterial),structureMesh=createCampusMesh({...env,uHighlight:{value:1}},structures.geometry());
   trackMesh.layers.enable(SHADOW_LAYER);structureMesh.layers.enable(SHADOW_LAYER);group.add(trackMesh,structureMesh);
   const services=routes.map((route,r)=>trainSections(paths[r].length,route.cars*(route.carLength+1)));
@@ -136,7 +137,7 @@ export function buildRailways(env:Env,ground:(x:number,z:number)=>number,routes:
       void main(){vec3 p=position*vec3(2.7,3.1,iDirection.z);if(iNose*position.z>.4){p.x*=.45;p.y-=.35;}vLocal=p;vColor=iColor;vStyle=iStyle;vVisible=step(.01,iDirection.z);vec2 d=iDirection.xy;
         vec3 w=iPos+vec3(d.y*p.x+d.x*p.z,p.y,-d.x*p.x+d.y*p.z);vec4 wp=modelMatrix*vec4(w,1.);vWorld=wp.xyz;vNormal=vec3(d.y*normal.x+d.x*normal.z,normal.y,-d.x*normal.x+d.y*normal.z);
         gl_Position=projectionMatrix*viewMatrix*wp;}`,
-    fragmentShader:`${ENV_GLSL}${SHADOW_GLSL}
+    fragmentShader:`${ENV_GLSL}${SHADOW_GLSL}${VALLEY_MIST_GLSL}
       varying vec3 vWorld;varying vec3 vNormal;varying vec3 vLocal;flat varying vec3 vColor;flat varying float vVisible;flat varying float vStyle;
       void main(){vec3 n=normalize(vNormal);float sh=sunShadow(vWorld,n);if(vVisible<.5)discard;float side=step(1.3,abs(vLocal.x));float band=step(-.3,vLocal.y)*step(vLocal.y,1.05)*side;
         float pane=step(.17,fract((vLocal.z+100.)/1.65))*band;vec3 alb=mix(vColor,vec3(.22,.25,.26),step(1.1,vLocal.y));
@@ -144,7 +145,7 @@ export function buildRailways(env:Env,ground:(x:number,z:number)=>number,routes:
         if(vStyle>1.5){alb=mix(vColor,vec3(.67,.62,.51),step(-.25,vLocal.y));alb=mix(alb,vec3(.22,.25,.26),step(1.1,vLocal.y));}
         if(vStyle>2.5){alb=mix(vec3(.73,.76,.78),vColor,side*step(-.9,vLocal.y)*step(vLocal.y,-.48));}
         alb=mix(alb,vec3(.035,.06,.075),pane);vec3 emit=vec3(.8,.61,.32)*pane*uCity*.5;
-        gl_FragColor=vec4(applyHaze(shade(alb,n,vWorld,sh),emit,vWorld),1.);}`});
+        gl_FragColor=vec4(applyValleyMistEmit(applyHaze(shade(alb,n,vWorld,sh),emit,vWorld),emit,vWorld),1.);}`});
   const trainMesh=new THREE.Mesh(vehicles,vehicleMaterial);trainMesh.frustumCulled=false;group.add(trainMesh);
   let clock=0;
   function update(dt:number){

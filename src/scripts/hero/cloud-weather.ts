@@ -26,9 +26,9 @@ const SEASON_STYLES:Record<Climate,number[]>={
  * share of the sky left as open gaps between groups, so the sky stays scattered, not crowded.
  */
 const SHAPES=[
-  {cover:[.36,.46],clear:[.55,.8],base:[1350,1600],depth:[900,1500]},
-  {cover:[.28,.36],clear:[.5,.8],base:[1450,1750],depth:[450,800]},
-  {cover:[.46,.56],clear:[.3,.55],base:[1250,1500],depth:[450,700]},
+  {cover:[.38,.48],clear:[.52,.78],base:[1350,1600],depth:[740,1080]},
+  {cover:[.28,.36],clear:[.5,.8],base:[1450,1750],depth:[520,840]},
+  {cover:[.46,.56],clear:[.3,.55],base:[1250,1500],depth:[580,900]},
   {cover:[.38,.48],clear:[.50,.64],base:[1250,1500],depth:[2400,3600]},
   {cover:[.44,.54],clear:[.52,.66],base:[1180,1420],depth:[5600,6800]},
   {cover:[.56,.64],clear:[.1,.25],base:[LOWEST_CLOUD_BASE,1050],depth:[550,850]},
@@ -61,7 +61,7 @@ export function cloudWeather(seed:number,climate:Climate='spring') {
   const shape=SHAPES[style],span=(r:number[])=>r[0]+random()*(r[1]-r[0]);
   const cover=span(shape.cover),clear=span(shape.clear),base=span(shape.base),top=base+span(shape.depth);
   // high layers: cirrus streaks ~8 km up and an altocumulus (mackerel) field ~4.5 km up
-  const cirrus=style===5?0:style===1&&random()<.6?.5+random()*.5:style>=3&&random()<.35?.25+random()*.45:random()<.4?random()*.8:0;
+  const cirrus=style===5?0:style===1&&random()<.6?.5+random()*.5:style>=3&&random()<.62?.25+random()*.45:random()<.4?random()*.8:0;
   const alto=style>=3?0:climate==='autumn'&&random()<.65?.5+random()*.5:random()<.25?.3+random()*.5:0;
   return {style,cover,clear,base,top,cirrus,alto,
     offset:[random()*256,random()*256] as const,
@@ -248,12 +248,12 @@ const LIVE_PRESETS: Record<WeatherCategory, {
   cirrus: number;
   alto: number;
 }> = {
-  clear: { style: 1, cover: [0.16, 0.24], clear: [0.74, 0.86], base: [1550, 1750], depth: [450, 680], cirrus: 0.35, alto: 0 },
-  'partly-cloudy': { style: 0, cover: [0.34, 0.44], clear: [0.52, 0.68], base: [1350, 1580], depth: [900, 1350], cirrus: 0.35, alto: 0.2 },
-  cloudy: { style: 2, cover: [0.48, 0.58], clear: [0.22, 0.36], base: [1200, 1420], depth: [520, 760], cirrus: 0, alto: 0.45 },
+  clear: { style: 1, cover: [0.16, 0.24], clear: [0.74, 0.86], base: [1550, 1750], depth: [520, 820], cirrus: 0.35, alto: 0 },
+  'partly-cloudy': { style: 0, cover: [0.38, 0.48], clear: [0.46, 0.62], base: [1350, 1580], depth: [720, 1020], cirrus: 0.42, alto: 0.28 },
+  cloudy: { style: 2, cover: [0.48, 0.58], clear: [0.22, 0.36], base: [1200, 1420], depth: [620, 920], cirrus: 0.22, alto: 0.48 },
   rain: { style: 5, cover: [0.56, 0.64], clear: [0.09, 0.18], base: [940, 1120], depth: [920, 1280], cirrus: 0, alto: 0 },
   snow: { style: 5, cover: [0.58, 0.64], clear: [0.08, 0.16], base: [LOWEST_CLOUD_BASE, 1020], depth: [760, 1080], cirrus: 0, alto: 0 },
-  storm: { style: 4, cover: [0.58, 0.64], clear: [0.04, 0.10], base: [920, 1080], depth: [4400, 5600], cirrus: 0, alto: 0 },
+  storm: { style: 4, cover: [0.58, 0.64], clear: [0.04, 0.10], base: [920, 1080], depth: [4400, 5600], cirrus: 0.45, alto: 0.30 },
 };
 
 /**

@@ -158,23 +158,48 @@ export const HIGH_CLOUD_V2_GLSL = /* glsl */ `
     // Upper tropospheric cirrus (~8.2 km) shears at a faster ~32° cross-wind jet axis vs low cumulus
     vec2 upperWind = cirrus ? (mat2(.848, -.530, .530, .848) * uWind * 2.35) : (uWind * 1.6);
     vec2 p = pos.xz * K * .6 - upperWind + uOffset * 1.7;
+    // Dual-velocity cross-shear drift makes upper filaments stretch, curl & evolve organically instead of sliding rigidly
+    vec2 shearDrift = vec2(-upperWind.y, upperWind.x) * .32 + upperWind * .38;
     float a;
+    float selfShade = 1.;
     if (cirrus){
       vec2 s = mat2(.92, -.39, .39, .92) * p;
-      vec2 w0 = vec2(vnoise(p * 1.45 + 3.1), vnoise(p * 1.45 - 5.2)) - .5;
-      vec2 w1 = vec2(vnoise(s * 4.2 + w0 * 1.4 + 7.4), vnoise(s * 4.2 - w0 * 1.2 - 2.9)) - .5;
-      vec2 q = s + w0 * .48 + w1 * .24;
-      float wisps = fbm(q * vec2(1.6, 5.2));
-      float fibers = fbm(q * vec2(4.8, 15.5) + w1 * .75);
-      float patchy = smoothstep(.30, .78, vnoise(p * 1.25 + w0 * .45 + 11.));
-      float veil = smoothstep(.48, .86, wisps * .55 + fibers * .45);
-      a = veil * patchy * uCirrus * .38;
+      vec2 sMorph = s + mat2(.92, -.39, .39, .92) * shearDrift;
+      vec2 pW0 = p + shearDrift * .22;
+      vec2 w0 = vec2(vnoise(pW0 * 1.45 + 3.1), vnoise(pW0 * 1.45 - 5.2)) - .5;
+      vec2 w1 = vec2(vnoise(sMorph * 4.2 + w0 * 1.4 + 7.4), vnoise(sMorph * 4.2 - w0 * 1.2 - 2.9)) - .5;
+      vec2 q = s + w0 * .52 + w1 * .26;
+      vec2 qFib = sMorph + w0 * .38 + w1 * .30;
+      float wisps = fbm(q * vec2(1.5, 5.4));
+      float fibers = fbm(qFib * vec2(4.6, 16.5) + w1 * .78);
+      float patchy = smoothstep(.24, .74, vnoise(p * 1.25 + w0 * .45 + shearDrift * .35 + 11.));
+      float veil = smoothstep(.38, .82, wisps * .52 + fibers * .48);
+      // 1-tap directional sun ridge relief locked to evolving cirrus filaments
+      vec2 pShade = p + shearDrift * .35;
+      float wSun = vnoise((pShade + uSunDir.xz * .032) * 2.1 + w0 * .6);
+      float wHere = vnoise(pShade * 2.1 + w0 * .6);
+      selfShade = clamp(.84 + (wHere - wSun) * 1.05, .60, 1.22);
+      a = veil * patchy * uCirrus * .62;
     } else {
+      // Wind-sheared organic altocumulus floccus & feathery virga wisps that continuously morph as they drift
       vec2 s = mat2(.8, -.6, .6, .8) * p;
-      float field = smoothstep(.38, .78, vnoise(p * 1.7 + 4.));
-      vec2 detail = mat2(.8, .6, -.6, .8) * s;
-      float puffs = puffNoise(s * vec2(52., 34.)) * .62 + puffNoise(detail * 125.) * .38;
-      a = smoothstep(.64 - .24 * field, .92 - .18 * field, puffs) * field * uAlto * .56;
+      vec2 sMorph = s + mat2(.8, -.6, .6, .8) * (shearDrift * 1.15);
+      vec2 pW0 = p + shearDrift * .22;
+      vec2 w0 = vec2(vnoise(pW0 * 2.2 + 4.3), vnoise(pW0 * 2.2 - 6.1)) - .5;
+      vec2 w1 = vec2(vnoise(sMorph * 6.4 + w0 * 1.1), vnoise(sMorph * 6.4 - w0 * 1.1 + 5.3)) - .5;
+      float field = smoothstep(.28, .74, vnoise(p * 1.65 + w0 * .55 + shearDrift * .45 + 4.));
+      vec2 qFloc = s + w0 * .42 + w1 * .18;
+      float tufts = fbm(qFloc * vec2(5.2, 8.8));
+      float wisps = fbm((sMorph + w0 * .35) * vec2(3.2, 11.5) + w1 * .55);
+      vec2 detail = mat2(.8, .6, -.6, .8) * (sMorph + w0 * .22);
+      float micro = puffNoise(detail * 92.) * .42 + tufts * .58;
+      float body = smoothstep(.48 - .24 * field, .84 - .16 * field, micro * .58 + wisps * .42);
+      // 1-tap sun-edge sculpting locked to evolving altocumulus filaments
+      vec2 pShade = p + shearDrift * .45;
+      float fSun = vnoise((pShade + uSunDir.xz * .022) * 3.4 + w0 * .5);
+      float fHere = vnoise(pShade * 3.4 + w0 * .5);
+      selfShade = clamp(.74 + (fHere - fSun) * 1.55, .46, 1.26);
+      a = body * field * uAlto * .74;
     }
     // Fade gently when passing right through the layer altitude, near horizontal graze, and toward the horizon
     float sheetFade = smoothstep(25., 260., abs(dy));
@@ -187,8 +212,8 @@ export const HIGH_CLOUD_V2_GLSL = /* glsl */ `
     vec3 sunsetTint = mix(vec3(1.0), vec3(1.18, .66, .52), afterglow * (cirrus ? .68 : .52));
     // Subtle forward ice-crystal solar aureole when thin cirrus crosses the daytime sun
     float iceGlint = cirrus ? pow(clamp(mu, 0., 1.), 10.0) * smoothstep(.02, .22, uSunDir.y) * .36 : 0.;
-    vec3 sun = uCloudLight * sunsetTint * ((.75 + .25 * hg(mu, .5) + iceGlint) * (cirrus ? 1.15 : 1.) * mix(1.0, 1.14, aboveLayer));
-    vec3 amb = mix(uHorizon, uZenith, mix(.6, .75, aboveLayer)) * .9 + vec3(.012, .007, .003) * uCity;
+    vec3 sun = uCloudLight * sunsetTint * ((.75 + .25 * hg(mu, .5) + iceGlint) * selfShade * (cirrus ? 1.15 : 1.) * mix(1.0, 1.14, aboveLayer));
+    vec3 amb = mix(uHorizon, uZenith, mix(.6, .75, aboveLayer)) * mix(.82, .98, clamp(selfShade, .5, 1.)) + vec3(.012, .007, .003) * uCity;
     vec3 col = sun + amb;
     col = mix(col, hazeColor(rd), smoothstep(12000., 60000., dist) * .7);
     return vec4(col * a, a);

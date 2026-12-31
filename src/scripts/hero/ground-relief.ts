@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { freezeStaticObject } from './static-scene';
 import {loadBinary, loadJSON} from './data';
 import {ENV_GLSL, SHADOW_GLSL, type Env} from './env';
+import {VALLEY_MIST_GLSL} from './valley-mist-glsl';
 import {ROAD_GLSL} from './roads';
 import type {buildTerrain} from './terrain';
 import {BANK, PADDY, RELIEF_CELL, groundSheet, readGroundSheet, type GroundFeature, type GroundIndex} from './ground-relief-data';
@@ -38,6 +39,7 @@ function groundMaterial(env: Env, roads: RoadUniforms) {
       ${ENV_GLSL}
       ${SHADOW_GLSL}
       ${ROAD_GLSL}
+      ${VALLEY_MIST_GLSL}
       varying vec4 vSurface;
       varying vec3 vWorld;
       void main(){
@@ -97,7 +99,7 @@ function groundMaterial(env: Env, roads: RoadUniforms) {
           float fresnel=.025+.14*pow(1.-clamp(-view.y,0.,1.),3.);
           lit+=skyColor(reflect(view,vec3(0.,1.,0.)))*fresnel*uSpring;
         }
-        gl_FragColor=vec4(applyHaze(lit,vec3(0.),vWorld),alpha);
+        gl_FragColor=vec4(applyValleyMist(applyHaze(lit,vec3(0.),vWorld),vWorld),alpha);
       }`,
   });
 }
