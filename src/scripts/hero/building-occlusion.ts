@@ -167,3 +167,281 @@ float builtAt(vec2 p, float metres){
   return (regional ? coverage.g : coverage.r) * edge * uBuiltOn;
 }
 `;
+
+/** Default full-scale height (metres) encoded by byte 255 in the R8 city heightmap texture. */
+export const CITY_HEIGHT_MAX_M = 180;
+
+export interface CityHeightmapOptions {
+  /** Clamp PLATEAU wooden LiDAR outlier spikes (class 0) to realistic Kyoto heights (11.5–22 m). */
+  sanitizeWoodenSpikes?: boolean;
+}
+
+/**
+ * Rasterise building heights (AGL, metres) from `boxes` + `polys` over `box` into a compact
+ * `size × size` `R8` buffer encoding `Math.round(clamp(heightM / maxHeightM, 0, 1) * 255)`.
+ * Uses max-height pooling per texel and guarantees every building marks at least its center texel
+ * so slender tall towers never slip between grid samples.
+ */
+export function buildCityHeightmap(
+  data: { boxes: readonly BoxBuilding[]; polys: readonly PolyBuilding[] },
+  box: Box,
+  size = 512,
+  maxHeightM = CITY_HEIGHT_MAX_M,
+  options?: CityHeightmapOptions,
+): Uint8Array<ArrayBuffer> {
+  const [minX, minZ, maxX, maxZ] = box;
+  const heights = new Uint8Array(size * size);
+  const spanX = maxX - minX;
+  const spanZ = maxZ - minZ;
+  if (size <= 0 || spanX <= 0 || spanZ <= 0 || maxHeightM <= 0) return heights;
+
+  const dx = spanX / size;
+  const dz = spanZ / size;
+  const invDx = 1 / dx;
+  const invDz = 1 / dz;
+  const invMaxH = 255 / maxHeightM;
+  const sanitizeWood = Boolean(options?.sanitizeWoodenSpikes);
+
+  const encodeByte = (h: number): number => {
+    if (!Number.isFinite(h) || h <= 0) return 0;
+    const v = Math.round(h * invMaxH);
+    return v <= 0 ? 0 : v >= 255 ? 255 : v;
+  };
+
+  for (let idx = 0; idx < data.boxes.length; idx++) {
+    const b = data.boxes[idx];
+    let h = b.h;
+    if (sanitizeWood && (b.kind & 3) === 0) {
+      const area = b.w * b.d;
+      const minSide = Math.min(b.w, b.d);
+      const cap = area >= 220 ? 22 : minSide < 5.5 ? 11.5 : 13.5;
+      if (h > cap) h = cap;
+    }
+    const hByte = encodeByte(h);
+    if (hByte === 0) continue;
+
+    const hw = b.w * 0.5;
+    const hd = b.d * 0.5;
+    const rMax = hw + hd;
+    const bx = b.x;
+    const bz = b.z;
+    if (bx + rMax < minX || bx - rMax > maxX || bz + rMax < minZ || bz - rMax > maxZ) continue;
+
+    // Always mark the building center texel so narrow footprints never drop between samples.
+    const ci = Math.floor((bx - minX) * invDx);
+    const cj = Math.floor((bz - minZ) * invDz);
+    if (ci >= 0 && ci < size && cj >= 0 && cj < size) {
+      const p = cj * size + ci;
+      if (hByte > heights[p]) heights[p] = hByte;
+      // Fast path: most residential footprints sit strictly inside one texel -> skip trig & loops!
+      if (
+        bx - rMax >= minX + ci * dx &&
+        bx + rMax <= minX + (ci + 1) * dx &&
+        bz - rMax >= minZ + cj * dz &&
+        bz + rMax <= minZ + (cj + 1) * dz
+      ) {
+        continue;
+      }
+    }
+
+    const ang = b.angle;
+    const c = ang === 0 ? 1 : Math.cos(ang);
+    const s = ang === 0 ? 0 : Math.sin(ang);
+    const rx = Math.abs(hw * c) + Math.abs(hd * s);
+    const rz = Math.abs(hw * s) + Math.abs(hd * c);
+    if (bx + rx < minX || bx - rx > maxX || bz + rz < minZ || bz - rz > maxZ) continue;
+
+    const i0 = Math.max(0, Math.ceil((bx - rx - minX) * invDx - 0.5));
+    const i1 = Math.min(size - 1, Math.floor((bx + rx - minX) * invDx - 0.5));
+    const j0 = Math.max(0, Math.ceil((bz - rz - minZ) * invDz - 0.5));
+    const j1 = Math.min(size - 1, Math.floor((bz + rz - minZ) * invDz - 0.5));
+    if (i0 > i1 || j0 > j1) continue;
+    if (i0 === i1 && j0 === j1 && i0 === ci && j0 === cj) continue;
+
+    for (let j = j0; j <= j1; j++) {
+      const z = minZ + (j + 0.5) * dz;
+      const offZ = z - bz;
+      const row = j * size;
+      for (let i = i0; i <= i1; i++) {
+        const p = row + i;
+        if (hByte <= heights[p]) continue;
+        const offX = minX + (i + 0.5) * dx - bx;
+        if (Math.abs(offX * c + offZ * s) <= hw && Math.abs(-offX * s + offZ * c) <= hd) {
+          heights[p] = hByte;
+        }
+      }
+    }
+  }
+
+  for (let idx = 0; idx < data.polys.length; idx++) {
+    const poly = data.polys[idx];
+    const ring = poly.ring;
+    const nVerts = ring.length >> 1;
+    if (nVerts < 3) continue;
+
+    let h = poly.h;
+    if (sanitizeWood && (poly.kind & 3) === 0) {
+      let area2 = 0;
+      for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+        area2 += ring[j] * ring[i + 1] - ring[i] * ring[j + 1];
+      }
+      const area = Math.abs(area2) * 0.5;
+      const cap = area >= 220 ? 22 : area < 85 ? 11.5 : 13.5;
+      if (h > cap) h = cap;
+    }
+    const hByte = encodeByte(h);
+    if (hByte === 0) continue;
+
+    let x0 = Infinity;
+    let z0 = Infinity;
+    let x1 = -Infinity;
+    let z1 = -Infinity;
+    let sx = 0;
+    let sz = 0;
+    for (let i = 0; i < ring.length; i += 2) {
+      const vx = ring[i];
+      const vz = ring[i + 1];
+      sx += vx;
+      sz += vz;
+      if (vx < x0) x0 = vx;
+      if (vx > x1) x1 = vx;
+      if (vz < z0) z0 = vz;
+      if (vz > z1) z1 = vz;
+    }
+    if (x1 < minX || x0 > maxX || z1 < minZ || z0 > maxZ) continue;
+
+    const ci = Math.floor((sx / nVerts - minX) * invDx);
+    const cj = Math.floor((sz / nVerts - minZ) * invDz);
+    if (ci >= 0 && ci < size && cj >= 0 && cj < size) {
+      const p = cj * size + ci;
+      if (hByte > heights[p]) heights[p] = hByte;
+    }
+
+    const i0 = Math.max(0, Math.ceil((x0 - minX) * invDx - 0.5));
+    const i1 = Math.min(size - 1, Math.floor((x1 - minX) * invDx - 0.5));
+    const j0 = Math.max(0, Math.ceil((z0 - minZ) * invDz - 0.5));
+    const j1 = Math.min(size - 1, Math.floor((z1 - minZ) * invDz - 0.5));
+    if (i0 > i1 || j0 > j1) continue;
+
+    for (let j = j0; j <= j1; j++) {
+      const z = minZ + (j + 0.5) * dz;
+      const row = j * size;
+      for (let i = i0; i <= i1; i++) {
+        const p = row + i;
+        if (hByte <= heights[p]) continue;
+        const x = minX + (i + 0.5) * dx;
+        let inside = false;
+        for (let a = 0, b = ring.length - 2; a < ring.length; b = a, a += 2) {
+          const ax = ring[b];
+          const az = ring[b + 1];
+          const bx = ring[a];
+          const bz = ring[a + 1];
+          if ((az > z) !== (bz > z) && x < ((bx - ax) * (z - az)) / (bz - az) + ax) inside = !inside;
+        }
+        if (inside) heights[p] = hByte;
+      }
+    }
+  }
+
+  return heights;
+}
+
+/** Wrap a raw `size × size` R8 city building heightfield buffer into a mipmapped `DataTexture`. */
+export function cityHeightmapTexture(raw: Uint8Array<ArrayBuffer>, size = 512): THREE.DataTexture {
+  if (raw.length !== size * size) throw new Error('Unexpected city heightmap dimensions');
+  // Rows run from north (minZ) to south (v = 0 -> 1 in shader): no flip
+  const texture = new THREE.DataTexture(raw, size, size, THREE.RedFormat, THREE.UnsignedByteType);
+  texture.wrapS = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/**
+ * Mipmapped city-wide urban heightfield AO & 6-tap directional shadow sweep GLSL helpers.
+ * Kept separate from `BUILT_GLSL` because `terrain.ts` and `voxel-terrain.ts` already occupy
+ * all 16 WebGL2 fragment texture units; building shaders (`voxel-buildings.ts`, `buildings.ts`)
+ * include both `BUILT_GLSL` and `CITY_HEIGHT_GLSL` cleanly within the 16-sampler budget.
+ * Strictly `textureLod`-only (zero implicit derivatives; safe inside any control flow).
+ */
+export const CITY_HEIGHT_GLSL = /* glsl */ `
+uniform sampler2D uCityHeight;
+uniform vec4 uCityHeightBox;
+uniform float uCityHeightOn;
+uniform float uCityHeightMaxH;
+
+/* Mipmapped urban-canyon ambient occlusion in [0.58, 1.0]: deepens narrow alleys & lower walls while rooftops stay 1.0.
+ * Expects wp.xz = world XZ (metres) and wp.y = height above local ground (metres). */
+float cityHeightAO(vec3 wp){
+  if (uCityHeightOn < .5) return 1.;
+  vec2 span = max(uCityHeightBox.zw - uCityHeightBox.xy, vec2(1.));
+  vec2 uv = (wp.xz - uCityHeightBox.xy) / span;
+  float edge = smoothstep(0., .02, uv.x) * (1. - smoothstep(.98, 1., uv.x))
+             * smoothstep(0., .02, uv.y) * (1. - smoothstep(.98, 1., uv.y));
+  if (edge <= .001) return 1.;
+  float canopyH = textureLod(uCityHeight, clamp(uv, vec2(.001), vec2(.999)), 2.8).r * uCityHeightMaxH;
+  float depth = max(0., canopyH - wp.y);
+  float occ = smoothstep(1.5, 24.0, depth);
+  return mix(1., mix(1., .58, occ), edge);
+}
+
+/* Fast 6-tap directional heightmap sweep along sunDir.xz (14 m -> 240 m) returning soft city-wide
+ * building shadow transmittance in [0.18, 1.0] with +3.5 m self-shadow bias.
+ * Expects wp.xz = world XZ (metres) and wp.y = height above local ground (metres). */
+float cityHeightShadow(vec3 wp, vec3 sunDir){
+  if (uCityHeightOn < .5 || sunDir.y <= .015) return 1.;
+  vec2 span = max(uCityHeightBox.zw - uCityHeightBox.xy, vec2(1.));
+  vec2 uv0 = (wp.xz - uCityHeightBox.xy) / span;
+  float edge = smoothstep(0., .02, uv0.x) * (1. - smoothstep(.98, 1., uv0.x))
+             * smoothstep(0., .02, uv0.y) * (1. - smoothstep(.98, 1., uv0.y));
+  if (edge <= .001) return 1.;
+  float horizLen = max(length(sunDir.xz), .05);
+  vec2 stepDir = (sunDir.xz / horizLen) / span;
+  float tanSun = sunDir.y / horizLen;
+  float baseY = wp.y + 3.5;
+  float occ = 0.;
+
+  float d0 = 14.0;
+  vec2 uv = uv0 + stepDir * d0;
+  if (all(greaterThanEqual(uv, vec2(0.))) && all(lessThanEqual(uv, vec2(1.)))) {
+    float h0 = textureLod(uCityHeight, uv, 0.).r * uCityHeightMaxH;
+    occ = max(occ, smoothstep(0., 6.5, h0 - (baseY + d0 * tanSun)) * .72);
+  }
+  float d1 = 34.0;
+  uv = uv0 + stepDir * d1;
+  if (all(greaterThanEqual(uv, vec2(0.))) && all(lessThanEqual(uv, vec2(1.)))) {
+    float h1 = textureLod(uCityHeight, uv, 0.).r * uCityHeightMaxH;
+    occ = max(occ, smoothstep(0., 7.0, h1 - (baseY + d1 * tanSun)) * .92);
+  }
+  float d2 = 64.0;
+  uv = uv0 + stepDir * d2;
+  if (all(greaterThanEqual(uv, vec2(0.))) && all(lessThanEqual(uv, vec2(1.)))) {
+    float h2 = textureLod(uCityHeight, uv, .25).r * uCityHeightMaxH;
+    occ = max(occ, smoothstep(0., 8.0, h2 - (baseY + d2 * tanSun)));
+  }
+  float d3 = 108.0;
+  uv = uv0 + stepDir * d3;
+  if (all(greaterThanEqual(uv, vec2(0.))) && all(lessThanEqual(uv, vec2(1.)))) {
+    float h3 = textureLod(uCityHeight, uv, .5).r * uCityHeightMaxH;
+    occ = max(occ, smoothstep(0., 9.5, h3 - (baseY + d3 * tanSun)) * .95);
+  }
+  float d4 = 166.0;
+  uv = uv0 + stepDir * d4;
+  if (all(greaterThanEqual(uv, vec2(0.))) && all(lessThanEqual(uv, vec2(1.)))) {
+    float h4 = textureLod(uCityHeight, uv, .75).r * uCityHeightMaxH;
+    occ = max(occ, smoothstep(0., 11.5, h4 - (baseY + d4 * tanSun)) * .86);
+  }
+  float d5 = 240.0;
+  uv = uv0 + stepDir * d5;
+  if (all(greaterThanEqual(uv, vec2(0.))) && all(lessThanEqual(uv, vec2(1.)))) {
+    float h5 = textureLod(uCityHeight, uv, 1.0).r * uCityHeightMaxH;
+    occ = max(occ, smoothstep(0., 14.0, h5 - (baseY + d5 * tanSun)) * .74);
+  }
+
+  float sunFade = smoothstep(.015, .075, sunDir.y);
+  return mix(1., clamp(1. - occ * .82, .18, 1.), edge * sunFade);
+}
+`;

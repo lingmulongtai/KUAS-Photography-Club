@@ -6,7 +6,7 @@ import { CLASS, USAGE, type BoxBuilding, type PolyBuilding } from '../buildings-
 import { hash1 } from '../util.ts';
 import { inCampus, type Box } from '../geo.ts';
 import { panoramaHouses, type PlacedHouse } from '../panorama-blocks.ts';
-import { BUILT_GLSL } from '../building-occlusion.ts';
+import { BUILT_GLSL, CITY_HEIGHT_GLSL } from '../building-occlusion.ts';
 import { DetailList, WALL_GLSL, PART, boxDetails, detailMesh, polyDetails } from '../building-details.ts';
 import { releaseAttributeOnUpload, releaseGeometryOnUpload } from '../geometry-memory.ts';
 import type { QualityTier } from '../adaptive-quality.ts';
@@ -905,7 +905,10 @@ function makeVoxelBuildingFragmentShader(allowDiscard: boolean): string {
   ${ENV_GLSL}
   ${SHADOW_GLSL}
   ${BUILT_GLSL}
+  ${CITY_HEIGHT_GLSL}
   ${VOXEL_SHADE_GLSL}
+  uniform sampler2D uSignTex;
+  uniform float uSignTexOn;
 ${allowDiscard ? `
   uniform float uRegionalOverview;
   uniform vec4 uDetailBox;
@@ -1015,6 +1018,8 @@ ${allowDiscard ? `
     // Alley ambient occlusion based on actual height above ground (vAux.z, never roof local-Z)
     float alleyOcc = smoothstep(.15, .65, builtAt(vWorld.xz, 30.)) * (1. - smoothstep(1., 11., vAux.z));
     ao *= 1. - .34 * alleyOcc;
+    float cityAglY = max(vAux.z, 0.);
+    ao *= cityHeightAO(vec3(vWorld.x, cityAglY, vWorld.z));
 
     // Archetype-calibrated wall palette harmonized with real GSI orthophoto building tones
     bool urban = !isShed && !isMachiya && !isModernHouse;
@@ -1763,18 +1768,82 @@ ${allowDiscard ? `
                              && (abs(use - 2.) < .5 || (!isShopOrHotel && fract(seed * 59.13) < .52) || (isShopOrHotel && H <= 18. && fract(seed * 59.13) < .24));
 
         if (commercialFront && isGroundFloor) {
-          float awningMask = smoothstep(.80 - fwB.y, .84 + fwB.y, f.y) * (1. - tinyY);
+          // 1F Japanese commercial storefront: high-res uSignTex horizontal fascia (y = 2.4..3.5 m) + striped awning overhang
+          float fasciaY0 = floorH > 3.25 ? 2.48 : 2.42;
+          float fasciaY1 = min(floorH - .04, 3.46);
+          float awningY0 = fasciaY0 - .30;
+          float awningY1 = fasciaY0;
+          float fasciaX = smoothstep(.06 - fwB.x, .08 + fwB.x, f.x) * (1. - smoothstep(.92 - fwB.x, .94 + fwB.x, f.x));
+          float fasciaY = smoothstep(fasciaY0 - fwWall.y, fasciaY0 + .02 + fwWall.y, vy)
+                        * (1. - smoothstep(fasciaY1 - .02 - fwWall.y, fasciaY1 + fwWall.y, vy));
+          float fasciaMask = fasciaX * fasciaY * (1. - tinyY);
+          float awningX = smoothstep(.04 - fwB.x, .06 + fwB.x, f.x) * (1. - smoothstep(.94 - fwB.x, .96 + fwB.x, f.x));
+          float awningMask = awningX
+                           * smoothstep(awningY0 - fwWall.y, awningY0 + .02 + fwWall.y, vy)
+                           * (1. - smoothstep(awningY1 - .02 - fwWall.y, awningY1 + fwWall.y, vy)) * (1. - tinyY);
+          float awnUnderSh = awningX
+                           * smoothstep(awningY0 - .46 - fwWall.y, awningY0 - .04 + fwWall.y, vy)
+                           * (1. - smoothstep(awningY0 - .02, awningY0 + .04 + fwWall.y, vy)) * (1. - tinyY);
+          float shopTopF = awningY0 / floorH;
           float shopX = smoothstep(.10 - fwB.x, .10 + fwB.x, f.x) * (1. - smoothstep(.90 - fwB.x, .90 + fwB.x, f.x));
-          float shopY = smoothstep(.12 - fwB.y, .12 + fwB.y, f.y) * (1. - smoothstep(.80 - fwB.y, .80 + fwB.y, f.y));
+          float shopY = smoothstep(.12 - fwB.y, .12 + fwB.y, f.y) * (1. - smoothstep(shopTopF - fwB.y, shopTopF + fwB.y, f.y));
           float shopGlass = mix(shopX, .76, tinyX) * mix(shopY, .64, tinyY);
 
           vec3 shopFrame = mix(C_CONC_DARK, C_WOOD_AGED, .15);
-          albedo = mix(shopFrame, fasciaColor(seed), awningMask);
-          ao *= mix(.92, .70, awningMask);
-          reliefY += (.26 * smoothstep(.82, .94, f.y) - .26 * smoothstep(.74, .82, f.y)) * (1. - tinyY);
+          albedo = shopFrame;
+          ao *= mix(1., .64, awnUnderSh);
+          reliefY += (.26 * awningMask - .24 * awnUnderSh) * (1. - tinyY);
+
+          if (awningMask > .005) {
+            float awnSeed = fract(seed * 29.3 + bayId.x * .17);
+            vec3 awnBase =
+              awnSeed < .22 ? vec3(.068, .122, .235) :
+              awnSeed < .44 ? vec3(.315, .072, .080) :
+              awnSeed < .66 ? vec3(.064, .185, .108) :
+              awnSeed < .84 ? vec3(.385, .185, .072) :
+                              vec3(.110, .112, .120);
+            bool stripedAwn = fract(seed * 53.7 + bayId.x * .23) < .58;
+            float stripeF = fract(vWall.x / .24);
+            float stripeFade = 1. - smoothstep(.06, .20, fwWall.x);
+            float stripe = stripedAwn ? smoothstep(.42, .52 + fwWall.x * 3.5, stripeF) * stripeFade : 0.;
+            vec3 awnCol = mix(awnBase, vec3(.60, .57, .50), stripe * .72);
+            float hem = 1. - smoothstep(awningY0, awningY0 + .08 + fwWall.y, vy);
+            albedo = mix(albedo, awnCol * (1. - .18 * hem), awningMask);
+            ao *= mix(1., .86, awningMask);
+          }
+
+          if (fasciaMask > .005) {
+            vec3 signCol = fasciaColor(seed);
+            float camDistSign = length(vWorld - cameraPosition);
+            float signFade = uSignTexOn
+                           * (1. - smoothstep(140., 265., camDistSign))
+                           * (1. - smoothstep(.10, .28, max(fwB.x, fwB.y)));
+            if (signFade > .01) {
+              float tileIdx = floor(fract(seed * 23.7 + bayId.x * .37) * 8.0);
+              float colIdx = mod(tileIdx, 4.0);
+              float rowIdx = floor(tileIdx / 4.0);
+              vec2 locUv = vec2(
+                clamp((f.x - .07) / .86, .04, .96),
+                clamp((vy - fasciaY0) / max(fasciaY1 - fasciaY0, .12), .05, .95)
+              );
+              vec2 atlasUv = vec2((colIdx + locUv.x) * .25, 1.0 - (rowIdx + (1.0 - locUv.y)) * .25);
+              float signMip = clamp(log2(max(max(fwWall.x, fwWall.y) * 28.0, 1.0)), 0.0, 3.0);
+              vec3 texSign = textureLod(uSignTex, atlasUv, signMip).rgb;
+              signCol = mix(signCol, texSign, signFade * .94);
+            }
+            albedo = mix(albedo, signCol, fasciaMask);
+            ao *= mix(1., .92, fasciaMask);
+            if (uCity > .14) {
+              float signLit = step(.24, fract(seed * 19.1 + bayId.x * .31));
+              float signNight = smoothstep(.14, .52, uCity) * signLit;
+              float signPeak = max(max(signCol.r, signCol.g), max(signCol.b, .25));
+              float signEmitGain = min(1.18, 1.38 / signPeak);
+              signedEmit = max(signedEmit, fasciaMask * signEmitGain * signNight);
+            }
+          }
           if (shopGlass > .001) {
             float shopOn = step(.22, fract(seed * 17.7 + bayId.x * .13));
-            float lobbyDepth = clamp((f.y - .12) / .68, 0., 1.);
+            float lobbyDepth = clamp((f.y - .12) / max(shopTopF - .12, .12), 0., 1.);
             float lobbyU = clamp((f.x - .10) / .80, 0., 1.);
             // Warm recessed 1F storefront / office lobby interior with vertical entrance mullions & warm overhead cove
             float entryMull = (1. - smoothstep(.016, .034 + fwB.x, abs(lobbyU - .5))) * (1. - tinyX);
@@ -1784,10 +1853,10 @@ ${allowDiscard ? `
             if (uCity > .02 && shopOn > .5 && (shopGlass > .32 || (max(tinyX, tinyY) > .30 && uCity > .24))) {
               float shopCeil = mix(.82, 1.24, smoothstep(.42, .92, lobbyDepth));
               glassCol = mix(glassCol, C_WIN_WARM * shopCeil, smoothstep(.05, .40, uCity) * (1. - entryMull * .7));
-              signedEmit = shopOn * shopGlass * (1. - entryMull * .7) * 1.15 * mix(.86, 1.14, lobbyDepth) * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn);
+              signedEmit = max(signedEmit, shopOn * shopGlass * (1. - entryMull * .7) * 1.15 * mix(.86, 1.14, lobbyDepth) * (max(tinyX, tinyY) > .30 ? smoothstep(.24, .52, uCity) : nightOn));
             }
             albedo = mix(albedo, glassCol, shopGlass);
-            ao *= mix(1., f.y > .64 ? .44 : .60, shopGlass);
+            ao *= mix(1., f.y > .60 ? .44 : .60, shopGlass);
           }
         } else if (hasUrbanBalcony && crown < .5 && recess < .5) {
           // Recessed Japanese RC Apartment / Mansion Balconies (ベランダ・バルコニー):
@@ -2027,6 +2096,7 @@ ${allowDiscard ? `
       signedEmit *= mix(1.0, mix(.56, 1.05, inTamba), smoothstep(420., 2600., camDist)) * (1. + .40 * inTamba);
     }
 
+    sh *= cityHeightShadow(vec3(vWorld.x + n.x * 14., cityAglY, vWorld.z + n.z * 14.), uSunDir);
     vec3 col = shadeVoxelSurface(albedo, vWorld, shadeNormalW, shadeNormalL, shadeUv, ao, signedEmit, sh, shadeFw, shadeFwv);
     if (glassSpecMask > .001) {
       vec3 vDeltaG = vWorld - cameraPosition;
@@ -2143,6 +2213,7 @@ const VOXEL_DETAIL_FS = /* glsl */ `
   ${ENV_GLSL}
   ${SHADOW_GLSL}
   ${BUILT_GLSL}
+  ${CITY_HEIGHT_GLSL}
   ${VOXEL_SHADE_GLSL}
 
   varying vec3 vWorld;
@@ -2199,6 +2270,9 @@ const VOXEL_DETAIL_FS = /* glsl */ `
 
     float alley = smoothstep(.15, .65, builtAt(vWorld.xz, 30.)) * (1. - smoothstep(1., 11., vAbove));
     ao *= 1. - .34 * alley;
+    float cityAglY = max(vAbove, 0.);
+    ao *= cityHeightAO(vec3(vWorld.x, cityAglY, vWorld.z));
+    sh *= cityHeightShadow(vec3(vWorld.x + n.x * 14., cityAglY, vWorld.z + n.z * 14.), uSunDir);
 
     // Attenuate distant building window emission so dense Kyoto skylines sparkle crisply without bloom fog,
     // while keeping sparser Tamba basin towns (Kameoka / Yagi / Sonobe) warmly visible through morning mist.
