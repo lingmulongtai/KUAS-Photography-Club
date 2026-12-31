@@ -252,6 +252,7 @@ export function createForest(
       uniform float uSnow;
       varying vec3 vWorld;
       varying vec3 vNormal;
+      varying vec3 vCrownDir;
       varying vec3 vTint;
       varying float vUp;
       varying float vBark;
@@ -290,6 +291,9 @@ export function createForest(
         }
         n.xz = mat2(ca, sa, -sa, ca) * n.xz;
         vNormal = normalize(normalize(n) + vec3(0., .15, 0.));
+        vec3 crownDir = normalize(vec3(position.x, max(position.y - .35, .05) * .65, position.z) + vec3(0., .001, 0.));
+        crownDir.xz = mat2(ca, sa, -sa, ca) * crownDir.xz;
+        vCrownDir = crownDir;
         float leafPhase = fract(sin(dot(iPos.xz, vec2(.13, .17))) * 347.7);
         vec3 leaves = mix(iTint.rgb, mix(vec3(.56, .105, .032), vec3(.72, .42, .065), leafPhase), uAutumn * deciduous * (.45 + .55 * leafPhase));
         leaves = mix(leaves, leaves * vec3(1.03, .98, .92), uAutumn * (1. - deciduous) * .25);
@@ -313,6 +317,7 @@ export function createForest(
       uniform float uFadeStart;
       varying vec3 vWorld;
       varying vec3 vNormal;
+      varying vec3 vCrownDir;
       varying vec3 vTint;
       varying float vUp;
       varying float vBark;
@@ -335,23 +340,38 @@ export function createForest(
         }
         vec3 n = normalize(vNormal);
         float fp = max(length(dFdx(vWorld)), length(dFdy(vWorld)));
-        // clumps of leaves: world-space noise tilts the normal and opens darker gaps, so a crown
-        // reads as foliage rather than a smooth ball. Clumps under a couple of pixels fade out.
-        // Block crowns keep their flat faces and get a shade per block instead.
-        float k = (1. - smoothstep(.25, .6, fp * 1.1)) * (1. - vBark) * step(vVox, 0.);
+        // Organic domed canopy normal + 2-octave Nyquist-guarded leaf-clump perturbation on ALL foliage (including vVox > 0)
+        if (vBark < .5 && vVox > 0.) {
+          n = normalize(mix(n, normalize(vCrownDir), .52));
+        }
+        float k = (1. - smoothstep(.25, .65, fp * 1.1)) * (1. - vBark);
+        float k2 = (1. - smoothstep(.10, .35, fp * 1.8)) * (1. - vBark);
         float c1 = .5;
+        float c2 = .5;
         if (k > 0.) {
           // only near crowns pay for the clumps; nothing below takes derivatives
-          c1 = vnoise(vWorld.xz * 1.1 + vWorld.y * .7);
-          float c2 = vnoise(vWorld.zy * 1.1 + vWorld.x * .7 + 5.3);
-          n = normalize(n + vec3(c1 - .5, .25 * (c2 - .5), c2 - .5) * 1.1 * k);
+          c1 = vnoise(vWorld.xz * 1.35 + vWorld.y * .95);
+          c2 = vnoise(vWorld.zy * 1.35 - vWorld.x * .95 + 5.3);
+          float f1 = k2 > 0. ? vnoise(vWorld.zy * 3.8 - vWorld.x * 3.2 + 11.1) : .5;
+          float f2 = k2 > 0. ? vnoise(vWorld.xz * 3.8 + vWorld.y * 3.2 + 17.7) : .5;
+          vec3 clumpN = vec3(
+            (c1 - .5) * .95 * k + (f1 - .5) * .38 * k2,
+            ((c1 + c2) * .5 - .5) * .36 * k + (f2 - .5) * .18 * k2,
+            (c2 - .5) * .95 * k + (f2 - .5) * .38 * k2
+          );
+          n = normalize(n + clumpN);
         }
         float sh = sunShadow(vWorld, n);
-        // photo-based tint as albedo; the inside and underside of a crown stay in its own shade
+        // photo-based tint as albedo; dappled canopy pockets + warm sunlit tips soften block contrast
         vec3 alb = pow(vTint, vec3(2.2)) * 1.05;
-        float occ = mix(.42, 1., smoothstep(.15, 1., vUp)) * mix(1., .62 + .6 * c1, k);
+        float leafDensity = mix(.5, c1 * .65 + c2 * .35, k);
+        float occ = mix(.50, 1.04, smoothstep(.15, 1., vUp)) * mix(1., .70 + .46 * leafDensity, k);
         alb *= mix(occ, .8, vBark);
-        if (vVox > 0.) alb *= .8 + .4 * vVox;
+        if (vBark < .5) {
+          vec3 tipTint = mix(vec3(.88, .98, .92), vec3(1.09, 1.05, .85), smoothstep(.35, .88, leafDensity * .58 + vUp * .52));
+          alb *= tipTint;
+        }
+        if (vVox > 0.) alb *= .90 + .22 * vVox;
         if (uSnow > .001 && vBark < .5) {
           float coniferDark = (1. - vDeciduous) * uSnow;
           alb = mix(alb, alb * vec3(.78, .92, .88), coniferDark * .45);
@@ -367,10 +387,16 @@ export function createForest(
         vec3 surfAlb = treeSnowCov > .01 ? snowMixAlbedo(alb, vWorld, treeSnowCov) : alb;
         vec3 col = shade(surfAlb, n, vWorld, sh);
         if (uWetness > .004) col = applySurfaceRainWeather(col, dryAlb, n, vWorld, sh, treeSnowCov);
-        // sunlight through the leaves when the tree stands against the sun
-        vec3 v = normalize(vWorld - cameraPosition);
-        float back = pow(max(dot(v, uSunDir), 0.), 5.) * (1. - vBark);
-        col += uSunLight * alb * vec3(.9, 1.2, .42) * back * (.25 + .75 * sh) * (.55 + .35 * uSummer) * (1. - uSnow * .85 * vDeciduous);
+        // sunlight through the leaves + golden-hour grazing rim translucency
+        vec3 viewDelta = vWorld - cameraPosition;
+        vec3 v = viewDelta / max(length(viewDelta), 1e-4);
+        float backDot = max(dot(v, uSunDir), 0.);
+        float back = pow(backDot, 3.5) * (1. - vBark);
+        float goldenSun = smoothstep(-.03, .08, uSunDir.y) * (1. - smoothstep(.18, .55, uSunDir.y));
+        float rim = pow(max(1.0 - abs(dot(-v, n)), 0.0), 2.5) * (1. - vBark) * smoothstep(.22, .95, vUp);
+        vec3 sssTint = mix(vec3(.92, 1.20, .42), vec3(1.22, 1.04, .36), goldenSun);
+        float sssVis = (.28 + .72 * sh) * (.55 + .35 * uSummer + .22 * goldenSun) * (1. - uSnow * .85 * vDeciduous);
+        col += uSunLight * alb * sssTint * (back * .72 + rim * (.18 + .24 * goldenSun) * (.32 + .68 * backDot)) * sssVis * (1. - uCity * .85);
         gl_FragColor = vec4(applyValleyMist(applyHaze(col, vec3(0.), vWorld), vWorld), 1.);
       }
     `;

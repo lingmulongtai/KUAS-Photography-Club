@@ -466,6 +466,7 @@ function createBakeNormalMetaMaterial(): THREE.RawShaderMaterial {
       uniform vec3 uCenter;
       uniform vec3 uViewDir;
       out vec3 vNormalL;
+      out vec3 vGeoNormal;
       out vec3 vCell;
       out float vDepth;
       void main(){
@@ -473,7 +474,9 @@ function createBakeNormalMetaMaterial(): THREE.RawShaderMaterial {
           gl_Position = vec4(2., 2., 2., 1.);
           return;
         }
-        vNormalL = normal;
+        vec3 crownDir = normalize(vec3(position.x, max(position.y - .35, .05) * .65, position.z) + vec3(0., .001, 0.));
+        vNormalL = aPart < .5 ? normalize(mix(normal, crownDir, .56)) : normal;
+        vGeoNormal = normal;
         vCell = aCell;
         vDepth = dot(position - uCenter, uViewDir);
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
@@ -484,6 +487,7 @@ function createBakeNormalMetaMaterial(): THREE.RawShaderMaterial {
       ${IMPOSTOR_OCT_GLSL}
       uniform float uOrthoHalf;
       in vec3 vNormalL;
+      in vec3 vGeoNormal;
       in vec3 vCell;
       in float vDepth;
       out vec4 outColor;
@@ -494,9 +498,10 @@ function createBakeNormalMetaMaterial(): THREE.RawShaderMaterial {
       }
       void main(){
         vec3 nLoc = normalize(vNormalL);
+        vec3 nGeo = normalize(vGeoNormal);
         vec2 encN = octEncodeNormal(nLoc);
         float encD = clamp(.5 + vDepth / (2.0 * max(uOrthoHalf, 1e-4)), 0., 1.);
-        vec3 voxelCell = floor(vCell - nLoc * .02);
+        vec3 voxelCell = floor(vCell - nGeo * .02);
         float clusterHash = impHash13(floor(voxelCell * .35) + vec3(1.7, 3.3, 5.1));
         outColor = vec4(encN, encD, clusterHash);
       }
@@ -1282,6 +1287,17 @@ export function createImpostorColorMaterial(
 
       float vertOcc = isBark ? mix(.76, 1., vLocalY) : mix(.56, 1., smoothstep(0., .95, vLocalY));
       alb *= vertOcc;
+      if (!isBark) {
+        // Subtle world-space + baked cluster leaf-pocket tonal richness matching L0/L1 canopies
+        float impCluster = vnoise(surfPos.xz * .38 + surfPos.y * .28) * .55 + ch * .45;
+        float impPocket = mix(.80, 1.12, clamp(impCluster * .68 + vLocalY * .38, 0., 1.));
+        alb *= mix(impPocket, 1., uTreeFarness * .45);
+        vec3 impCool = vec3(.90, .99, .94);
+        vec3 impWarm = ${species === 'sakura'
+          ? 'mix(vec3(1.08, 1.05, .86), vec3(1.05, 1.00, 1.02), smoothstep(.05, .75, uSpring))'
+          : 'vec3(1.08, 1.05, .86)'};
+        alb *= mix(impCool, impWarm, smoothstep(.35, .88, impCluster * .55 + vLocalY * .52));
+      }
 
       vec3 dryAlb = alb;
       float sCov = 0.;
@@ -1298,10 +1314,11 @@ export function createImpostorColorMaterial(
       vec3 lit = shade(alb, n, surfPos, sh);
       float sunT = max(dot(n, uSunDir), 0.) * sh;
       vec3 an = abs(nLoc);
-      float faceK = nLoc.y > .5 ? 1.0 : (nLoc.y < -.5 ? .52 : (an.x > .5 ? .86 : .74));
-      float appliedK = mix(1., faceK, .65 * (1. - .60 * sunT));
-      float targetK = mix(1., .88, .50 * (1. - .60 * sunT));
-      lit *= mix(appliedK, targetK, uTreeFarness * .80);
+      float barkFaceK = nLoc.y > .5 ? 1.0 : (nLoc.y < -.5 ? .52 : (an.x > .5 ? .86 : .74));
+      float faceK = isBark ? barkFaceK : mix(.72, 1.0, smoothstep(-.25, .85, nLoc.y));
+      float appliedK = mix(1., faceK, .55 * (1. - .60 * sunT));
+      float targetK = mix(1., .90, .42 * (1. - .60 * sunT));
+      lit *= mix(appliedK, targetK, uTreeFarness * .75);
       lit *= mix(1., ao, 1. - .45 * sunT);
 
       // Cool cyan-teal nocturnal shadow floor matching shadeVoxelSurface.
@@ -1320,14 +1337,23 @@ export function createImpostorColorMaterial(
       vec3 col = applyValleyMist(applyHaze(lit, vec3(0.), surfPos), surfPos);
 
       if (!isBark) {
-        vec3 viewDir = normalize(cameraPosition - surfPos);
-        float back = pow(max(dot(-viewDir, uSunDir), 0.), 3.);
+        vec3 viewDelta = cameraPosition - surfPos;
+        vec3 viewDir = viewDelta / max(length(viewDelta), 1e-4);
+        float backDot = max(dot(-viewDir, uSunDir), 0.);
+        float back = backDot * backDot * backDot;
         float crownThin = smoothstep(.18, .92, vLocalY);
+        float goldenSun = smoothstep(-.03, .08, uSunDir.y) * (1. - smoothstep(.18, .55, uSunDir.y));
+        float leafRim = pow(max(1.0 - abs(dot(viewDir, n)), 0.0), 2.5);
+        float rimAlign = .28 + .72 * backDot * .75 + .25 * max(dot(n, uSunDir), 0.);
         vec3 sssTint = ${species === 'sakura'
-          ? 'mix(vec3(.92, 1.15, .44), vec3(1.10, .78, .86), smoothstep(.05, .75, uSpring))'
-          : 'vec3(.92, 1.16, .42)'};
-        float sssVis = (.25 + .75 * sh) * (.42 + .28 * uSummer) * (1. - uSnow * .80 * vDeciduous);
-        col += uSunLight * alb * sssTint * back * crownThin * sssVis * .52 * hazeTransmittance(surfPos) * valleyMistTransmittance(surfPos);
+          ? 'mix(mix(vec3(.96, 1.18, .42), vec3(1.22, 1.04, .36), goldenSun), vec3(1.10, .78, .86), smoothstep(.05, .75, uSpring))'
+          : 'mix(vec3(.96, 1.18, .42), vec3(1.22, 1.04, .36), goldenSun)'};
+        float sssVis = (.28 + .72 * sh) * (.46 + .28 * uSummer + .20 * goldenSun) * (1. - uSnow * .80 * vDeciduous);
+        float trans = hazeTransmittance(surfPos) * valleyMistTransmittance(surfPos);
+        vec3 backlit = uSunLight * alb * sssTint * back * crownThin * sssVis * .58;
+        float rimGate = smoothstep(.24, .94, vLocalY) * (.32 + .68 * sh) * (1. - uCity * .85) * (1. - uSnow * .75 * vDeciduous);
+        vec3 rimGlow = uSunLight * mix(alb, alb * vec3(1.18, 1.12, .52), .65) * leafRim * rimAlign * rimGate * (.15 + .22 * goldenSun) * (1. - uTreeFarness * .35);
+        col += (backlit + rimGlow) * trans;
       }
 
       vec3 toSurf = surfPos - cameraPosition;
